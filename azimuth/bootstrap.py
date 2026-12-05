@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Read-only hardware & local-LLM detector and starter config scaffolder for Azimuth.
+
+Used by `azimuth-init` (or coding agents following `skills/azimuth/SKILL.md`) to
+inspect a user's GPU/RAM/installed engines and optionally scaffold a clean,
+valid starter config directory (`tuneables.yaml`, `lineage.yaml`, `AZIMUTH.md`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import platform
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ENGINE_BINARIES = (
+    "ninfer-serve",
+    "llama-server",
+    "vllm",
+    "ollama",
+    "mlx_lm.server",
+    "mlx-serve",
+    "sushi",
+    "exllamav2",
+    "tabby",
+)
+
+
+def _run_text(cmd: list[str], timeout: int = 5) -> str | None:
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def detect_ram_gib() -> int | None:
+    try:
+        if hasattr(os, "sysconf") and "SC_PAGE_SIZE" in os.sysconf_names and "SC_PHYS_PAGES" in os.sysconf_names:
+            total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+            if total > 0:
+                return max(1, round(total / (1024**3)))
+    except (OSError, ValueError):
+        pass
+    out = _run_text(["sysctl", "-n", "hw.memsize"])
+    if out and out.isdigit():
+        return max(1, round(int(out) / (1024**3)))
+    return None
+
+
+def detect_nvidia_gpus() -> list[dict[str, Any]]:
+    out = _run_text(
+        [
+            "nvidia-smi",
+            "--query-gpu=index,name,memory.total,compute_cap",
+            "--format=csv,noheader,nounits",
+        ]
+    )
+    if not out:
+        return []
+    gpus: list[dict[str, Any]] = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 4:
+            continue
+        idx, name, mem_mib, cc = parts[0], parts[1], parts[2], parts[3]
+        try:
+            vram_gib = max(1, round(float(mem_mib) / 1024.0))
+        except ValueError:
+            vram_gib = None
+        cuda_arch = f"sm{cc.replace('.', '')}" if cc and cc[0].isdigit() else None
+        gpus.append(
+            {
+                "vendor": "nvidia",
+                "index": int(idx) if idx.isdigit() else len(gpus),
+                "name": name,
+                "vram_gib": vram_gib,
+                "compute_cap": cc,
+                "cuda_arch": cuda_arch,
+            }
+        )
+    return gpus
+
+
+def detect_apple_silicon() -> dict[str, Any] | None:
+    if platform.system() != "Darwin":
+        return None
+    chip = _run_text(["sysctl", "-n", "machdep.cpu.brand_string"]) or platform.processor() or "Apple Silicon"
+    ram_gib = detect_ram_gib()
+    return {
+        "vendor": "apple",
+        "chip": chip,
+        "unified_memory_gib": ram_gib,
+    }
+
+
+def detect_engines() -> list[str]:
+    found: list[str] = []
+    for name in ENGINE_BINARIES:
+        if shutil.which(name):
+            found.append(name)
+    # Also scan /usr/local/bin for versioned ninfer-serve-* / llama-server-* binaries
+    local_bin = Path("/usr/local/bin")
+    if local_bin.is_dir():
+        for prefix in ("ninfer-serve", "llama-server"):
+            if prefix not in found and any(local_bin.glob(f"{prefix}-*")):
+                found.append(prefix)
+    return found
+
+
+def detect_environment() -> dict[str, Any]:
+    gpus = detect_nvidia_gpus()
+    apple = detect_apple_silicon()
+    ram_gib = detect_ram_gib()
+    engines = detect_engines()
+    host = socket.gethostname().split(".")[0] or "workstation"
+
+    # Prefer highest-VRAM GPU as primary compute card
+    primary_gpu = max(gpus, key=lambda g: g.get("vram_gib") or 0) if gpus else None
+    return {
+        "hostname": host,
+        "os": platform.system(),
+        "arch": platform.machine(),
+        "ram_gib": ram_gib,
+        "gpus": gpus,
+        "primary_gpu": primary_gpu,
+        "apple_silicon": apple,
+        "detected_engines": engines,
+    }
+
+
+def build_starter_configs(env: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
+    today = dt.date.today().isoformat()
+    engines = env.get("detected_engines") or []
+    primary_gpu = env.get("primary_gpu")
+    apple = env.get("apple_silicon")
+
+    is_mac = bool(apple and not primary_gpu)
+    host_role = "laptop" if is_mac else "workstation"
+
+    if primary_gpu:
+        gpu_label = primary_gpu["name"]
+        vram = primary_gpu.get("vram_gib") or 16
+        arch = primary_gpu.get("cuda_arch") or "cuda"
+        rig_block: dict[str, Any] = {
+            "workstation": {
+                "name": env.get("hostname") or "workstation",
+                "gpu": gpu_label,
+                "vram_gib": vram,
+                "cuda_arch": arch,
+                "ram_gib": env.get("ram_gib") or 32,
+            }
+        }
+        gpu_knob = arch.upper()
+    elif apple:
+        chip = apple["chip"]
+        mem = apple.get("unified_memory_gib") or 24
+        rig_block = {
+            "laptop": {
+                "name": env.get("hostname") or "mac",
+                "chip": chip,
+                "unified_memory_gib": mem,
+            }
+        }
+        gpu_knob = chip
+    else:
+        rig_block = {
+            "workstation": {
+                "name": env.get("hostname") or "workstation",
+                "gpu": "CPU / local accelerator",
+                "vram_gib": 0,
+                "ram_gib": env.get("ram_gib") or 32,
+            }
+        }
+        gpu_knob = "CPU"
+
+    engine_name = engines[0] if engines else ("mlx-serve" if is_mac else "llama.cpp")
+
+    sources: dict[str, Any] = {
+        "github_releases": [
+            {
+                "id": "gh_llamacpp_releases",
+                "repo": "ggml-org/llama.cpp",
+                "why": "Upstream llama.cpp releases and quant/kernel updates",
+                "quiet_after_days": 7,
+                "limit": 5,
+            }
+        ],
+        "hf_orgs": [
+            {
+                "id": "hf_qwen",
+                "author": "Qwen",
+                "why": "Upstream Qwen base checkpoints",
+                "quiet_after_days": 30,
+                "limit": 10,
+            }
+        ],
+    }
+    if "ninfer-serve" in engines:
+        sources["github_tags"] = [
+            {
+                "id": "gh_ninfer_tags",
+                "repo": "iamwavecut/ninfer-all",
+                "why": "ninfer-all point tags",
+                "quiet_after_days": 7,
+                "limit": 15,
+            }
+        ]
+    if "vllm" in engines:
+        sources["github_releases"].append(
+            {
+                "id": "gh_vllm_releases",
+                "repo": "vllm-project/vllm",
+                "why": "vLLM releases",
+                "quiet_after_days": 14,
+                "limit": 5,
+            }
+        )
+
+    tuneables = {
+        "version": 1,
+        "rig": rig_block,
+        "priority_keywords": [
+            "qwen",
+            "gguf",
+            "speculative",
+            "mtp",
+            "min_p",
+        ],
+        "sources": sources,
+    }
+
+    lineage = {
+        "version": 1,
+        "scorecard": {
+            "started_on": today,
+            "pitches_made": 0,
+            "pitches_accepted": 0,
+            "shipped_live": 0,
+            "pruned_after_test": 0,
+        },
+        "families": [
+            {
+                "id": "primary",
+                "name": "Primary Local Model",
+                "short_name": "Primary",
+                "host_role": host_role,
+                "tier": "active",
+                "desc": "Replace with your active daily-driver model",
+                "summary": f"{engine_name} · {gpu_knob}",
+                "overview_keys": ["base", "quant", "build", "context", "temp"],
+                "hero": "—",
+                "unit": "s",
+                "delta": "Initial baseline captured by azimuth-init",
+                "base_config": {
+                    "base": "Replace with model name",
+                    "quant": "Q4_K_M",
+                    "format": "MLX" if is_mac else "GGUF",
+                    "build": engine_name,
+                    "gpu": gpu_knob,
+                    "lora": "none",
+                    "vector": "none",
+                    "adapter": "none",
+                    "passes": "1",
+                    "omega": "off",
+                    "context": "65,536",
+                    "kv": "q8_0",
+                    "hostkv": "0 MiB",
+                    "vision": "off",
+                    "residency": "vram",
+                    "cache": "auto",
+                    "adaptive": "off",
+                    "ngram": "none",
+                    "draft": "none",
+                    "tokens": "0",
+                    "temp": "0.8",
+                    "topk": "20",
+                    "topp": "0.95",
+                    "minp": "0.05",
+                    "reason": "conclude",
+                },
+                "steps": [
+                    {
+                        "id": "s1",
+                        "title": "Initial baseline",
+                        "state": "live",
+                        "date": today,
+                        "why": (
+                            "Starter baseline generated by azimuth-init. Replace base_config and "
+                            "add hf_repo: 'owner/repo' to enable automatic Hugging Face lineage."
+                        ),
+                    }
+                ],
+                "branches": [],
+            }
+        ],
+    }
+
+    brief = f"""# Azimuth Research Brief
+
+Everything is a hypothesis. Never assume an upstream release is faster or better on this machine until it is measured.
+
+## Hardware Envelope
+- Host: `{env.get('hostname', 'workstation')}` ({env.get('os')} / {env.get('arch')})
+- Detected engines: `{', '.join(engines) if engines else 'none detected'}`
+- System RAM: `{env.get('ram_gib') or 'unknown'} GiB`
+
+## Ground Rules
+1. Only pitch upgrades that fit inside the hardware envelope declared in `tuneables.yaml`.
+2. Record every kept change as a minimal `set:` delta in `lineage.yaml` — never invent benchmark numbers.
+3. Keep rejected experiments (`state: pruned`) as receipts so dead ends are never re-tested blindly.
+"""
+    return tuneables, lineage, brief
+
+
+def write_starter_dir(out_dir: Path, env: dict[str, Any], force: bool = False) -> list[Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tuneables, lineage, brief = build_starter_configs(env)
+    targets = {
+        out_dir / "tuneables.yaml": yaml.safe_dump(tuneables, sort_keys=False),
+        out_dir / "lineage.yaml": yaml.safe_dump(lineage, sort_keys=False),
+        out_dir / "AZIMUTH.md": brief,
+    }
+    existing = [p for p in targets if p.exists()]
+    if existing and not force:
+        joined = ", ".join(str(p) for p in existing)
+        raise FileExistsError(f"Refusing to overwrite existing files without --force: {joined}")
+    written: list[Path] = []
+    for path, content in targets.items():
+        path.write_text(content, encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="azimuth-init",
+        description="Inspect local GPU/LLM environment and optionally scaffold a starter Azimuth config directory.",
+    )
+    parser.add_argument(
+        "--write",
+        type=Path,
+        default=None,
+        help="Scaffold tuneables.yaml, lineage.yaml, and AZIMUTH.md into this directory",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing files when used with --write",
+    )
+    args = parser.parse_args(argv)
+
+    env = detect_environment()
+    if args.write is not None:
+        written = write_starter_dir(args.write, env, force=args.force)
+        print(json.dumps({"environment": env, "written": [str(p) for p in written]}, indent=2))
+    else:
+        print(json.dumps(env, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

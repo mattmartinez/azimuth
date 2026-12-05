@@ -33,7 +33,27 @@ Azimuth solves all three with a deterministic compiler and a zero-dependency sta
 
 ## Quick Start
 
-### Option 1: Docker Compose (fastest)
+### Option 1: One-Shot Setup with Your Coding Agent (Recommended)
+
+Azimuth ships with a ready-to-use Agent Skill ([skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)) and hardware detector (`azimuth-init`) designed for Claude Code, Codex, T3 Code, OpenCode, or any terminal coding agent.
+
+Paste this single prompt into your coding agent:
+
+```text
+Clone https://github.com/mattmartinez/azimuth, follow skills/azimuth/SKILL.md, inspect my GPU and running local LLM setup with `python3 -m azimuth.bootstrap`, generate my real `my-rig/tuneables.yaml` and `my-rig/lineage.yaml`, validate with `--strict`, and start Azimuth on http://127.0.0.1:8080.
+```
+
+To teach your agent how to maintain your lineage tree permanently (logging benchmarks, promoting winners, rejecting dead ends, and running a daily upstream scout), install the skill once:
+
+```bash
+# Claude Code / Codex / compatible agent skill directory
+mkdir -p ~/.claude/skills/azimuth
+cp skills/azimuth/SKILL.md ~/.claude/skills/azimuth/SKILL.md
+```
+
+From then on, whenever you finish tuning a model or running a benchmark, just tell your agent: *"Log this run in Azimuth and refresh the dashboard."*
+
+### Option 2: Docker Compose (Instant Demo or Custom Rig)
 
 ```bash
 git clone https://github.com/mattmartinez/azimuth.git
@@ -41,31 +61,39 @@ cd azimuth
 docker compose up --build
 ```
 
-Open **http://localhost:8080** to inspect the example lineage tree.
+Open **http://localhost:8080** to inspect the example lineage tree. Once you have your own config directory (e.g. `my-rig/`), point Docker Compose at it without editing any files:
 
-### Option 2: Run locally with Python 3.11+
+```bash
+AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build
+```
+
+### Option 3: Local Python CLI (3.11+)
 
 ```bash
 pip install -e .
+
+# Preview the included example dataset
 ./scripts/preview.sh
+
+# Or auto-detect your GPU/engines and scaffold ./my-rig/
+azimuth-init --write my-rig
+./scripts/run.sh my-rig 8080
 ```
 
-Or invoke the CLI directly:
+Or invoke the compiler directly:
 
 ```bash
 azimuth \
-  --repo-root examples \
-  --config-dir examples \
-  --db /tmp/azimuth.db \
+  --repo-root my-rig \
+  --config-dir my-rig \
+  --db my-rig/.state/azimuth.db \
   --out-dir web/api \
-  --seed \
-  --skip-network \
   --strict
 
 python3 -m http.server 8080 --directory web
 ```
 
-To poll live upstream GitHub and Hugging Face sources configured in `examples/tuneables.yaml`, omit `--skip-network` (and optionally export `GITHUB_TOKEN` to raise GitHub API rate limits).
+Add `--skip-network` for instant offline recompiles, or export `GITHUB_TOKEN` when polling live GitHub/HF sources to raise API rate limits.
 
 See [docs/schema.md](docs/schema.md) for the complete `lineage.yaml`, `tuneables.yaml`, router drift, and `/api/*.json` specification.
 
@@ -74,14 +102,20 @@ See [docs/schema.md](docs/schema.md) for the complete `lineage.yaml`, `tuneables
 ```text
 azimuth/
 ├── azimuth/
-│   └── collector.py         # Deterministic YAML validator, tree compiler & source poller
+│   ├── collector.py         # Deterministic YAML validator, tree compiler & source poller
+│   └── bootstrap.py         # Read-only GPU/engine detector & starter scaffolder (azimuth-init)
+├── skills/azimuth/
+│   └── SKILL.md             # Agent skill for one-shot install, logging runs & daily scout
 ├── web/
 │   ├── index.html           # Minimal strict-CSP document shell
 │   ├── tokens.css           # Brand & state design tokens
-│   ├── app.css              # Layout & modal styles
-│   ├── app.js               # Zero-framework UI (reads ./api/tree.json & ./api/status.json)
+│   ├── app.css              # Responsive desktop/drawer/mobile layout styles
+│   ├── app.js               # Zero-framework UI with inline plain-English knob guides
 │   ├── azimuth-mark.svg     # 045° bearing dial mark
 │   └── favicon.{svg,ico}    # Icons
+├── scripts/
+│   ├── preview.sh           # One-command offline example preview
+│   └── run.sh               # Compile & serve ./my-rig (or ./examples) locally
 ├── nginx/
 │   └── default.conf         # Strict CSP + security headers
 ├── examples/
@@ -90,10 +124,10 @@ azimuth/
 │   ├── AZIMUTH.md           # Research brief template
 │   └── k8s/azimuth.yaml     # Hardened Kubernetes Deployment + CronJob example
 ├── tests/
-│   └── test_azimuth.py      # Unit, validation, drift, and CSP/security tests
-├── assets/                  # Brand guide, lockups, and preview imagery
+│   └── test_azimuth.py      # Unit, validation, bootstrap, drift, and CSP/security tests
+├── assets/                  # Brand guide, lockup, and preview imagery
 ├── Dockerfile               # Multi-target collector + unprivileged web images
-└── docker-compose.yml       # Local one-command stack
+└── docker-compose.yml       # Local one-command stack (supports AZIMUTH_CONFIG_DIR)
 ```
 
 ## Schema Overview

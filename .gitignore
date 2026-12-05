@@ -9,4 +9,5 @@ venv/
 dist/
 build/
 web/api/
+my-rig/
 .DS_Store

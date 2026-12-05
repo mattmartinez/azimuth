@@ -501,5 +501,63 @@ class TestWebSecurityHardening(unittest.TestCase):
         self.assertNotIn("SAMPLE_TREE", js)
 
 
+class TestBootstrapAndSkill(unittest.TestCase):
+    def test_bootstrap_scaffolds_compile_strictly(self) -> None:
+        from azimuth import bootstrap
+
+        fake_envs = [
+            {
+                "hostname": "rig-5090",
+                "os": "Linux",
+                "arch": "x86_64",
+                "ram_gib": 64,
+                "gpus": [{"vendor": "nvidia", "index": 0, "name": "NVIDIA GeForce RTX 5090", "vram_gib": 32, "compute_cap": "12.0", "cuda_arch": "sm120"}],
+                "primary_gpu": {"vendor": "nvidia", "index": 0, "name": "NVIDIA GeForce RTX 5090", "vram_gib": 32, "compute_cap": "12.0", "cuda_arch": "sm120"},
+                "apple_silicon": None,
+                "detected_engines": ["llama-server", "ninfer-serve"],
+            },
+            {
+                "hostname": "dev-mac",
+                "os": "Darwin",
+                "arch": "arm64",
+                "ram_gib": 48,
+                "gpus": [],
+                "primary_gpu": None,
+                "apple_silicon": {"vendor": "apple", "chip": "Apple M4 Max", "unified_memory_gib": 48},
+                "detected_engines": ["mlx-serve"],
+            },
+        ]
+
+        for env in fake_envs:
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg_dir = Path(tmp) / "my-rig"
+                out_dir = Path(tmp) / "api"
+                db_path = Path(tmp) / "azimuth.db"
+                written = bootstrap.write_starter_dir(cfg_dir, env)
+                self.assertEqual(len(written), 3)
+                rc = collector.run_collector(
+                    repo_root=cfg_dir,
+                    config_dir=cfg_dir,
+                    db_path=db_path,
+                    out_dir=out_dir,
+                    seed=True,
+                    skip_network=True,
+                    strict=True,
+                )
+                self.assertEqual(rc, 0)
+                tree = json.loads((out_dir / "tree.json").read_text(encoding="utf-8"))
+                self.assertEqual(tree["counts"]["live"], 1)
+                self.assertEqual(tree["counts"]["config_drifts"], 0)
+                # Refuses overwrite without force=True
+                with self.assertRaises(FileExistsError):
+                    bootstrap.write_starter_dir(cfg_dir, env, force=False)
+
+    def test_agent_skill_exists_with_frontmatter(self) -> None:
+        skill = (REPO_ROOT / "skills/azimuth/SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(skill.startswith("---\n"))
+        self.assertIn("name: azimuth", skill)
+        self.assertIn("python3 -m azimuth.bootstrap", skill)
+
+
 if __name__ == "__main__":
     unittest.main()
