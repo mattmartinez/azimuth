@@ -286,12 +286,12 @@ class TestLineageCompiler(unittest.TestCase):
                 raise RuntimeError("HTTP 502: Bad Gateway")
 
             with mock.patch.object(collector, "fetch_github_tags", side_effect=fake_fetch):
-                # Run 1: ok, degraded (1 fail), needs_matt (401)
+                # Run 1: ok, degraded (1 fail), needs_auth (401)
                 st1 = collector.poll_sources(conn, tuneables, seed=False, skip_network=False)
                 by_id = {s["id"]: s for s in st1["sources"]}
                 self.assertEqual(by_id["src_ok"]["state"], "ok")
                 self.assertEqual(by_id["src_fail"]["state"], "degraded")
-                self.assertEqual(by_id["src_auth"]["state"], "needs_matt")
+                self.assertEqual(by_id["src_auth"]["state"], "needs_auth")
                 self.assertEqual(st1["overall"], "degraded")
 
                 # Run 2 & 3: src_ok gets 304, src_fail hits 3-strike broken, src_auth stays paused
@@ -301,7 +301,7 @@ class TestLineageCompiler(unittest.TestCase):
                 self.assertEqual(by_id3["src_ok"]["state"], "ok")
                 self.assertEqual(by_id3["src_fail"]["state"], "broken")
                 self.assertEqual(by_id3["src_fail"]["consecutive_failures"], 3)
-                self.assertEqual(by_id3["src_auth"]["state"], "needs_matt")
+                self.assertEqual(by_id3["src_auth"]["state"], "needs_auth")
                 self.assertEqual(by_id3["src_auth"]["consecutive_failures"], 1)
             conn.close()
 

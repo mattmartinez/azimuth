@@ -149,7 +149,7 @@
 
   function isBadSource(src) {
     const st = String(src?.state || 'unknown').toLowerCase();
-    return ['degraded', 'broken', 'quiet', 'needs_matt', 'error', 'stale'].includes(st) || Boolean(src?.last_error);
+    return ['degraded', 'broken', 'quiet', 'needs_auth', 'error', 'stale'].includes(st) || Boolean(src?.last_error);
   }
 
   function healthLevel() {
@@ -224,6 +224,12 @@
   function stepStatusExplain(st) {
     if (st === 'live') {
       return 'Currently running on your rig. Every knob shown in the bar above inherits from steps 01 through this revision.';
+    }
+    if (st === 'planned') {
+      return 'Planned baseline — not downloaded or benchmarked on this machine yet.';
+    }
+    if (st === 'testing') {
+      return 'In testing — staged or benchmarked on this machine, not promoted to live yet.';
     }
     return 'Earlier kept change in your active build chain. Select to see what changed at this step and why you kept it.';
   }
@@ -348,7 +354,12 @@
     const ws = DATA.rig?.workstation || {};
     const lap = DATA.rig?.laptop || {};
     if (viewMode === 'overview') {
-      const rigSub = [ws.gpu, ws.vram_gib ? `${ws.vram_gib} GB` : null, lap.chip].filter(Boolean).join(' · ');
+      const rigSub = [
+        ws.gpu,
+        ws.vram_gib ? `${ws.vram_gib} GB` : null,
+        lap.chip,
+        lap.unified_memory_gib ? `${lap.unified_memory_gib} GB` : null,
+      ].filter(Boolean).join(' · ');
       return `
         <header class="topbar">
           <h1>Overview &amp; Queue</h1>
@@ -495,7 +506,7 @@
           <span class="tnode-title">${esc(step.title)}</span>
           <span class="tnode-right">
             ${payoff ? `<span class="tnode-payoff">${esc(payoff)}</span>` : ''}
-            <span class="tnode-tag ${step.state === 'live' ? 'live' : ''}">${step.state === 'live' ? 'LIVE ◆' : 'KEPT'}</span>
+            <span class="tnode-tag ${step.state === 'live' ? 'live' : step.state === 'planned' ? 'untested' : step.state === 'testing' ? 'benchmarked' : ''}">${step.state === 'live' ? 'LIVE ◆' : step.state === 'planned' ? 'PLANNED' : step.state === 'testing' ? 'TESTING' : 'KEPT'}</span>
           </span>
         </div>
         <div class="tnode-chips">${chipsHtml}</div>
@@ -768,7 +779,11 @@
       ? bMeta.kicker
       : st === 'live'
         ? '■ LIVE REVISION'
-        : '□ KEPT REVISION';
+        : st === 'planned'
+          ? '◇ PLANNED BASELINE'
+          : st === 'testing'
+            ? '● TESTING REVISION'
+            : '□ KEPT REVISION';
     const statusExplain = isBranch ? bMeta.explain : stepStatusExplain(st);
     const callout = deriveCallout(item, st);
     const diffItems = isBranch
@@ -986,7 +1001,7 @@
                   <button type="button" class="active-card" data-action="choose" data-id="${esc(f.id)}">
                     <div class="active-card-top">
                       <h3>${esc(f.name)}</h3>
-                      <span class="active-card-role">${f.host_role === 'laptop' ? 'COMPANION' : 'WORKSTATION'}</span>
+                      <span class="active-card-role">${f.host_role === 'laptop' ? (DATA.rig?.workstation ? 'COMPANION' : 'LAPTOP') : 'WORKSTATION'}</span>
                     </div>
                     ${(f.hf_lineage || []).length ? `
                       <div class="ov-hf-chain">HF: ${f.hf_lineage.map((h) => esc(h.repo_id)).join(' <span>→</span> ')}</div>
@@ -1108,7 +1123,7 @@
             <div class="health-grid">
               ${sources.map((s) => {
                 const st = String(s.state || 'unknown').toLowerCase();
-                const cls = st === 'ok' ? 'st-ok' : (st === 'broken' || st === 'needs_matt') ? 'st-bad' : 'st-warn';
+                const cls = st === 'ok' ? 'st-ok' : (st === 'broken' || st === 'needs_auth') ? 'st-bad' : 'st-warn';
                 return `
                   <div class="source-card">
                     <div class="source-top">

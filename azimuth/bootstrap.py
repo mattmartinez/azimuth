@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Read-only hardware & local-LLM detector and starter config scaffolder for Azimuth.
 
-Used by `azimuth-init` (or coding agents following `skills/azimuth/SKILL.md`) to
-inspect a user's GPU/RAM/installed engines and optionally scaffold a clean,
-valid starter config directory (`tuneables.yaml`, `lineage.yaml`, `AZIMUTH.md`).
+Designed so `python3 -m azimuth.bootstrap` works with zero third-party packages
+right after `git clone`. PyYAML is imported lazily only when `--write` is passed.
 """
 
 from __future__ import annotations
@@ -16,20 +15,21 @@ import platform
 import shutil
 import socket
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 ENGINE_BINARIES = (
     "ninfer-serve",
     "llama-server",
+    "tensorfold-native",
+    "tensorfold",
     "vllm",
     "ollama",
     "mlx_lm.server",
     "mlx-serve",
+    "omlx",
     "sushi",
+    "lms",
     "exllamav2",
     "tabby",
 )
@@ -49,6 +49,14 @@ def _run_text(cmd: list[str], timeout: int = 5) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return None
+
+
+def detect_hostname() -> str:
+    if platform.system() == "Darwin":
+        local = _run_text(["scutil", "--get", "LocalHostName"])
+        if local:
+            return local
+    return socket.gethostname().split(".")[0] or "workstation"
 
 
 def detect_ram_gib() -> int | None:
@@ -113,15 +121,37 @@ def detect_apple_silicon() -> dict[str, Any] | None:
 
 def detect_engines() -> list[str]:
     found: list[str] = []
+
+    def add(name: str) -> None:
+        if name not in found:
+            found.append(name)
+
     for name in ENGINE_BINARIES:
         if shutil.which(name):
-            found.append(name)
-    # Also scan /usr/local/bin for versioned ninfer-serve-* / llama-server-* binaries
-    local_bin = Path("/usr/local/bin")
-    if local_bin.is_dir():
-        for prefix in ("ninfer-serve", "llama-server"):
-            if prefix not in found and any(local_bin.glob(f"{prefix}-*")):
-                found.append(prefix)
+            add(name)
+
+    # Scan common user/Homebrew/local bin directories for versioned or non-PATH binaries
+    extra_dirs = [
+        Path("/usr/local/bin"),
+        Path("/opt/homebrew/bin"),
+        Path.home() / ".local/bin",
+    ]
+    for d in extra_dirs:
+        if not d.is_dir():
+            continue
+        for name in ENGINE_BINARIES:
+            if (d / name).exists() or any(d.glob(f"{name}-*")):
+                add(name)
+
+    # Also check running processes so active LaunchAgents / daemons are caught
+    ps_out = _run_text(["ps", "-Ao", "comm="])
+    if ps_out:
+        running_lines = [Path(line.strip()).name for line in ps_out.splitlines() if line.strip()]
+        for proc in running_lines:
+            for name in ENGINE_BINARIES:
+                if proc == name or proc.startswith(f"{name}-"):
+                    add(name)
+
     return found
 
 
@@ -130,7 +160,7 @@ def detect_environment() -> dict[str, Any]:
     apple = detect_apple_silicon()
     ram_gib = detect_ram_gib()
     engines = detect_engines()
-    host = socket.gethostname().split(".")[0] or "workstation"
+    host = detect_hostname()
 
     # Prefer highest-VRAM GPU as primary compute card
     primary_gpu = max(gpus, key=lambda g: g.get("vram_gib") or 0) if gpus else None
@@ -194,15 +224,6 @@ def build_starter_configs(env: dict[str, Any]) -> tuple[dict[str, Any], dict[str
     engine_name = engines[0] if engines else ("mlx-serve" if is_mac else "llama.cpp")
 
     sources: dict[str, Any] = {
-        "github_releases": [
-            {
-                "id": "gh_llamacpp_releases",
-                "repo": "ggml-org/llama.cpp",
-                "why": "Upstream llama.cpp releases and quant/kernel updates",
-                "quiet_after_days": 7,
-                "limit": 5,
-            }
-        ],
         "hf_orgs": [
             {
                 "id": "hf_qwen",
@@ -213,8 +234,21 @@ def build_starter_configs(env: dict[str, Any]) -> tuple[dict[str, Any], dict[str
             }
         ],
     }
+    gh_releases: list[dict[str, Any]] = []
+    gh_tags: list[dict[str, Any]] = []
+
+    if not is_mac or "llama-server" in engines:
+        gh_releases.append(
+            {
+                "id": "gh_llamacpp_releases",
+                "repo": "ggml-org/llama.cpp",
+                "why": "Upstream llama.cpp releases and quant/kernel updates",
+                "quiet_after_days": 7,
+                "limit": 5,
+            }
+        )
     if "ninfer-serve" in engines:
-        sources["github_tags"] = [
+        gh_tags.append(
             {
                 "id": "gh_ninfer_tags",
                 "repo": "iamwavecut/ninfer-all",
@@ -222,9 +256,19 @@ def build_starter_configs(env: dict[str, Any]) -> tuple[dict[str, Any], dict[str
                 "quiet_after_days": 7,
                 "limit": 15,
             }
-        ]
+        )
+    if "mlx_lm.server" in engines or "mlx-serve" in engines or is_mac:
+        gh_tags.append(
+            {
+                "id": "gh_mlxlm_tags",
+                "repo": "ml-explore/mlx-lm",
+                "why": "Apple Silicon MLX inference runtime tags",
+                "quiet_after_days": 30,
+                "limit": 10,
+            }
+        )
     if "vllm" in engines:
-        sources["github_releases"].append(
+        gh_releases.append(
             {
                 "id": "gh_vllm_releases",
                 "repo": "vllm-project/vllm",
@@ -233,19 +277,108 @@ def build_starter_configs(env: dict[str, Any]) -> tuple[dict[str, Any], dict[str
                 "limit": 5,
             }
         )
+    if gh_releases:
+        sources["github_releases"] = gh_releases
+    if gh_tags:
+        sources["github_tags"] = gh_tags
 
     tuneables = {
         "version": 1,
         "rig": rig_block,
         "priority_keywords": [
             "qwen",
-            "gguf",
+            "mlx" if is_mac else "gguf",
             "speculative",
             "mtp",
             "min_p",
         ],
         "sources": sources,
     }
+
+    if is_mac:
+        base_config = {
+            "base": "Replace with model name",
+            "quant": "4-bit MLX",
+            "format": "MLX / Metal",
+            "build": engine_name,
+            "gpu": gpu_knob,
+            "lora": "none",
+            "vector": "none",
+            "adapter": "none",
+            "passes": "1",
+            "omega": "off",
+            "context": "65,536",
+            "kv": "fp8",
+            "hostkv": "0 MiB",
+            "vision": "off",
+            "draft": "none",
+            "tokens": "0",
+            "temp": "0.8",
+            "topk": "20",
+            "topp": "0.95",
+            "minp": "0.05",
+            "reason": "conclude",
+        }
+        na_knobs = ["residency", "cache", "adaptive", "ngram", "gdn"]
+    else:
+        base_config = {
+            "base": "Replace with model name",
+            "quant": "Q4_K_M",
+            "format": "GGUF",
+            "build": engine_name,
+            "gpu": gpu_knob,
+            "lora": "none",
+            "vector": "none",
+            "adapter": "none",
+            "passes": "1",
+            "omega": "off",
+            "context": "65,536",
+            "kv": "q8_0",
+            "hostkv": "0 MiB",
+            "vision": "off",
+            "residency": "vram",
+            "cache": "auto",
+            "adaptive": "off",
+            "ngram": "none",
+            "draft": "none",
+            "tokens": "0",
+            "temp": "0.8",
+            "topk": "20",
+            "topp": "0.95",
+            "minp": "0.05",
+            "reason": "conclude",
+        }
+        na_knobs = []
+
+    family: dict[str, Any] = {
+        "id": "primary",
+        "name": "Primary Local Model",
+        "short_name": "Primary",
+        "host_role": host_role,
+        "tier": "active",
+        "desc": "Replace with your active daily-driver model",
+        "summary": f"{engine_name} · {gpu_knob}",
+        "overview_keys": ["base", "quant", "build", "context", "temp"],
+        "hero": "—",
+        "unit": "s",
+        "delta": "Initial baseline captured by azimuth-init",
+        "base_config": base_config,
+        "steps": [
+            {
+                "id": "s1",
+                "title": "Initial baseline",
+                "state": "live",
+                "date": today,
+                "why": (
+                    "Starter baseline generated by azimuth-init. Replace base_config and "
+                    "add hf_repo: 'owner/repo' to enable automatic Hugging Face lineage."
+                ),
+            }
+        ],
+        "branches": [],
+    }
+    if na_knobs:
+        family["na"] = na_knobs
 
     lineage = {
         "version": 1,
@@ -256,61 +389,7 @@ def build_starter_configs(env: dict[str, Any]) -> tuple[dict[str, Any], dict[str
             "shipped_live": 0,
             "pruned_after_test": 0,
         },
-        "families": [
-            {
-                "id": "primary",
-                "name": "Primary Local Model",
-                "short_name": "Primary",
-                "host_role": host_role,
-                "tier": "active",
-                "desc": "Replace with your active daily-driver model",
-                "summary": f"{engine_name} · {gpu_knob}",
-                "overview_keys": ["base", "quant", "build", "context", "temp"],
-                "hero": "—",
-                "unit": "s",
-                "delta": "Initial baseline captured by azimuth-init",
-                "base_config": {
-                    "base": "Replace with model name",
-                    "quant": "Q4_K_M",
-                    "format": "MLX" if is_mac else "GGUF",
-                    "build": engine_name,
-                    "gpu": gpu_knob,
-                    "lora": "none",
-                    "vector": "none",
-                    "adapter": "none",
-                    "passes": "1",
-                    "omega": "off",
-                    "context": "65,536",
-                    "kv": "q8_0",
-                    "hostkv": "0 MiB",
-                    "vision": "off",
-                    "residency": "vram",
-                    "cache": "auto",
-                    "adaptive": "off",
-                    "ngram": "none",
-                    "draft": "none",
-                    "tokens": "0",
-                    "temp": "0.8",
-                    "topk": "20",
-                    "topp": "0.95",
-                    "minp": "0.05",
-                    "reason": "conclude",
-                },
-                "steps": [
-                    {
-                        "id": "s1",
-                        "title": "Initial baseline",
-                        "state": "live",
-                        "date": today,
-                        "why": (
-                            "Starter baseline generated by azimuth-init. Replace base_config and "
-                            "add hf_repo: 'owner/repo' to enable automatic Hugging Face lineage."
-                        ),
-                    }
-                ],
-                "branches": [],
-            }
-        ],
+        "families": [family],
     }
 
     brief = f"""# Azimuth Research Brief
@@ -331,6 +410,8 @@ Everything is a hypothesis. Never assume an upstream release is faster or better
 
 
 def write_starter_dir(out_dir: Path, env: dict[str, Any], force: bool = False) -> list[Path]:
+    import yaml  # Lazy import so read-only `python3 -m azimuth.bootstrap` needs zero deps
+
     out_dir.mkdir(parents=True, exist_ok=True)
     tuneables, lineage, brief = build_starter_configs(env)
     targets = {

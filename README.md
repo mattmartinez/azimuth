@@ -35,23 +35,22 @@ Azimuth solves all three with a deterministic compiler and a zero-dependency sta
 
 ### Option 1: One-Shot Setup with Your Coding Agent (Recommended)
 
-Azimuth ships with a ready-to-use Agent Skill ([skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)) and hardware detector (`azimuth-init`) designed for Claude Code, Codex, T3 Code, OpenCode, or any terminal coding agent.
-
-Paste this single prompt into your coding agent:
+Open a **blank session** with your coding agent (Claude Code, Codex, T3 Code, OpenCode, Cursor, etc.) and paste this:
 
 ```text
-Clone https://github.com/mattmartinez/azimuth, follow skills/azimuth/SKILL.md, inspect my GPU and running local LLM setup with `python3 -m azimuth.bootstrap`, generate my real `my-rig/tuneables.yaml` and `my-rig/lineage.yaml`, validate with `--strict`, and start Azimuth on http://127.0.0.1:8080.
+Clone https://github.com/mattmartinez/azimuth and set it up for my machine. Inspect my GPU and local LLM setup, figure out what I'm running (or what fits on my hardware), and get Azimuth running.
 ```
 
-To teach your agent how to maintain your lineage tree permanently (logging benchmarks, promoting winners, rejecting dead ends, and running a daily upstream scout), install the skill once:
+That's it. The repo includes [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md), and a zero-dependency hardware/engine detector (`python3 -m azimuth.bootstrap`), so your agent automatically detects your GPU/RAM and running engines, generates your real `my-rig/` configs, validates them strictly, and launches the dashboard on `http://127.0.0.1:8080`.
+
+To let your agent maintain Azimuth across future sessions too (logging benchmarks, promoting winners, rejecting dead ends, and running a daily upstream scout), install the bundled skill once:
 
 ```bash
-# Claude Code / Codex / compatible agent skill directory
 mkdir -p ~/.claude/skills/azimuth
 cp skills/azimuth/SKILL.md ~/.claude/skills/azimuth/SKILL.md
 ```
 
-From then on, whenever you finish tuning a model or running a benchmark, just tell your agent: *"Log this run in Azimuth and refresh the dashboard."*
+From then on, whenever you tune a knob or run a benchmark, just tell your agent: *"Log this run in Azimuth and refresh the dashboard."*
 
 ### Option 2: Docker Compose (Instant Demo or Custom Rig)
 
@@ -70,13 +69,14 @@ AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build
 ### Option 3: Local Python CLI (3.11+)
 
 ```bash
-pip install -e .
+python3 -m venv .venv
+.venv/bin/pip install -e .
 
 # Preview the included example dataset
 ./scripts/preview.sh
 
 # Or auto-detect your GPU/engines and scaffold ./my-rig/
-azimuth-init --write my-rig
+.venv/bin/azimuth-init --write my-rig
 ./scripts/run.sh my-rig 8080
 ```
 

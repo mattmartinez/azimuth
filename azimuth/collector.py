@@ -104,7 +104,7 @@ DEFAULT_GROUPS: list[list[Any]] = [
     ],
 ]
 
-VALID_STEP_STATES = {"live", "sup", "testing"}
+VALID_STEP_STATES = {"live", "sup", "testing", "planned"}
 VALID_BRANCH_STATES = {"queued", "pruned", "testing"}
 VALID_HOST_ROLES = {"workstation", "laptop"}
 VALID_TIERS = {"active", "standby"}
@@ -777,8 +777,8 @@ def poll_sources(
                 conn.commit()
             continue
 
-        # Respect needs_matt pause so expired keys don't trigger retry storms
-        if prev_state == "needs_matt":
+        # Respect needs_auth pause so expired keys don't trigger retry storms
+        if prev_state == "needs_auth":
             conn.execute("UPDATE sources SET last_try = ? WHERE source_id = ?", (now, sid))
             conn.commit()
             continue
@@ -847,9 +847,9 @@ def poll_sources(
             err_str = str(exc)[:300]
             fails = prev_failures + 1
             if any(code in err_str for code in ("HTTP 401", "HTTP 402")):
-                state = "needs_matt"
+                state = "needs_auth"
             elif "HTTP 403" in err_str and "rate limit" not in err_str.lower():
-                state = "needs_matt"
+                state = "needs_auth"
             elif fails >= 3:
                 state = "broken"
             else:
@@ -878,7 +878,7 @@ def poll_sources(
             (r["source_id"], cutoff),
         ).fetchone()[0]
         st = r["state"]
-        if st in ("broken", "needs_matt"):
+        if st in ("broken", "needs_auth"):
             overall = "degraded"
         elif st in ("degraded", "quiet") and overall == "ok":
             overall = "warning"
@@ -1684,9 +1684,11 @@ def build_tree_json(
         for k, _ in knobs:
             key_to_group[k] = gtitle
 
-    ws = (tuneables.get("rig") or {}).get("workstation") or {}
-    wb_rel = ws.get("workbench_results")
-    router_rel = ws.get("router_config")
+    rig = tuneables.get("rig") or {}
+    ws = rig.get("workstation") or {}
+    lap = rig.get("laptop") or {}
+    wb_rel = ws.get("workbench_results") or lap.get("workbench_results")
+    router_rel = ws.get("router_config") or lap.get("router_config")
 
     wb_agg = load_workbench_aggregates(repo_root / wb_rel) if wb_rel else {}
     router_by_id, _ = parse_router_config(repo_root / router_rel) if router_rel else ({}, {})

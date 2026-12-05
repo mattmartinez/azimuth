@@ -8,6 +8,7 @@ __pycache__/
 venv/
 dist/
 build/
+*.egg-info/
 web/api/
 my-rig/
 .DS_Store

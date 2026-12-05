@@ -15,39 +15,33 @@ Azimuth is a read-only local-LLM model lineage dashboard, deterministic YAML com
 
 Use this when the user asks you to install or set up Azimuth for their machine.
 
-1. **Locate or clone Azimuth**, then install it in editable mode (or verify `python3 -m azimuth.collector` works):
-   ```bash
-   pip install -e .
-   ```
-2. **Inspect the user's hardware and local LLM stack** (read-only):
+1. **Inspect hardware first (zero dependencies)** right after cloning:
    ```bash
    python3 -m azimuth.bootstrap
    ```
-   Also inspect whatever local LLM server configs or running services exist on the machine (for example: `llama-server` / `ninfer-serve` presets or systemd units, `vllm` launch scripts, `ollama list`, `mlx-serve` / `sushi` configs, or model directories) so you capture their **real** active models and flags instead of placeholder text.
-3. **Scaffold a config directory** (default `my-rig/` in the repo, or a user-chosen path):
+   Also inspect whatever local LLM server configs, LaunchAgents, systemd units, or model directories exist on the machine (`llama-server`, `ninfer-serve`, `tensorfold-native`, `vllm`, `ollama`, `mlx-serve`, `sushi`, `~/.omp/agent/models.yml`, etc.) so you capture their **real** active models and flags instead of placeholder text.
+2. **Create a local virtualenv and install Azimuth** (avoids PEP 668 system-Python errors on macOS Homebrew, Arch, Ubuntu 24+):
    ```bash
-   python3 -m azimuth.bootstrap --write my-rig
+   python3 -m venv .venv
+   .venv/bin/pip install -e .
+   ```
+3. **Scaffold a config directory** (default `my-rig/`, gitignored):
+   ```bash
+   .venv/bin/azimuth-init --write my-rig
    ```
    Then edit `my-rig/tuneables.yaml` and `my-rig/lineage.yaml` to match the user's real rig:
-   - Set exact GPU model, VRAM, RAM, and upstream GitHub/Hugging Face sources in `my-rig/tuneables.yaml`.
-   - If the user has an INI-style router preset (e.g. `profile-router.conf`) or benchmark JSONL log, set `router_config` / `workbench_results` paths so drift checking and benchmark hydration work automatically.
-   - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby model (`tier: standby`).
+   - Set exact GPU/Apple Silicon specs, RAM, and upstream GitHub/Hugging Face sources in `my-rig/tuneables.yaml`.
+   - If the user has an INI-style router preset (e.g. `profile-router.conf`) or benchmark JSONL log, set `router_config` / `workbench_results` under `rig.workstation` or `rig.laptop`.
+   - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby model (`tier: standby`). For models the user wants to track that are not downloaded or running yet, use `state: planned` on the baseline step.
    - Always set `hf_repo: "owner/repo"` on steps/branches that come from Hugging Face so Azimuth automatically walks `base_model` provenance and quant metadata.
    - Put only genuinely measured metrics in `metrics:` — leave `hero: "—"` if no benchmark has been run yet.
-4. **Compile and validate strictly:**
-   ```bash
-   python3 -m azimuth.collector \
-     --repo-root my-rig \
-     --config-dir my-rig \
-     --db my-rig/.state/azimuth.db \
-     --out-dir web/api \
-     --seed \
-     --strict
-   ```
-5. **Start the UI:**
-   - With Docker Compose: `AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build -d`
-   - Or locally with Python: `./scripts/run.sh my-rig 8080`
-   Verify `http://127.0.0.1:8080/api/tree.json` and `http://127.0.0.1:8080/api/health.json` return HTTP 200 with `ok: true`.
+4. **Compile, validate strictly, and start the UI:**
+   - Local Python (auto-uses `.venv` and auto-seeds a fresh DB):
+     ```bash
+     ./scripts/run.sh my-rig 8080
+     ```
+     (Run in background/daemon mode so the terminal returns, then verify `http://127.0.0.1:8080/api/tree.json` and `http://127.0.0.1:8080/api/health.json` return HTTP 200 with `ok: true`.)
+   - Or Docker Compose: `AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build -d`
 
 ---
 
@@ -60,6 +54,8 @@ Use this whenever the user tunes a knob, upgrades an engine, tests an adapter/qu
 - **Step states (`steps[].state`):**
   - `sup` — earlier kept step in the chain (`KEPT` in UI)
   - `live` — currently running configuration (`LIVE ◆` in UI; only one step per family should be `live`)
+  - `testing` — staged or benchmarked revision, not live yet (`TESTING` in UI)
+  - `planned` — planned baseline for a model not downloaded or run yet (`PLANNED` in UI)
 - **Branch states (`branches[].state`):**
   - `queued` — upstream idea or release **not tested yet** (`◇ UNTESTED` if `idea_stage: runs_on_hardware` and no `block:`, otherwise `◇ BLOCKED`)
   - `testing` — **already benchmarked** on this rig, awaiting user decision (`● BENCHMARKED`)

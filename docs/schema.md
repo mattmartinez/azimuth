@@ -70,7 +70,7 @@ Defines model families, their chronological evolution spines (`steps`), and reje
   - `overview_keys` *(optional)*: up to 5 knob keys previewed on the `All` grid card
   - `base_config`: initial knob map for step 1
   - `steps[]`:
-    - `id`, `title`, `state` (`sup` | `live` | `testing`), `date`, `hf_repo` *(optional, inherited by subsequent steps)*
+    - `id`, `title`, `state` (`sup` | `live` | `testing` | `planned`), `date`, `hf_repo` *(optional, inherited by subsequent steps)*
     - `set`: only the knobs changed at this revision (parent values inherit automatically; diffs are computed automatically)
     - `workbench_id` *(optional)*: hydrates benchmark timing, pass rate, and avg decode from `results.jsonl`
     - `metrics`: list of `[measurement, before, after]` rows
@@ -102,7 +102,7 @@ When `router_config` is configured and a family declares `model_id`, Azimuth par
 | Endpoint | Contents |
 |---|---|
 | `GET /api/tree.json` | `schema_version`, `generated_at`, `snapshot`, `footnote`, `rig`, `router_models`, `counts`, `scorecard`, `groups`, and resolved `families[]` (with `values`, `config_drift`, per-step `effective_config` & `changes`, and `branches`). |
-| `GET /api/status.json` | `schema_version`, `generated_at`, `collector_last_run`, `overall` (`ok` / `warning` / `degraded`), `validation_error`, `new_items_this_run`, `pending_intake_count`, and per-source status (`ok` / `degraded` / `broken` / `quiet` / `needs_matt` / `skipped`). |
+| `GET /api/status.json` | `schema_version`, `generated_at`, `collector_last_run`, `overall` (`ok` / `warning` / `degraded`), `validation_error`, `new_items_this_run`, `pending_intake_count`, and per-source status (`ok` / `degraded` / `broken` / `quiet` / `needs_auth` / `skipped`). |
 | `GET /api/intake.json` | Un-triaged upstream items queued from watched GitHub/HF sources (`count`, `priority_count`, `items[]` with `priority_hits`, `url`, `summary`). |
 | `GET /api/health.json` | Compact probe endpoint (`ok`, `overall`, `validation_error`, `collector_last_run`, `pending_intake_count`, `live_families`, `queued_ideas`, `config_drifts`). |
 
