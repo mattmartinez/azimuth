@@ -19,7 +19,10 @@ Azimuth is a local-first model lineage dashboard and experiment tracker for runn
 Open a blank session with Claude Code, Codex, T3 Code, OpenCode, or Cursor and paste:
 
 ```text
-Clone https://github.com/mattmartinez/azimuth and set it up for my machine. Inspect my GPU and local LLM setup, figure out what I'm running (or what fits on my hardware), get Azimuth running, and open the dashboard in my browser once it's done.
+Clone https://github.com/mattmartinez/azimuth and set it up
+for my machine. Inspect my GPU and local LLM setup, figure out
+what I'm running (or what fits on my hardware), get Azimuth
+running, and open the dashboard in my browser once it's done.
 ```
 
 > **Audit before running:** Your agent reads ~125 lines of plain markdown ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)) — no remote install scripts, no hidden Unicode, scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) and [scripts/check-unicode.py](scripts/check-unicode.py).
