@@ -4,6 +4,8 @@ services:
       context: .
       target: collector
     command:
+      - --repo-root
+      - /config
       - --config-dir
       - /config
       - --db
@@ -12,6 +14,7 @@ services:
       - /api
       - --seed
       - --skip-network
+      - --strict
     volumes:
       - ./examples:/config:ro
       - azimuth-state:/state

@@ -8,6 +8,8 @@ rig:
     vram_gib: 16
     cuda_arch: sm120a
     ram_gib: 64
+    router_config: profile-router.conf
+    workbench_results: results.jsonl
   laptop:
     name: laptop
     chip: "Apple Silicon"

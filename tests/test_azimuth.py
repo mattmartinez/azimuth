@@ -305,6 +305,65 @@ class TestLineageCompiler(unittest.TestCase):
                 self.assertEqual(by_id3["src_auth"]["consecutive_failures"], 1)
             conn.close()
 
+    def test_quiet_source_detection_and_priority_intake(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "state.db"
+            conn = collector.init_db(db)
+            tuneables = {
+                "priority_keywords": ["dflash2", "qwen4"],
+                "sources": {
+                    "github_releases": [
+                        {"id": "src_quiet", "repo": "org/stale", "quiet_after_days": 7},
+                        {"id": "src_fresh", "repo": "org/fresh", "quiet_after_days": 30},
+                    ]
+                },
+            }
+
+            def fake_releases(cfg, etag, user_agent=""):
+                if cfg["id"] == "src_quiet":
+                    return (
+                        200,
+                        [
+                            {
+                                "item_id": "gh_rel:org/stale:v0.1",
+                                "kind": "github_release",
+                                "title": "org/stale v0.1",
+                                "url": "https://github.com/org/stale/releases/tag/v0.1",
+                                "published_at": "2020-01-01T00:00:00Z",
+                                "summary": "old release",
+                            }
+                        ],
+                        '"q1"',
+                    )
+                return (
+                    200,
+                    [
+                        {
+                            "item_id": "gh_rel:org/fresh:v2.0",
+                            "kind": "github_release",
+                            "title": "Qwen4 DFlash2 drafter v2.0",
+                            "url": "https://github.com/org/fresh/releases/tag/v2.0",
+                            "published_at": collector.iso_now(),
+                            "summary": "adds DFlash2 support",
+                        }
+                    ],
+                    '"f1"',
+                )
+
+            with mock.patch.object(collector, "fetch_github_releases", side_effect=fake_releases):
+                st = collector.poll_sources(conn, tuneables, seed=False, skip_network=False)
+                intake = collector.build_intake_json(conn)
+
+            conn.close()
+            by_id = {s["id"]: s for s in st["sources"]}
+            self.assertEqual(by_id["src_quiet"]["state"], "quiet")
+            self.assertEqual(by_id["src_fresh"]["state"], "ok")
+            self.assertEqual(st["overall"], "warning")
+            self.assertEqual(intake["count"], 2)
+            self.assertEqual(intake["priority_count"], 1)
+            prio = [i for i in intake["items"] if i["priority"]][0]
+            self.assertEqual(sorted(prio["priority_hits"]), ["dflash2", "qwen4"])
+
     def test_examples_compile_strictly(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "out"
@@ -321,6 +380,13 @@ class TestLineageCompiler(unittest.TestCase):
             tree = json.loads((out / "tree.json").read_text(encoding="utf-8"))
             self.assertGreaterEqual(len(tree["families"]), 2)
             self.assertEqual(tree["schema_version"], 1)
+            self.assertEqual(tree["counts"]["config_drifts"], 0)
+            # Verify example results.jsonl hydrated into step s3 and pruned branch b-iq4nl
+            qwen = next(f for f in tree["families"] if f["id"] == "qwen4-moe")
+            s3 = next(s for s in qwen["steps"] if s["id"] == "s3")
+            self.assertEqual(s3["metrics"][0], ["Benchmark time", "460.1 s", "280.2 s"])
+            pruned = next(b for b in qwen["branches"] if b["id"] == "b-iq4nl")
+            self.assertEqual(pruned["metrics"][0], ["Benchmark time", "460.1 s", "516.8 s"])
 
 
 class TestWebSecurityHardening(unittest.TestCase):
@@ -345,8 +411,8 @@ class TestWebSecurityHardening(unittest.TestCase):
             self.assertIsNone(re.search(r"\bon(?:click|error|load|change|input)\s*=", content, flags=re.IGNORECASE))
             self.assertIsNone(re.search(r"\bstyle\s*=", content, flags=re.IGNORECASE))
 
-        # No fake sample data fallback and URL allowlist enforced
-        self.assertIn("ALLOWED_SCHEMES", js)
+        # No fake sample data fallback and strict https:/t3-thread: URL allowlist (no http:)
+        self.assertIn("ALLOWED_SCHEMES = new Set(['https:', 't3-thread:'])", js)
         self.assertIn("EXPECTED_SCHEMA", js)
         self.assertNotIn("SAMPLE_TREE", js)
 

@@ -4,6 +4,9 @@
 
 # Azimuth
 
+[![CI](https://github.com/mattmartinez/azimuth/actions/workflows/ci.yml/badge.svg)](https://github.com/mattmartinez/azimuth/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Everything is a hypothesis.**
 
 Azimuth is an open-source local-LLM model lineage, configuration tree, and research radar.
@@ -43,11 +46,18 @@ docker compose up --build
 
 Open **http://localhost:8080** to inspect the example lineage tree.
 
-### Option 2: Run locally with Python 3.12+
+### Option 2: Run locally with Python 3.11+
 
 ```bash
-pip install pyyaml
-python3 -m azimuth.collector \
+pip install -e .
+./scripts/preview.sh
+```
+
+Or invoke the CLI directly:
+
+```bash
+azimuth \
+  --repo-root examples \
   --config-dir examples \
   --db /tmp/azimuth.db \
   --out-dir web/api \
@@ -59,6 +69,8 @@ python3 -m http.server 8080 --directory web
 ```
 
 To poll live upstream GitHub and Hugging Face sources configured in `examples/tuneables.yaml`, omit `--skip-network` (and optionally export `GITHUB_TOKEN` to raise GitHub API rate limits).
+
+See [docs/schema.md](docs/schema.md) for the complete `lineage.yaml`, `tuneables.yaml`, router drift, and `/api/*.json` specification.
 
 ## Repository Layout
 

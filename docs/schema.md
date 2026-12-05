@@ -1,0 +1,111 @@
+# Azimuth Schema & API Reference
+
+Azimuth uses **schema version `1`** across both its declarative YAML inputs and compiled read-only JSON outputs.
+
+---
+
+## Input Files
+
+### 1. `tuneables.yaml`
+
+Defines hardware envelopes, optional paths to live router / benchmark files, priority keywords, and allowlisted upstream sources.
+
+```yaml
+version: 1
+
+rig:
+  workstation:
+    name: workstation
+    gpu: "NVIDIA RTX 5070 Ti"
+    vram_gib: 16
+    cuda_arch: sm120a
+    ram_gib: 64
+    router_config: profile-router.conf      # optional, relative to --repo-root
+    workbench_results: results.jsonl        # optional, relative to --repo-root
+  laptop:
+    name: laptop
+    chip: "Apple Silicon"
+    unified_memory_gib: 24
+
+priority_keywords:
+  - qwen4
+  - dflash2
+
+sources:
+  github_tags:
+    - id: gh_engine_tags
+      repo: owner/repo
+      quiet_after_days: 7
+      limit: 15
+  github_releases:
+    - id: gh_engine_releases
+      repo: owner/repo
+      quiet_after_days: 14
+      limit: 5
+  github_prs:
+    - id: gh_engine_prs
+      repo: owner/repo
+      state: all
+      quiet_after_days: 7
+      limit: 15
+  hf_orgs:
+    - id: hf_org
+      author: OrgName
+      quiet_after_days: 30
+      limit: 10
+```
+
+### 2. `lineage.yaml`
+
+Defines model families, their chronological evolution spines (`steps`), and pruned/on-radar experiments (`branches`).
+
+- **`version`**: must be `1`.
+- **`groups`** *(optional)*: custom `[[groupTitle, [[knobKey, knobLabel], ...]], ...]`. Omit to use the built-in 7-group / 26-knob catalog (`base`, `quant`, `format`, `build`, `gpu`, `lora`, `vector`, `adapter`, `passes`, `omega`, `context`, `kv`, `hostkv`, `vision`, `gdn`, `residency`, `cache`, `adaptive`, `ngram`, `draft`, `tokens`, `temp`, `topk`, `topp`, `minp`, `reason`).
+- **`scorecard`**: `{started_on, pitches_made, pitches_accepted, shipped_live, pruned_after_test}`.
+- **`families[]`**:
+  - `id` (unique string), `name`, `short_name`, `host_role` (`workstation` | `laptop`), `desc`, `summary`
+  - `model_id` *(optional)*: matches a `[section]` in `router_config` for automatic live drift detection
+  - `na` *(optional)*: list of inapplicable knob keys hidden for this architecture
+  - `overview_keys` *(optional)*: up to 5 knob keys previewed on the `All` grid card
+  - `base_config`: initial knob map for step 1
+  - `steps[]`:
+    - `id`, `title`, `state` (`sup` | `live` | `testing`), `date`
+    - `set`: only the knobs changed at this revision (parent values inherit automatically; diffs are computed automatically)
+    - `workbench_id` *(optional)*: hydrates benchmark timing, pass rate, and avg decode from `results.jsonl`
+    - `metrics`: list of `[measurement, before, after]` rows
+    - `why`, `evidence: [{url, note}]`, `thread_url`
+  - `branches[]`:
+    - `id`, `key` (target knob), `title`, `state` (`radar` | `pruned` | `testing`)
+    - `parent` *(optional)*: step `id` where this experiment forked
+    - `idea_stage` *(optional)*: `heard_of` | `has_code` | `has_numbers` | `runs_on_hardware` | `tested`
+    - `stage`, `block`, `date`, `old`, `new`, `workbench_id`, `metrics`, `why`, `evidence`, `thread_url`
+
+### 3. `snapshot.json` *(optional)*
+
+Stamps Git provenance into `tree.json` when the collector runs outside a `.git` checkout (for example inside a container or Kubernetes PVC):
+
+```json
+{"commit": "a1b2c3d", "date": "2026-12-05", "dirty": false}
+```
+
+### 4. Router Drift Checks
+
+When `router_config` is configured and a family declares `model_id`, Azimuth parses `[*]` defaults plus `[<model_id>]` overrides (supporting both plain INI files and `echo "..."` systemd drop-ins) and checks:
+
+`context` (`max-context`), `kv` (`kv-dtype`), `hostkv` (`host-kv-mib`), `vision` (`vision`), `residency` (`expert-residency`), `cache` (`expert-cache-mib`), `adaptive` (`expert-cache-adaptive`), `tokens` (`draft-tokens`), `temp` (`temperature`), `topk` (`top-k`), `topp` (`top-p`), `minp` (`min-p`), and `reason` (`reasoning-loop`).
+
+---
+
+## Compiled Read-Only JSON API
+
+| Endpoint | Contents |
+|---|---|
+| `GET /api/tree.json` | `schema_version`, `generated_at`, `snapshot`, `footnote`, `rig`, `router_models`, `counts`, `scorecard`, `groups`, and resolved `families[]` (with `values`, `config_drift`, per-step `effective_config` & `changes`, and `branches`). |
+| `GET /api/status.json` | `schema_version`, `generated_at`, `collector_last_run`, `overall` (`ok` / `warning` / `degraded`), `validation_error`, `new_items_this_run`, `pending_intake_count`, and per-source status (`ok` / `degraded` / `broken` / `quiet` / `needs_matt` / `skipped`). |
+| `GET /api/intake.json` | Un-triaged upstream items queued from watched GitHub/HF sources (`count`, `priority_count`, `items[]` with `priority_hits`, `url`, `summary`). |
+| `GET /api/health.json` | Compact probe endpoint (`ok`, `overall`, `validation_error`, `collector_last_run`, `pending_intake_count`, `live_families`, `on_radar_ideas`, `config_drifts`). |
+
+## Validation & Failure Behavior
+
+- If `lineage.yaml` fails YAML parsing or schema validation (unknown knob, duplicate ID, dangling `parent` step ID, invalid state), Azimuth **preserves the last good `tree.json`** on disk, writes the exact error into `status.json` (`validation_error`) and `health.json`, and sets `overall: "degraded"`.
+- Pass `--strict` in CI or pre-deploy scripts to exit with code `2` on validation errors.

@@ -18,6 +18,7 @@ families:
     host_role: workstation
     desc: "Sparse MoE · 35B total / 3B active"
     summary: "256K ctx · 118.5 tok/s · adaptive cache"
+    model_id: "qwen4-35b-a3b-live"
     na: [gdn]
     overview_keys: [base, quant, build, context, cache]
     hero: "280.2"
@@ -62,9 +63,7 @@ families:
         title: "Stock Q4"
         state: sup
         date: "2026-12-03"
-        metrics:
-          - ["Benchmark time", "—", "460.1 s"]
-          - ["Avg decode", "—", "50.4 tok/s"]
+        workbench_id: "qwen4-35b-stock-q4km"
         why: "Baseline run on stock GGUF Q4_K_M established pass accuracy before engine and cache tuning."
       - id: s2
         title: "Native engine"
@@ -86,12 +85,10 @@ families:
         title: "Adaptive cache"
         state: sup
         date: "2026-12-04"
+        workbench_id: "qwen4-35b-adaptive"
         set:
           cache: "auto (7,963 MiB)"
           adaptive: "on"
-        metrics:
-          - ["Benchmark time", "460.1 s", "280.2 s"]
-          - ["Avg decode", "50.4 tok/s", "84.2 tok/s"]
         why: "Adaptive GPU expert caching eliminated thrashing and more than doubled active decode throughput."
       - id: s4
         title: "Text-only + Cache"
@@ -123,8 +120,7 @@ families:
         parent: s1
         date: "2026-12-03"
         new: "UD-IQ4_NL"
-        metrics:
-          - ["Benchmark time", "460.1 s", "516.8 s"]
+        workbench_id: "qwen4-35b-ud-iq4nl"
         why: "Dynamic IQ4_NL quant passed all checks but ran 56.7s slower than Q4_K_M on the same hardware."
       - id: b-loop
         key: adapter
@@ -155,6 +151,7 @@ families:
     host_role: workstation
     desc: "Dense 27B · PQ2_0 ternary"
     summary: "256K ctx · fits fully in 16 GB VRAM"
+    model_id: "ternary-27b-dense-live"
     na: [residency, cache, adaptive, ngram, vision]
     overview_keys: [base, quant, build, context, draft]
     hero: "—"

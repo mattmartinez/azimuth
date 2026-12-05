@@ -3,7 +3,7 @@
 
   const EXPECTED_SCHEMA = 1;
   const SYM = { live: '◆', sup: '○', pruned: '×', radar: '◇', testing: '◐' };
-  const ALLOWED_SCHEMES = new Set(['https:', 'http:', 't3-thread:']);
+  const ALLOWED_SCHEMES = new Set(['https:', 't3-thread:']);
 
   let DATA = null;
   let STATUS = null;
