@@ -59,9 +59,11 @@ Use this when the user asks you to install or set up Azimuth for their machine.
    1. **It's open:** Tell them Azimuth is running at `http://127.0.0.1:8045` and opened in their browser (and mention in half a sentence whether it's running in Docker so it stays up and refreshes hourly, or running locally via Python if Docker wasn't available).
    2. **Your machine:** One plain sentence summarizing what you detected (chip/GPU, memory, and whether a local model is already running).
    3. **What's on your board:** One short bullet per model added to the dashboard (what's running now vs. what's queued to try).
-   4. **What you can ask me next:** Give 3 simple things they can reply with right here in plain English:
-      - *"What's the best model or speedup to try next on my hardware?"*
-      - *"Help me test [model or tweak] and record whether it's faster or better."*
+   4. **What you can ask me next:** Give 4–5 everyday plain-English examples they can paste or reply with right here (tailored to their machine when helpful):
+      - *"Would this model work on my machine?"* (paste a model name or Hugging Face link)
+      - *"Read this tweet / post — can we do this here?"* (paste a link or screenshot of a new trick, quant, or engine release)
+      - *"Try this model (or tweak), benchmark it, and log whether it's faster or better."*
+      - *"What's worth trying next on my hardware?"*
       - *"Check for new local LLM updates every morning and tell me if anything is worth trying."*
    End with **one simple question**, e.g.: *"Take a look at the dashboard — what do you want to try first?"*
 
@@ -106,3 +108,15 @@ If the user schedules a daily agent task to check upstream releases:
 2. Flag any degraded/quiet sources from `status.json` or live router drifts from `tree.json`.
 3. Filter new `intake.json` items strictly against the user's hardware envelope (`vram_gib`, `ram_gib`, `cuda_arch` / `chip`) and active model families. Ignore anything that won't fit or duplicates an already `pruned` branch.
 4. Pitch at most **1–2 concrete, testable upgrades** in plain English with links and why they matter on this hardware. Never compile binaries, download weights, or change live configs during the scout pass — wait for user approval.
+
+---
+
+## Workflow 4: Evaluate a Link, Tweet, or Model Idea ("Can we do this here?")
+
+Use this when the user pastes a tweet, blog post, GitHub PR, Hugging Face repo, or asks *"Would this model work on my machine?"* or *"Can we do this here?"*:
+
+1. Check the idea against the user's real hardware envelope in `my-rig/tuneables.yaml` (GPU VRAM / unified memory, chip/architecture, active inference engine) and against already-tested `pruned` branches in `my-rig/lineage.yaml` so you don't retry a known dead end.
+2. Answer in plain English: **yes it fits**, **it fits with a trade-off** (e.g. smaller quant or shorter context), or **no, won't fit / blocked on this hardware** — and explain why in 2–3 sentences.
+3. Offer the next step cleanly:
+   - *"Want me to add this to your Azimuth board as an idea to test later?"* (`state: queued`, or `block:` if blocked)
+   - Or, if it fits and they want to test it now: run a measured A/B comparison against their live setup and log the real result (kept or rejected) in `my-rig/lineage.yaml`.
