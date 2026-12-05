@@ -1199,10 +1199,10 @@
     const prevLoadoutScroll = preserveScroll ? ($('.loadout-bar')?.scrollLeft ?? 0) : 0;
 
     // Remember keyboard focus across full #app re-renders (e.g. toggling a subsystem filter via Space/Enter)
+    const cssEsc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&'));
     const activeEl = document.activeElement;
-    let focusSelector = null;
-    if (activeEl && activeEl.closest && activeEl.closest('#app') && activeEl.dataset?.action) {
-      const cssEsc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&'));
+    let focusSelector = opts.focusSelector || null;
+    if (!focusSelector && activeEl && activeEl.closest && activeEl.closest('#app') && activeEl.dataset?.action) {
       const parts = ['action', 'group', 'family', 'kind', 'id', 'step']
         .filter((k) => activeEl.dataset[k] !== undefined)
         .map((k) => `[data-${k}="${cssEsc(activeEl.dataset[k])}"]`);
@@ -1357,8 +1357,13 @@
       activeSubsystem = activeSubsystem === grp ? null : grp;
       render({ preserveScroll: true });
     } else if (action === 'clear-filter') {
+      const prevSub = activeSubsystem;
       activeSubsystem = null;
-      render({ preserveScroll: true });
+      const escGroup = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(prevSub || '') : String(prevSub || '').replace(/["\\]/g, '\\$&');
+      render({
+        preserveScroll: true,
+        focusSelector: prevSub ? `[data-action="filter-sub"][data-group="${escGroup}"]` : null,
+      });
     } else if (action === 'close-drawer') {
       drawerOpen = false;
       const insp = $('#inspector-pane');
