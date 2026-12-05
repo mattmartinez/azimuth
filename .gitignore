@@ -11,4 +11,5 @@ build/
 *.egg-info/
 web/api/
 my-rig/
+.env
 .DS_Store

@@ -25,9 +25,11 @@ import html
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1872,10 +1874,107 @@ def run_collector(
         f"new={status['new_items_this_run']} pending_intake={status['pending_intake_count']} "
         f"families={len(tree['families']) if tree else 'preserved'} "
         f"drifts={drift_count if drift_count is not None else 'n/a'}"
-        + (f" validation_error={validation_error}" if validation_error else "")
+        + (f" validation_error={validation_error}" if validation_error else ""),
+        flush=True,
     )
     if strict and validation_error is not None:
         return 2
+    return 0
+
+
+def _config_fingerprint(config_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    """Return a cheap (filename, mtime_ns, size) tuple for watched config files."""
+    fp: list[tuple[str, int, int]] = []
+    for name in ("lineage.yaml", "tuneables.yaml", "snapshot.json"):
+        p = config_dir / name
+        try:
+            st = p.stat()
+            fp.append((name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            fp.append((name, 0, -1))
+    return tuple(fp)
+
+
+def run_collector_loop(
+    repo_root: Path | None,
+    config_dir: Path | None,
+    db_path: Path,
+    out_dir: Path,
+    interval: int,
+    seed: bool = False,
+    auto_seed: bool = False,
+    skip_network: bool = False,
+    strict: bool = False,
+    user_agent: str = DEFAULT_USER_AGENT,
+    watch_seconds: float = 2.0,
+) -> int:
+    """Run an initial compile+poll pass, then refresh every `interval` seconds and on config edits."""
+    _, resolved_cfg = resolve_paths(repo_root, config_dir)
+    initial_seed = seed or (auto_seed and not db_path.exists())
+
+    rc = run_collector(
+        repo_root=repo_root,
+        config_dir=config_dir,
+        db_path=db_path,
+        out_dir=out_dir,
+        seed=initial_seed,
+        skip_network=skip_network,
+        strict=strict,
+        user_agent=user_agent,
+    )
+    if rc != 0:
+        return rc
+
+    stop = False
+
+    def _handle_signal(_signum: int, _frame: Any) -> None:
+        nonlocal stop
+        stop = True
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _handle_signal)
+        except (ValueError, OSError):
+            pass
+
+    last_fp = _config_fingerprint(resolved_cfg)
+    next_poll = time.monotonic() + max(1, interval)
+
+    while not stop:
+        remaining = next_poll - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(watch_seconds, remaining))
+        if stop:
+            break
+
+        now = time.monotonic()
+        fp = _config_fingerprint(resolved_cfg)
+        if now >= next_poll:
+            run_collector(
+                repo_root=repo_root,
+                config_dir=config_dir,
+                db_path=db_path,
+                out_dir=out_dir,
+                seed=False,
+                skip_network=skip_network,
+                strict=False,
+                user_agent=user_agent,
+            )
+            last_fp = _config_fingerprint(resolved_cfg)
+            next_poll = time.monotonic() + max(1, interval)
+        elif fp != last_fp:
+            last_fp = fp
+            run_collector(
+                repo_root=repo_root,
+                config_dir=config_dir,
+                db_path=db_path,
+                out_dir=out_dir,
+                seed=False,
+                skip_network=True,
+                strict=False,
+                user_agent=user_agent,
+            )
+
     return 0
 
 
@@ -1886,18 +1985,38 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--db", type=Path, required=True, help="Path to SQLite state DB")
     ap.add_argument("--out-dir", type=Path, required=True, help="Directory for tree.json, status.json, intake.json, health.json")
     ap.add_argument("--seed", action="store_true", help="Mark initially fetched items as already triaged")
+    ap.add_argument("--auto-seed", action="store_true", help="Seed automatically only when the SQLite state DB does not exist yet")
     ap.add_argument("--skip-network", action="store_true", help="Skip external API polling and only recompile JSON outputs")
     ap.add_argument("--strict", action="store_true", help="Exit non-zero if lineage.yaml validation fails (useful in CI)")
+    ap.add_argument("--interval", type=int, default=0, help="If > 0, stay running: refresh upstream every N seconds and auto-recompile on config edits")
     ap.add_argument("--user-agent", default=DEFAULT_USER_AGENT, help="HTTP User-Agent string for source polling")
     args = ap.parse_args(argv)
 
+    env_skip = os.environ.get("AZIMUTH_SKIP_NETWORK", "").strip().lower() in ("1", "true", "yes")
+    skip_network = args.skip_network or env_skip
+
+    if args.interval and args.interval > 0:
+        return run_collector_loop(
+            repo_root=args.repo_root,
+            config_dir=args.config_dir,
+            db_path=args.db,
+            out_dir=args.out_dir,
+            interval=args.interval,
+            seed=args.seed,
+            auto_seed=args.auto_seed,
+            skip_network=skip_network,
+            strict=args.strict,
+            user_agent=args.user_agent,
+        )
+
+    effective_seed = args.seed or (args.auto_seed and not args.db.exists())
     return run_collector(
         repo_root=args.repo_root,
         config_dir=args.config_dir,
         db_path=args.db,
         out_dir=args.out_dir,
-        seed=args.seed,
-        skip_network=args.skip_network,
+        seed=effective_seed,
+        skip_network=skip_network,
         strict=args.strict,
         user_agent=args.user_agent,
     )

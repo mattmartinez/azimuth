@@ -38,10 +38,10 @@ Azimuth solves all three with a deterministic compiler and a zero-dependency sta
 Open a **blank session** with your coding agent (Claude Code, Codex, T3 Code, OpenCode, Cursor, etc.) and paste this:
 
 ```text
-Clone https://github.com/mattmartinez/azimuth and set it up for my machine. Inspect my GPU and local LLM setup, figure out what I'm running (or what fits on my hardware), and get Azimuth running.
+Clone https://github.com/mattmartinez/azimuth and set it up for my machine. Inspect my GPU and local LLM setup, figure out what I'm running (or what fits on my hardware), get Azimuth running, and open the dashboard in my browser once it's done.
 ```
 
-That's it. The repo includes [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md), and a zero-dependency hardware/engine detector (`python3 -m azimuth.bootstrap`), so your agent automatically detects your GPU/RAM and running engines, generates your real `my-rig/` configs, validates them strictly, and launches the dashboard on `http://127.0.0.1:8045`.
+That's it. The repo includes [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md), and a zero-dependency hardware/engine detector (`python3 -m azimuth.bootstrap`), so your agent clones Azimuth to `~/azimuth`, detects your GPU/RAM and running models, launches it via Docker Compose on `http://127.0.0.1:8045` (with automatic restarts, hourly upstream refreshes, and live reload on config edits — falling back to a local `.venv` if Docker isn't running), opens your browser, and walks you through what to do next in plain English.
 
 To let your agent maintain Azimuth across future sessions too (logging benchmarks, promoting winners, rejecting dead ends, and running a daily upstream scout), install the bundled skill once:
 
@@ -50,20 +50,23 @@ mkdir -p ~/.claude/skills/azimuth
 cp skills/azimuth/SKILL.md ~/.claude/skills/azimuth/SKILL.md
 ```
 
-From then on, whenever you tune a knob or run a benchmark, just tell your agent: *"Log this run in Azimuth and refresh the dashboard."*
+From then on, whenever you tune a knob or run a benchmark, just tell your agent: *"Log this run in Azimuth."*
 
 ### Option 2: Docker Compose (Instant Demo or Custom Rig)
 
 ```bash
-git clone https://github.com/mattmartinez/azimuth.git
-cd azimuth
-docker compose up --build
+git clone https://github.com/mattmartinez/azimuth.git ~/azimuth
+cd ~/azimuth
+docker compose up --build -d
 ```
 
-Open **http://localhost:8045** to inspect the example lineage tree. Once you have your own config directory (e.g. `my-rig/`), point Docker Compose at it without editing any files:
+Open **http://127.0.0.1:8045** to inspect the example lineage tree. Both containers auto-restart (`restart: unless-stopped`), the collector polls GitHub and Hugging Face hourly (pass `AZIMUTH_SKIP_NETWORK=1` for offline mode), and edits to `lineage.yaml` or `tuneables.yaml` recompile automatically within ~2 seconds.
+
+Once you have your own config directory (e.g. `my-rig/`), save it in `.env` (gitignored) or pass `AZIMUTH_CONFIG_DIR`:
 
 ```bash
-AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build
+printf 'AZIMUTH_CONFIG_DIR=./my-rig\nAZIMUTH_PORT=8045\n' > .env
+docker compose up --build -d
 ```
 
 ### Option 3: Local Python CLI (3.11+)

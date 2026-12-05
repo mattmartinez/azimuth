@@ -552,11 +552,61 @@ class TestBootstrapAndSkill(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     bootstrap.write_starter_dir(cfg_dir, env, force=False)
 
+    def test_bootstrap_yaml_fallback_roundtrips(self) -> None:
+        import yaml
+        from azimuth import bootstrap
+
+        env = {
+            "hostname": "dev-mac",
+            "os": "Darwin",
+            "arch": "arm64",
+            "ram_gib": 24,
+            "gpus": [],
+            "primary_gpu": None,
+            "apple_silicon": {"vendor": "apple", "chip": "Apple M5 Pro", "unified_memory_gib": 24},
+            "detected_engines": ["tensorfold-native"],
+        }
+        tuneables, lineage, _ = bootstrap.build_starter_configs(env)
+        for obj in (tuneables, lineage):
+            dumped = bootstrap._dump_yaml_fallback(obj) + "\n"
+            self.assertEqual(yaml.safe_load(dumped), obj)
+        collector.validate_lineage(yaml.safe_load(bootstrap._dump_yaml_fallback(lineage) + "\n"))
+
+    def test_collector_auto_seed_and_config_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg"
+            cfg.mkdir()
+            for name in ("tuneables.yaml", "lineage.yaml"):
+                (cfg / name).write_text((REPO_ROOT / "examples" / name).read_text(encoding="utf-8"), encoding="utf-8")
+            fp1 = collector._config_fingerprint(cfg)
+            (cfg / "lineage.yaml").write_text((cfg / "lineage.yaml").read_text(encoding="utf-8") + "\n", encoding="utf-8")
+            fp2 = collector._config_fingerprint(cfg)
+            self.assertNotEqual(fp1, fp2)
+
+            rc = collector.main(
+                [
+                    "--repo-root",
+                    str(cfg),
+                    "--config-dir",
+                    str(cfg),
+                    "--db",
+                    str(Path(tmp) / "azimuth.db"),
+                    "--out-dir",
+                    str(Path(tmp) / "api"),
+                    "--auto-seed",
+                    "--skip-network",
+                    "--strict",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue((Path(tmp) / "api/tree.json").exists())
+
     def test_agent_skill_exists_with_frontmatter(self) -> None:
         skill = (REPO_ROOT / "skills/azimuth/SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(skill.startswith("---\n"))
         self.assertIn("name: azimuth", skill)
         self.assertIn("python3 -m azimuth.bootstrap", skill)
+        self.assertIn("plain English", skill)
 
 
 if __name__ == "__main__":

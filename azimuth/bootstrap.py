@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read-only hardware & local-LLM detector and starter config scaffolder for Azimuth.
 
-Designed so `python3 -m azimuth.bootstrap` works with zero third-party packages
-right after `git clone`. PyYAML is imported lazily only when `--write` is passed.
+Designed so both `python3 -m azimuth.bootstrap` and `--write` work with zero
+third-party packages right after `git clone`.
 """
 
 from __future__ import annotations
@@ -409,14 +409,81 @@ Everything is a hypothesis. Never assume an upstream release is faster or better
     return tuneables, lineage, brief
 
 
-def write_starter_dir(out_dir: Path, env: dict[str, Any], force: bool = False) -> list[Path]:
-    import yaml  # Lazy import so read-only `python3 -m azimuth.bootstrap` needs zero deps
+def _yaml_scalar(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    text = str(value)
+    if (
+        text
+        and not any(ch in text for ch in ':#{}[]&*!|>\'"%@`,\n\r\t')
+        and text == text.strip()
+        and text.lower() not in ("true", "false", "null", "yes", "no", "on", "off", "~")
+        and not text.startswith(("-", "?", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "."))
+    ):
+        return text
+    return json.dumps(text, ensure_ascii=False)
 
+
+def _dump_yaml_fallback(data: Any, indent: int = 0) -> str:
+    pad = " " * indent
+    if isinstance(data, dict):
+        if not data:
+            return "{}"
+        lines: list[str] = []
+        for k, v in data.items():
+            key = _yaml_scalar(k)
+            if isinstance(v, (dict, list)) and v:
+                lines.append(f"{pad}{key}:")
+                lines.append(_dump_yaml_fallback(v, indent + 2))
+            else:
+                lines.append(f"{pad}{key}: {_yaml_scalar(v) if not isinstance(v, (dict, list)) else ('[]' if isinstance(v, list) else '{}')}")
+        return "\n".join(lines)
+    if isinstance(data, list):
+        if not data:
+            return "[]"
+        lines = []
+        for item in data:
+            if isinstance(item, dict) and item:
+                first = True
+                for k, v in item.items():
+                    key = _yaml_scalar(k)
+                    prefix = f"{pad}- " if first else f"{pad}  "
+                    first = False
+                    if isinstance(v, (dict, list)) and v:
+                        lines.append(f"{prefix}{key}:")
+                        lines.append(_dump_yaml_fallback(v, indent + 4))
+                    else:
+                        val_str = _yaml_scalar(v) if not isinstance(v, (dict, list)) else ("[]" if isinstance(v, list) else "{}")
+                        lines.append(f"{prefix}{key}: {val_str}")
+            elif isinstance(item, list) and item:
+                lines.append(f"{pad}-")
+                lines.append(_dump_yaml_fallback(item, indent + 2))
+            else:
+                val_str = _yaml_scalar(item) if not isinstance(item, (dict, list)) else ("[]" if isinstance(item, list) else "{}")
+                lines.append(f"{pad}- {val_str}")
+        return "\n".join(lines)
+    return f"{pad}{_yaml_scalar(data)}"
+
+
+def _dump_yaml(data: Any) -> str:
+    try:
+        import yaml  # type: ignore
+
+        return yaml.safe_dump(data, sort_keys=False)
+    except ImportError:
+        return _dump_yaml_fallback(data) + "\n"
+
+
+def write_starter_dir(out_dir: Path, env: dict[str, Any], force: bool = False) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     tuneables, lineage, brief = build_starter_configs(env)
     targets = {
-        out_dir / "tuneables.yaml": yaml.safe_dump(tuneables, sort_keys=False),
-        out_dir / "lineage.yaml": yaml.safe_dump(lineage, sort_keys=False),
+        out_dir / "tuneables.yaml": _dump_yaml(tuneables),
+        out_dir / "lineage.yaml": _dump_yaml(lineage),
         out_dir / "AZIMUTH.md": brief,
     }
     existing = [p for p in targets if p.exists()]

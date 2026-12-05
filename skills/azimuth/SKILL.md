@@ -7,7 +7,11 @@ description: Install, configure, and maintain Azimuth — a local-LLM model line
 
 Azimuth is a read-only local-LLM model lineage dashboard, deterministic YAML compiler, and upstream release watcher. It does **not** run inference itself — it tracks how each local model family on the user's rig was assembled, tuned, benchmarked, promoted, or rejected.
 
-**Core rule:** Everything is a hypothesis. Never invent benchmark numbers, never overwrite live inference server configs without explicit user approval, and always validate `lineage.yaml` with `--strict` before finishing.
+**Core rules:**
+- Everything is a hypothesis. Never invent benchmark numbers.
+- Never overwrite live inference server configs without explicit user approval.
+- Always validate `lineage.yaml` strictly before finishing.
+- **Talk to the user in plain English.** Do not dump developer jargon, internal filenames, YAML schemas, CLI flags, or walls of prose when replying to the user unless they specifically ask for technical details.
 
 ---
 
@@ -15,33 +19,51 @@ Azimuth is a read-only local-LLM model lineage dashboard, deterministic YAML com
 
 Use this when the user asks you to install or set up Azimuth for their machine.
 
-1. **Inspect hardware first (zero dependencies)** right after cloning:
+1. **Choose a permanent home and clone:**
+   - If you are not already inside a cloned `azimuth` repo and the user did not specify a directory, clone into **`~/azimuth`** (`git clone https://github.com/mattmartinez/azimuth.git ~/azimuth && cd ~/azimuth`). Avoid leaving permanent installs inside temporary scratch directories.
+2. **Inspect hardware and existing local LLM setup (zero dependencies):**
    ```bash
-   python3 -m azimuth.bootstrap
+   python3 -m azimuth.bootstrap --write my-rig
    ```
-   Also inspect whatever local LLM server configs, LaunchAgents, systemd units, or model directories exist on the machine (`llama-server`, `ninfer-serve`, `tensorfold-native`, `vllm`, `ollama`, `mlx-serve`, `sushi`, `~/.omp/agent/models.yml`, etc.) so you capture their **real** active models and flags instead of placeholder text.
-2. **Create a local virtualenv and install Azimuth** (avoids PEP 668 system-Python errors on macOS Homebrew, Arch, Ubuntu 24+):
-   ```bash
-   python3 -m venv .venv
-   .venv/bin/pip install -e .
-   ```
-3. **Scaffold a config directory** (default `my-rig/`, gitignored):
-   ```bash
-   .venv/bin/azimuth-init --write my-rig
-   ```
-   Then edit `my-rig/tuneables.yaml` and `my-rig/lineage.yaml` to match the user's real rig:
-   - Set exact GPU/Apple Silicon specs, RAM, and upstream GitHub/Hugging Face sources in `my-rig/tuneables.yaml`.
+   (Works with stock `python3` — no `pip` or virtualenv needed.)
+   Also inspect whatever local LLM server configs, LaunchAgents, systemd units, running processes, or model folders exist on the machine (`llama-server`, `ninfer-serve`, `tensorfold-native`, `vllm`, `ollama`, `omlx`, `lms`, `mlx-serve`, `sushi`, `~/.omp/agent/models.yml`, etc.) so you capture the user's **real** active models and settings.
+   - If nothing is running yet, suggest 1–2 realistic open-weight models that comfortably fit their detected GPU VRAM or unified memory and add them with `state: planned`.
+3. **Populate `my-rig/tuneables.yaml` and `my-rig/lineage.yaml` with real data:**
+   - Set exact GPU/Apple Silicon specs, RAM, and relevant upstream GitHub/Hugging Face sources in `my-rig/tuneables.yaml`.
    - If the user has an INI-style router preset (e.g. `profile-router.conf`) or benchmark JSONL log, set `router_config` / `workbench_results` under `rig.workstation` or `rig.laptop`.
-   - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby model (`tier: standby`). For models the user wants to track that are not downloaded or running yet, use `state: planned` on the baseline step.
+   - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby/planned model (`tier: standby`, using `state: planned` on the baseline step if not downloaded yet).
    - Always set `hf_repo: "owner/repo"` on steps/branches that come from Hugging Face so Azimuth automatically walks `base_model` provenance and quant metadata.
-   - Put only genuinely measured metrics in `metrics:` — leave `hero: "—"` if no benchmark has been run yet.
-4. **Compile, validate strictly, start the UI, and open it for the user:**
-   - Local Python (auto-uses `.venv` and auto-seeds a fresh DB):
+   - Only include genuinely measured numbers in `metrics:` — leave `hero: "—"` if no benchmark has been run yet.
+4. **Start Azimuth (Docker-first, Python fallback) and open the browser:**
+   - **Preferred — Docker / Colima / OrbStack** (check `docker info >/dev/null 2>&1`):
+     Write a local `.env` (gitignored) so future `docker compose` commands stay pointed at `my-rig`:
      ```bash
+     printf 'AZIMUTH_CONFIG_DIR=./my-rig\nAZIMUTH_PORT=8045\n' > .env
+     docker compose up --build -d
+     ```
+     This validates strictly on boot, polls GitHub & Hugging Face live, auto-restarts across reboots, refreshes upstream every hour, and auto-recompiles within ~2 seconds whenever `my-rig/lineage.yaml` or `my-rig/tuneables.yaml` changes.
+   - **Fallback — Local Python** (only if Docker is not installed or not running):
+     ```bash
+     python3 -m venv .venv
+     .venv/bin/pip install -e .
      ./scripts/run.sh my-rig 8045
      ```
-     (Run in background/daemon mode so the terminal returns, verify `http://127.0.0.1:8045/api/tree.json` and `http://127.0.0.1:8045/api/health.json` return HTTP 200 with `ok: true`, and open `http://127.0.0.1:8045` in the user's browser — e.g. `open http://127.0.0.1:8045` on macOS, `xdg-open http://127.0.0.1:8045` on Linux, or your IDE preview panel — and print the clickable URL.)
-   - Or Docker Compose: `AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build -d` (serves on `http://localhost:8045`).
+     Run `./scripts/run.sh my-rig 8045` detached in the background so your turn returns cleanly.
+   - **Verify & open the site:**
+     Confirm `http://127.0.0.1:8045/api/tree.json` and `http://127.0.0.1:8045/api/health.json` return HTTP 200 (`ok: true`, `validation_error: null`).
+     Then open the dashboard in the user's browser automatically:
+     - macOS: `open http://127.0.0.1:8045`
+     - Linux: `xdg-open http://127.0.0.1:8045` (if a graphical desktop is active)
+5. **Hand off to the user in plain English (REQUIRED):**
+   Keep your final message **short, friendly, and jargon-free** (roughly 8–12 lines total). Do **not** list YAML filenames, Docker internals, CLI flags, API endpoints, or commit hashes unless asked. Cover only these 4 things:
+   1. **It's open:** Tell them Azimuth is running at `http://127.0.0.1:8045` and opened in their browser (and mention in half a sentence whether it's running in Docker so it stays up and refreshes hourly, or running locally via Python if Docker wasn't available).
+   2. **Your machine:** One plain sentence summarizing what you detected (chip/GPU, memory, and whether a local model is already running).
+   3. **What's on your board:** One short bullet per model added to the dashboard (what's running now vs. what's queued to try).
+   4. **What you can ask me next:** Give 3 simple things they can reply with right here in plain English:
+      - *"What's the best model or speedup to try next on my hardware?"*
+      - *"Help me test [model or tweak] and record whether it's faster or better."*
+      - *"Check for new local LLM updates every morning and tell me if anything is worth trying."*
+   End with **one simple question**, e.g.: *"Take a look at the dashboard — what do you want to try first?"*
 
 ---
 
@@ -68,7 +90,11 @@ Use this whenever the user tunes a knob, upgrades an engine, tests an adapter/qu
 - **Promote a winner to live:** Change the previous live step's `state` from `live` → `sup`, append a new step with `state: live` and minimal `set:` deltas + measured `metrics`, and remove (or reparent) the promoted branch.
 - **Reject a dead end:** Set `state: pruned` on the branch, record the exact measured numbers that caused the rejection, and write a clear verdict in `why:`.
 
-After any edit, re-run the collector with `--strict` (using `--skip-network` for instant offline recompiles) and verify `drifts=0` (or report any real drift to the user).
+### Refresh & verify after editing
+- **Docker setup:** `collector` automatically recompiles within ~2 seconds on save. If you added a brand-new `hf_repo` or want strict validation immediately, run `docker compose restart collector` and check `curl -sf http://127.0.0.1:8045/api/health.json` (`ok: true`, `validation_error: null`).
+- **Local Python setup:** Re-run `.venv/bin/python3 -m azimuth.collector --repo-root my-rig --config-dir my-rig --db my-rig/.state/azimuth.db --out-dir web/api --strict --skip-network` (omit `--skip-network` if you added a new `hf_repo`).
+
+Reply to the user in plain English confirming what changed on their dashboard.
 
 ---
 
@@ -76,7 +102,7 @@ After any edit, re-run the collector with `--strict` (using `--skip-network` for
 
 If the user schedules a daily agent task to check upstream releases:
 
-1. Read `<out_dir>/intake.json`, `<out_dir>/status.json`, `<config_dir>/tuneables.yaml`, `<config_dir>/lineage.yaml`, and `<config_dir>/AZIMUTH.md`.
+1. Read `/api/intake.json` and `/api/status.json` (either from `http://127.0.0.1:8045/api/...` or `<out_dir>/...`), plus `<config_dir>/tuneables.yaml`, `<config_dir>/lineage.yaml`, and `<config_dir>/AZIMUTH.md`.
 2. Flag any degraded/quiet sources from `status.json` or live router drifts from `tree.json`.
 3. Filter new `intake.json` items strictly against the user's hardware envelope (`vram_gib`, `ram_gib`, `cuda_arch` / `chip`) and active model families. Ignore anything that won't fit or duplicates an already `pruned` branch.
-4. Pitch at most **1–2 concrete, testable upgrades** with links and why they matter on this hardware. Never compile binaries, download weights, or change live configs during the scout pass — wait for user approval.
+4. Pitch at most **1–2 concrete, testable upgrades** in plain English with links and why they matter on this hardware. Never compile binaries, download weights, or change live configs during the scout pass — wait for user approval.
