@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/azimuth-og-1280x640.png" alt="Azimuth — Everything is a hypothesis." width="100%">
-</p>
-
 # Azimuth
 
 [![CI](https://github.com/mattmartinez/azimuth/actions/workflows/ci.yml/badge.svg)](https://github.com/mattmartinez/azimuth/actions/workflows/ci.yml)
