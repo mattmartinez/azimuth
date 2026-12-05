@@ -24,21 +24,19 @@ Keep clear space around the mark equal to the diameter of the center dot × 4. A
 - Horizontal lockup with descriptor: 260 px wide
 - Stacked lockup with descriptor: 240 px wide
 
-## Color palette
-- Background: `#0b111c`
-- Surface: `#101827`
-- Accent / selection blue: `#62a5ff`
-- Live: `#83d7c5`
-- Pruned: `#e9a098`
-- On radar: `#a9b9e7`
-- Warning / testing: `#e6c47e`
-- Text: `#edf3ff`
-- Muted text: `#8da2c9`
-- Border: `#22344f`
+## Color palette (Signal Terminal Orange)
+- Background: `#05070b` (flat pure ink, zero gradients or rounded card slop)
+- Surface: `#090c11` / Popover: `#0b0e14`
+- Accent / Signal Orange: `#ff6b1a` (hover `#ff853d`, inverted ink `#05070b`)
+- Live / pass: `#3fb950`
+- Pruned / regression: `#f85149`
+- Warning / testing / partial: `#e3b341`
+- Text: `#eceff4`
+- Muted text: `#9aa2b1`
+- Borders: `2px solid #ff6b1a` structural walls, `1px solid rgba(255, 107, 26, 0.65)` interactive controls
 
 ## Typography
-- **Primary UI / wordmark:** Inter (self-hosted)
-- **Technical labels / metadata / numerics:** IBM Plex Mono (self-hosted; DejaVu Sans Mono is the export fallback).
+- **All UI, labels, tables, and numerics:** Monospace (`ui-monospace`, `SF Mono`, `Menlo`, `Consolas`, `tabular-nums`).
 
 ## Usage notes
 - The application UI should remain understated. Do not place slogans prominently inside the main product surface.

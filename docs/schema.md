@@ -63,7 +63,7 @@ Defines model families, their chronological evolution spines (`steps`), and prun
 - **`groups`** *(optional)*: custom `[[groupTitle, [[knobKey, knobLabel], ...]], ...]`. Omit to use the built-in 7-group / 26-knob catalog (`base`, `quant`, `format`, `build`, `gpu`, `lora`, `vector`, `adapter`, `passes`, `omega`, `context`, `kv`, `hostkv`, `vision`, `gdn`, `residency`, `cache`, `adaptive`, `ngram`, `draft`, `tokens`, `temp`, `topk`, `topp`, `minp`, `reason`).
 - **`scorecard`**: `{started_on, pitches_made, pitches_accepted, shipped_live, pruned_after_test}`.
 - **`families[]`**:
-  - `id` (unique string), `name`, `short_name`, `host_role` (`workstation` | `laptop`), `desc`, `summary`
+  - `id` (unique string), `name`, `short_name`, `host_role` (`workstation` | `laptop`), `tier` *(optional: `active` | `standby`; defaults to first 2 workstation + laptop families as `active`)*, `desc`, `summary`
   - `model_id` *(optional)*: matches a `[section]` in `router_config` for automatic live drift detection
   - `na` *(optional)*: list of inapplicable knob keys hidden for this architecture
   - `overview_keys` *(optional)*: up to 5 knob keys previewed on the `All` grid card

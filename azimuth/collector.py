@@ -106,6 +106,7 @@ DEFAULT_GROUPS: list[list[Any]] = [
 VALID_STEP_STATES = {"live", "sup", "testing"}
 VALID_BRANCH_STATES = {"radar", "pruned", "testing"}
 VALID_HOST_ROLES = {"workstation", "laptop"}
+VALID_TIERS = {"active", "standby"}
 
 
 class ValidationError(ValueError):
@@ -807,6 +808,10 @@ def validate_lineage(lineage: Any) -> tuple[list[list[Any]], set[str]]:
         if host_role not in VALID_HOST_ROLES:
             raise ValidationError(f"Family '{fid}' invalid host_role '{host_role}' (expected workstation|laptop)")
 
+        tier = fam.get("tier")
+        if tier is not None and tier not in VALID_TIERS:
+            raise ValidationError(f"Family '{fid}' invalid tier '{tier}' (expected active|standby)")
+
         na_list = fam.get("na") or []
         if not isinstance(na_list, list):
             raise ValidationError(f"Family '{fid}' field 'na' must be a list")
@@ -971,10 +976,32 @@ def load_snapshot_provenance(config_dir: Path, repo_root: Path) -> dict[str, Any
     return {}
 
 
+def _infer_subsystems(keys: list[str], key_to_group: dict[str, str]) -> list[str]:
+    seen: list[str] = []
+    for k in keys:
+        grp = key_to_group.get(k)
+        if grp and grp not in seen:
+            seen.append(grp)
+    return seen
+
+
+def _extract_wall_s(metrics: list[list[str]], wb: dict[str, Any] | None) -> float | None:
+    if wb and wb.get("total_wall_s") is not None:
+        return float(wb["total_wall_s"])
+    for row in metrics:
+        if len(row) >= 3 and "benchmark" in str(row[0]).lower():
+            m = re.search(r"(\d+(?:\.\d+)?)\s*s\b", str(row[2]))
+            if m:
+                return float(m.group(1))
+    return None
+
+
 def compile_family(
     fam: dict[str, Any],
     wb_agg: dict[str, dict[str, Any]],
     router_by_id: dict[str, dict[str, str]],
+    key_to_group: dict[str, str],
+    default_tier: str,
 ) -> dict[str, Any]:
     """Resolve parent-inherited step snapshots, diffs, workbench hydration, and router drift."""
     na_list = list(fam.get("na") or [])
@@ -984,6 +1011,7 @@ def compile_family(
     compiled_steps: list[dict[str, Any]] = []
     prev_wb: dict[str, Any] | None = None
     step_wb_by_id: dict[str, dict[str, Any]] = {}
+    family_benchmarks: list[dict[str, Any]] = []
 
     for idx, step in enumerate(fam.get("steps") or []):
         changes: dict[str, list[str]] = {}
@@ -1027,15 +1055,38 @@ def compile_family(
             if isinstance(ev, dict) and ev.get("url")
         ]
 
+        subsystems = _infer_subsystems(list(changes.keys()), key_to_group)
+        if not subsystems:
+            subsystems = ["Model & weights"]
+
+        wall_s = _extract_wall_s(metrics, wb)
+        if wall_s is not None:
+            family_benchmarks.append(
+                {
+                    "family_id": fam["id"],
+                    "family_name": fam["name"],
+                    "id": step["id"],
+                    "kind": "step",
+                    "title": step["title"],
+                    "state": step.get("state", "sup"),
+                    "wall_s": round(wall_s, 1),
+                    "avg_tok_s": wb.get("avg_tok_s") if wb else None,
+                    "pass_rate": wb.get("scenarios_passed") if wb else None,
+                    "false_positives": wb.get("false_positives") if wb else None,
+                }
+            )
+
         compiled_steps.append(
             {
                 "id": step["id"],
                 "title": step["title"],
                 "state": step.get("state", "sup"),
                 "date": step.get("date"),
+                "subsystems": subsystems,
                 "changes": changes,
                 "effective_config": dict(current),
                 "metrics": metrics,
+                "wall_s": round(wall_s, 1) if wall_s is not None else None,
                 "why": step.get("why") or "",
                 "evidence": evidence,
                 "thread_url": step.get("thread_url"),
@@ -1077,10 +1128,29 @@ def compile_family(
             if isinstance(ev, dict) and ev.get("url")
         ]
 
+        b_subsystems = _infer_subsystems([br["key"]], key_to_group)
+        b_wall_s = _extract_wall_s(metrics, wb)
+        if b_wall_s is not None:
+            family_benchmarks.append(
+                {
+                    "family_id": fam["id"],
+                    "family_name": fam["name"],
+                    "id": br["id"],
+                    "kind": "branch",
+                    "title": br["title"],
+                    "state": br["state"],
+                    "wall_s": round(b_wall_s, 1),
+                    "avg_tok_s": wb.get("avg_tok_s") if wb else None,
+                    "pass_rate": wb.get("scenarios_passed") if wb else None,
+                    "false_positives": wb.get("false_positives") if wb else None,
+                }
+            )
+
         compiled_branches.append(
             {
                 "id": br["id"],
                 "key": br["key"],
+                "subsystems": b_subsystems,
                 "title": br["title"],
                 "state": br["state"],
                 "idea_stage": br.get("idea_stage"),
@@ -1091,6 +1161,7 @@ def compile_family(
                 "old": str(old_val),
                 "new": str(br.get("new", "—")),
                 "metrics": metrics,
+                "wall_s": round(b_wall_s, 1) if b_wall_s is not None else None,
                 "why": br.get("why") or "",
                 "evidence": evidence,
                 "thread_url": br.get("thread_url"),
@@ -1106,7 +1177,6 @@ def compile_family(
         hero = f"{live_wb['total_wall_s']:.1f}"
         unit = "s"
         if delta is None:
-            # Find prior step with workbench timing for delta
             prior_wbs = [
                 step_wb_by_id[s["id"]]
                 for s in compiled_steps
@@ -1135,12 +1205,14 @@ def compile_family(
     recent = [[str(r[0]), str(r[1])] for r in (fam.get("recent") or []) if isinstance(r, list) and len(r) == 2]
     model_id = fam.get("model_id")
     drifts = detect_router_drift(model_id, current, na_set, router_by_id)
+    tier = fam.get("tier") or default_tier
 
     return {
         "id": fam["id"],
         "name": fam["name"],
         "short_name": fam.get("short_name") or fam["name"],
         "host_role": fam.get("host_role", "workstation"),
+        "tier": tier,
         "desc": fam["desc"],
         "summary": fam.get("summary") or fam["desc"],
         "model_id": model_id,
@@ -1152,6 +1224,7 @@ def compile_family(
         "delta": delta or "",
         "stats": stats,
         "recent": recent,
+        "benchmarks": family_benchmarks,
         "config_drift": drifts,
         "steps": compiled_steps,
         "branches": compiled_branches,
@@ -1165,6 +1238,10 @@ def build_tree_json(
     lineage: dict[str, Any],
 ) -> dict[str, Any]:
     groups, _ = validate_lineage(lineage)
+    key_to_group: dict[str, str] = {}
+    for gtitle, knobs in groups:
+        for k, _ in knobs:
+            key_to_group[k] = gtitle
 
     ws = (tuneables.get("rig") or {}).get("workstation") or {}
     wb_rel = ws.get("workbench_results")
@@ -1174,9 +1251,22 @@ def build_tree_json(
     router_by_id, _ = parse_router_config(repo_root / router_rel) if router_rel else ({}, {})
     snapshot = load_snapshot_provenance(config_dir, repo_root)
 
-    families = [compile_family(f, wb_agg, router_by_id) for f in lineage["families"]]
+    families: list[dict[str, Any]] = []
+    ws_seen = 0
+    for f in lineage["families"]:
+        role = f.get("host_role", "workstation")
+        if role == "laptop":
+            default_tier = "active"
+        else:
+            default_tier = "active" if ws_seen < 2 else "standby"
+            ws_seen += 1
+        families.append(compile_family(f, wb_agg, router_by_id, key_to_group, default_tier))
+
+    all_benchmarks = [b for f in families for b in f["benchmarks"]]
+    all_benchmarks.sort(key=lambda b: b["wall_s"])
 
     live_count = sum(1 for f in families if any(s["state"] == "live" for s in f["steps"]))
+    active_count = sum(1 for f in families if f["tier"] == "active")
     radar_count = sum(
         sum(1 for b in f["branches"] if b["state"] == "radar") for f in families
     )
@@ -1194,6 +1284,7 @@ def build_tree_json(
         "router_models": sorted(router_by_id.keys()),
         "counts": {
             "families": len(families),
+            "active": active_count,
             "live": live_count,
             "on_radar": radar_count,
             "pruned": pruned_count,
@@ -1201,6 +1292,7 @@ def build_tree_json(
         },
         "scorecard": lineage.get("scorecard") or {},
         "groups": groups,
+        "benchmarks": all_benchmarks,
         "families": families,
     }
 

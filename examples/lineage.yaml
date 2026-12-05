@@ -16,6 +16,7 @@ families:
     name: "Qwen4-35B-A3B"
     short_name: "Qwen4-35B"
     host_role: workstation
+    tier: active
     desc: "Sparse MoE · 35B total / 3B active"
     summary: "256K ctx · 118.5 tok/s · adaptive cache"
     model_id: "qwen4-35b-a3b-live"
@@ -126,6 +127,7 @@ families:
         key: adapter
         title: "Looped-Qwen4 · T=3"
         state: radar
+        parent: s5
         idea_stage: has_numbers
         stage: "Published weights + benchmarks"
         block: "Runtime 4-stream HC loop-adapter support"
@@ -139,6 +141,7 @@ families:
         key: draft
         title: "DFlash2"
         state: radar
+        parent: s5
         idea_stage: runs_on_hardware
         stage: "Engine support merged"
         date: "2026-12-05"
@@ -149,6 +152,7 @@ families:
     name: "Ternary 27B Dense"
     short_name: "Ternary 27B"
     host_role: workstation
+    tier: standby
     desc: "Dense 27B · PQ2_0 ternary"
     summary: "256K ctx · fits fully in 16 GB VRAM"
     model_id: "ternary-27b-dense-live"
@@ -194,6 +198,7 @@ families:
     name: "Companion EXL3 / MLX"
     short_name: "Companion MLX"
     host_role: laptop
+    tier: active
     desc: "Apple Silicon · 24 GB Unified Memory"
     summary: "Offline mobile coding profile"
     na: [residency, cache, adaptive, ngram, gdn]

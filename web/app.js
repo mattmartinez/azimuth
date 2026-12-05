@@ -2,7 +2,6 @@
   'use strict';
 
   const EXPECTED_SCHEMA = 1;
-  const SYM = { live: '◆', sup: '○', pruned: '×', radar: '◇', testing: '◐' };
   const ALLOWED_SCHEMES = new Set(['https:', 't3-thread:']);
 
   let DATA = null;
@@ -10,11 +9,11 @@
   let treeError = null;
   let statusError = null;
 
+  let viewMode = 'family'; // 'family' | 'overview'
   let focusId = null;
-  let overview = false;
-  let selectedStepId = null;
-  let snapshotMode = false;
-  let openModalState = null; // { kind: 'step'|'branch'|'knob'|'health', id?: string }
+  let selectedNode = null; // { kind: 'step'|'branch', id: string }
+  let activeSubsystem = null; // optional group title filter in loadout bar
+  let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' }
 
   const $ = (sel) => document.querySelector(sel);
 
@@ -38,27 +37,22 @@
     }
   }
 
-  function mark(state) {
-    const s = SYM[state] ? state : 'sup';
-    return `<span class="mark ${s}">${SYM[s]}</span>`;
-  }
-
   function fmtTs(ts) {
     if (!ts) return '—';
     return String(ts).replace('T', ' ').replace(/Z$/, ' UTC');
   }
 
-  function workstationFamilies() {
-    return (DATA?.families || []).filter((x) => x.host_role !== 'laptop');
+  function activeFamilies() {
+    return (DATA?.families || []).filter((f) => f.tier === 'active');
   }
 
-  function laptopFamilies() {
-    return (DATA?.families || []).filter((x) => x.host_role === 'laptop');
+  function standbyFamilies() {
+    return (DATA?.families || []).filter((f) => f.tier !== 'active');
   }
 
   function currentFamily() {
     if (!DATA?.families?.length) return null;
-    return DATA.families.find((x) => x.id === focusId) || DATA.families[0];
+    return DATA.families.find((f) => f.id === focusId) || activeFamilies()[0] || DATA.families[0];
   }
 
   function knobLabel(key) {
@@ -70,32 +64,47 @@
     return key;
   }
 
-  function radarsOf(fam) {
-    return (fam.branches || []).filter((b) => b.state === 'radar');
-  }
-
-  function prunesOf(fam) {
-    return (fam.branches || []).filter((b) => b.state === 'pruned');
-  }
-
-  function changesForKnob(fam, key) {
-    return (fam.steps || []).filter((s) => s.changes && key in s.changes);
-  }
-
-  function activeStepId(fam) {
-    return selectedStepId ?? (fam.steps?.length ? fam.steps[fam.steps.length - 1].id : null);
-  }
-
-  function valueAt(fam, key) {
-    const lastId = fam.steps?.length ? fam.steps[fam.steps.length - 1].id : null;
-    if (!snapshotMode || !selectedStepId || selectedStepId === lastId) {
-      return fam.values?.[key] ?? '—';
+  function groupForKnob(key) {
+    for (const [gtitle, knobs] of DATA?.groups || []) {
+      if (knobs.some(([k]) => k === key)) return gtitle;
     }
-    const step = (fam.steps || []).find((s) => s.id === selectedStepId);
-    if (step?.effective_config && key in step.effective_config) {
-      return step.effective_config[key] ?? '—';
+    return 'Model & weights';
+  }
+
+  function shortGroup(gtitle) {
+    const map = {
+      'Model & weights': 'MODEL',
+      'Engine': 'ENGINE',
+      'Adapters & loops': 'ADAPTERS',
+      'Context & modalities': 'CONTEXT',
+      'Cache & offload': 'CACHE',
+      'Drafting': 'DRAFT',
+      'Sampling': 'SAMPLING',
+    };
+    return map[gtitle] || String(gtitle).toUpperCase().slice(0, 10);
+  }
+
+  function liveStepOf(fam) {
+    const steps = fam?.steps || [];
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].state === 'live') return steps[i];
     }
-    return step?.changes?.[key]?.[1] ?? '—';
+    return steps[steps.length - 1] || null;
+  }
+
+  function ensureSelection(fam) {
+    if (!fam) return null;
+    if (selectedNode) {
+      if (selectedNode.kind === 'step' && (fam.steps || []).some((s) => s.id === selectedNode.id)) {
+        return selectedNode;
+      }
+      if (selectedNode.kind === 'branch' && (fam.branches || []).some((b) => b.id === selectedNode.id)) {
+        return selectedNode;
+      }
+    }
+    const ls = liveStepOf(fam);
+    selectedNode = ls ? { kind: 'step', id: ls.id } : null;
+    return selectedNode;
   }
 
   function isBadSource(src) {
@@ -103,373 +112,457 @@
     return ['degraded', 'broken', 'quiet', 'needs_matt', 'error', 'stale'].includes(st) || Boolean(src?.last_error);
   }
 
-  function hasHealthWarning() {
-    if (statusError || !STATUS) return true;
+  function healthLevel() {
+    if (statusError || !STATUS) return 'degraded';
+    if (STATUS.validation_error) return 'degraded';
     const ov = String(STATUS.overall || '').toLowerCase();
-    if (ov !== 'ok') return true;
-    if (STATUS.validation_error) return true;
-    return (STATUS.sources || []).some(isBadSource);
+    if (ov === 'degraded') return 'degraded';
+    if (ov === 'warning' || (STATUS.sources || []).some(isBadSource)) return 'warning';
+    if ((DATA?.counts?.config_drifts || 0) > 0) return 'warning';
+    return 'ok';
   }
 
-  function healthySourceCount() {
+  function okSourceCount() {
     return (STATUS?.sources || []).filter((s) => String(s.state || '').toLowerCase() === 'ok' && !s.last_error).length;
   }
 
-  function sourceBadge(src) {
-    const st = String(src?.state || 'unknown').toLowerCase();
-    if (st === 'broken' || st === 'needs_matt' || st === 'error') return [`× ${st.toUpperCase()}`, 'pruned'];
-    if (st === 'quiet') return ['◐ SILENT', 'testing'];
-    if (st === 'degraded' || st === 'stale' || st === 'warning') return [`◐ ${st.toUpperCase()}`, 'testing'];
-    if (st === 'ok') return ['◆ OK', 'live'];
-    return ['○ UNKNOWN', 'quiet'];
+  function isReadyRadar(br) {
+    return br.state === 'radar' && br.idea_stage === 'runs_on_hardware' && !br.block;
   }
 
-  function renderHeader() {
-    const ws = DATA.rig?.workstation || {};
-    const lap = DATA.rig?.laptop || {};
-    const wsFams = workstationFamilies();
-    const lapFams = laptopFamilies();
-    const wsLabel = [ws.gpu, ws.vram_gib ? `${ws.vram_gib} GB` : null].filter(Boolean).join(' · ') || 'Primary Host';
-    const lapLabel = [lap.chip, lap.unified_memory_gib ? `${lap.unified_memory_gib} GB` : null].filter(Boolean).join(' · ') || 'Companion';
-    const wsNames = wsFams.map((x) => x.short_name || x.name).join(' · ') || '—';
-    const totalRadar = (DATA.families || []).reduce((acc, x) => acc + radarsOf(x).length, 0);
-    const awaiting = (DATA.families || []).reduce(
-      (acc, x) => acc + radarsOf(x).filter((b) => b.idea_stage === 'runs_on_hardware' && !b.block).length,
+  function totalRadarReady() {
+    return (DATA?.families || []).reduce(
+      (acc, f) => acc + (f.branches || []).filter(isReadyRadar).length,
       0
     );
+  }
 
-    const lapCell = lapFams.length
-      ? lapFams.map((lf) => `<button type="button" data-action="choose" data-id="${esc(lf.id)}">${mark('live')} ${esc(lf.name)}</button>`).join(' <span class="quiet">·</span> ')
-      : `<span class="quiet">—</span>`;
+  function derivePayoff(item, state) {
+    if (item?.wall_s != null) {
+      return `${item.wall_s} s`;
+    }
+    const metrics = item?.metrics || [];
+    for (const row of metrics) {
+      if (row[2] && /[+-]\d/.test(String(row[2]))) {
+        const m = String(row[2]).match(/[+-]\d+(?:\.\d+)?(?:\s*(?:%|pp|GiB|MiB))?/);
+        return m ? m[0] : String(row[2]).slice(0, 18);
+      }
+    }
+    if (state === 'radar' && item?.block) return 'BLOCKED';
+    if (state === 'radar' && isReadyRadar(item)) return 'TESTABLE';
+    return '';
+  }
+
+  function deriveCallout(item, state) {
+    const metrics = item?.metrics || [];
+    const bench = metrics.find(([m]) => /benchmark/i.test(m));
+    if (bench && bench[2] && bench[2] !== '—') {
+      const sub = bench[1] && bench[1] !== '—'
+        ? `${bench[1]} → ${bench[2]}${state === 'pruned' ? ' · REJECTED' : ''}`
+        : `${bench[0]}${state === 'pruned' ? ' · REJECTED' : ''}`;
+      return [bench[2], sub];
+    }
+    for (const row of metrics) {
+      if (row[2] && row[2] !== '—' && /[+-]\d/.test(String(row[2]))) {
+        return [row[2], row[0]];
+      }
+    }
+    return null;
+  }
+
+  function renderRail() {
+    const actives = activeFamilies();
+    const standbys = standbyFamilies();
+    const readyCount = totalRadarReady();
+    const hLvl = healthLevel();
+    const okCnt = okSourceCount();
+    const totSrc = (STATUS?.sources || []).length;
+    const hText = statusError ? 'STATUS ERR' : `SOURCES ${okCnt}/${totSrc}`;
+    const standbyOpen = viewMode === 'family' && standbys.some((f) => f.id === focusId);
 
     return `
-      <header class="top">
+      <aside class="rail" aria-label="Models and navigation">
         <div class="brand">
           <img class="brand-mark" src="azimuth-mark.svg" alt="Azimuth">
           <div>
             <strong>Azimuth</strong>
-            <small>MODEL LINEAGE</small>
+            <small>Model lineage</small>
           </div>
         </div>
-        <div class="headcell">
-          <span class="caps">Workstation / ${esc(wsLabel)}</span>
-          <strong title="${esc(wsNames)}">${mark('live')} ${esc(wsNames)}</strong>
+        <div class="rail-scroll">
+          <p class="rail-label">Command</p>
+          <nav aria-label="Overview">
+            <button type="button" class="rail-btn" data-action="overview" aria-pressed="${viewMode === 'overview'}">
+              <span class="digit">0</span>
+              <span class="nav-name">Overview &amp; Queue</span>
+              <span class="nav-meta">${readyCount > 0 ? `${readyCount} RDY` : `${DATA.counts?.on_radar || 0} ◇`}</span>
+            </button>
+          </nav>
+
+          <p class="rail-label">Active rig (${actives.length})</p>
+          <nav aria-label="Active models">
+            ${actives.map((f, idx) => {
+              const rCount = (f.branches || []).filter((b) => b.state === 'radar').length;
+              const meta = f.hero && f.hero !== '—'
+                ? `${f.hero}s`
+                : rCount > 0
+                  ? `${rCount} ◇`
+                  : f.host_role === 'laptop' ? 'LAPTOP' : 'LIVE';
+              return `
+                <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
+                  <span class="digit">${idx + 1}</span>
+                  <span class="nav-name">${esc(f.name)}</span>
+                  <span class="nav-meta">${esc(meta)}</span>
+                </button>
+              `;
+            }).join('')}
+          </nav>
+
+          ${standbys.length ? `
+            <details class="rail-standby" ${standbyOpen ? 'open' : ''}>
+              <summary>
+                <span>Standby</span>
+                <span class="rail-standby-count">${standbys.length}</span>
+              </summary>
+              <nav aria-label="Standby models">
+                ${standbys.map((f) => `
+                  <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
+                    <span class="digit">·</span>
+                    <span class="nav-name">${esc(f.name)}</span>
+                    <span class="nav-meta">${f.hero && f.hero !== '—' ? `${esc(f.hero)}s` : 'STBY'}</span>
+                  </button>
+                `).join('')}
+              </nav>
+            </details>
+          ` : ''}
         </div>
-        <div class="headcell">
-          <span class="caps">Companion / ${esc(lapLabel)}</span>
-          ${lapCell}
+        <div class="rail-foot">
+          <button type="button" class="rail-health ${hLvl !== 'ok' ? hLvl : ''}" data-action="open-health">
+            <span>${hLvl === 'ok' ? '●' : '▲'} ${esc(hText)}</span>
+            <span>↗</span>
+          </button>
         </div>
-        <div class="headcell">
-          <span class="caps">On radar</span>
-          <strong class="number">${esc(totalRadar)}</strong>
-        </div>
-        <div class="headcell">
-          <span class="caps">Testable now</span>
-          <strong class="number">${awaiting > 0 ? esc(awaiting) : '—'}</strong>
+      </aside>
+    `;
+  }
+
+  function renderTopbar(fam) {
+    const ws = DATA.rig?.workstation || {};
+    const lap = DATA.rig?.laptop || {};
+    if (viewMode === 'overview') {
+      const rigSub = [ws.gpu, ws.vram_gib ? `${ws.vram_gib} GB` : null, lap.chip].filter(Boolean).join(' · ');
+      return `
+        <header class="topbar">
+          <h1>Overview &amp; Queue</h1>
+          <span class="topbar-sub">/ ${esc(rigSub || 'Local LLM rig')}</span>
+          <div class="topbar-actions">
+            <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health &amp; Scorecard ↗</button>
+          </div>
+        </header>
+      `;
+    }
+
+    const totalKnobs = (DATA.groups || []).reduce(
+      (acc, [, ks]) => acc + ks.filter(([k]) => !(fam.na || []).includes(k)).length,
+      0
+    );
+    return `
+      <header class="topbar">
+        <h1>${esc(fam.name)}</h1>
+        <span class="topbar-sub">/ ${esc(fam.desc)} · ${fam.tier === 'active' ? 'ACTIVE' : 'STANDBY'}</span>
+        <div class="topbar-actions">
+          <button type="button" class="btn" data-action="open-spec">Full Spec (${totalKnobs}) ↗</button>
+          <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health ↗</button>
         </div>
       </header>
     `;
   }
 
-  function renderSwitcher() {
-    const wsFams = workstationFamilies();
+  function renderLoadoutBar(fam) {
+    const vals = fam.values || {};
+    const na = new Set(fam.na || []);
+
+    const slotDefs = [
+      {
+        group: 'Model & weights',
+        val: vals.base || '—',
+        sub: [vals.quant, vals.format].filter((x) => x && x !== 'none').join(' · '),
+      },
+      {
+        group: 'Engine',
+        val: (vals.build || '—').replace('ninfer-serve ', 'ninfer '),
+        sub: vals.gpu || '',
+      },
+      {
+        group: 'Context & modalities',
+        val: [vals.context, vals.kv].filter(Boolean).join(' · ') || '—',
+        sub: [
+          !na.has('vision') && vals.vision ? `vis ${vals.vision}` : null,
+          vals.hostkv && vals.hostkv !== '0 MiB' ? `host ${vals.hostkv}` : null,
+          !na.has('gdn') && vals.gdn ? `gdn ${vals.gdn}` : null,
+        ].filter(Boolean).join(' · '),
+      },
+      {
+        group: 'Cache & offload',
+        val: !na.has('cache') ? (vals.cache || '—') : '100% VRAM',
+        sub: [
+          !na.has('adaptive') && vals.adaptive ? `adapt ${vals.adaptive}` : null,
+          !na.has('ngram') && vals.ngram ? `disk ngram` : null,
+        ].filter(Boolean).join(' · '),
+        hide: na.has('residency') && na.has('cache') && na.has('adaptive') && na.has('ngram'),
+      },
+      {
+        group: 'Drafting',
+        val: vals.draft && vals.draft !== 'none'
+          ? `${vals.draft}${vals.tokens && vals.tokens !== '0' && vals.tokens !== 'default' ? ` · ${vals.tokens} tok` : ''}`
+          : 'none',
+        sub: 'speculative decode',
+        hide: na.has('draft') && na.has('tokens'),
+      },
+      {
+        group: 'Sampling',
+        val: `t=${vals.temp ?? '—'} · min_p=${vals.minp ?? '—'}`,
+        sub: `k=${vals.topk ?? '—'} · p=${vals.topp ?? '—'} · ${vals.reason ?? '—'}`,
+      },
+      {
+        group: 'Adapters & loops',
+        val: [vals.lora, vals.vector, vals.adapter].filter((x) => x && x !== 'none').join(' + ') || 'none',
+        sub: !na.has('passes') && vals.passes && vals.passes !== '1' ? `passes ${vals.passes}` : 'frozen base',
+        hide: na.has('lora') && na.has('vector') && na.has('adapter'),
+      },
+    ].filter((s) => !s.hide);
+
     return `
-      <nav class="familybar" aria-label="Model families">
-        ${wsFams.map((x) => `
-          <button type="button" class="family ${!overview && focusId === x.id ? 'active' : ''}" data-action="choose" data-id="${esc(x.id)}">
-            <div class="name">${esc(x.name)}</div>
-            <div class="sub">${esc(x.summary)}</div>
-            <div class="bottom">
-              <span class="live">${mark('live')} LIVE</span>
-              <span class="radar">◇ ${radarsOf(x).length} RADAR</span>
-            </div>
-          </button>
-        `).join('')}
-        <button type="button" class="allbtn ${overview ? 'active' : ''}" data-action="overview">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-            <rect x="3" y="3" width="7" height="7" rx="1"/>
-            <rect x="14" y="3" width="7" height="7" rx="1"/>
-            <rect x="3" y="14" width="7" height="7" rx="1"/>
-            <rect x="14" y="14" width="7" height="7" rx="1"/>
-          </svg>
-          All ${wsFams.length}
-        </button>
-      </nav>
+      <section class="loadout-bar" aria-label="Equipped subsystem loadout — click to filter talent tree">
+        ${slotDefs.map((slot) => {
+          const stepHits = (fam.steps || []).filter((s) => (s.subsystems || []).includes(slot.group)).length;
+          const radarHits = (fam.branches || []).filter(
+            (b) => b.state === 'radar' && (b.subsystems || [groupForKnob(b.key)]).includes(slot.group)
+          ).length;
+          const badge = radarHits > 0 ? `◇${radarHits}` : stepHits > 0 ? `×${stepHits}` : '';
+          const pressed = activeSubsystem === slot.group;
+          return `
+            <button type="button" class="loadout-slot" data-action="filter-sub" data-group="${esc(slot.group)}" aria-pressed="${pressed}" title="Click to highlight ${esc(slot.group)} nodes in the talent tree">
+              <div class="loadout-slot-head">
+                <span>${esc(shortGroup(slot.group))}</span>
+                ${badge ? `<span class="loadout-slot-badge">${esc(badge)}</span>` : ''}
+              </div>
+              <div class="loadout-slot-val">${esc(slot.val)}</div>
+              <div class="loadout-slot-sub">${esc(slot.sub || 'click to filter')}</div>
+            </button>
+          `;
+        }).join('')}
+      </section>
     `;
   }
 
-  function renderLegend() {
-    const pairs = [
-      ['live', 'Live'],
-      ['sup', 'Superseded'],
-      ['pruned', 'Pruned'],
-      ['testing', 'Testing'],
-      ['radar', 'On radar'],
-    ];
-    return `<div class="legend">${pairs.map(([s, label]) => `<span>${mark(s)} ${label}</span>`).join('')}</div>`;
+  function renderMainTalentNode(fam, step, idx, isSelected) {
+    const changes = Object.entries(step.changes || {});
+    const subs = (step.subsystems || ['Model & weights']).map(shortGroup).join(' · ');
+    const payoff = derivePayoff(step, step.state);
+    const isMatch = !activeSubsystem || (step.subsystems || []).includes(activeSubsystem);
+    const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
+
+    // Show knob changes inside the talent node; compact 2-column grid when >4 changes
+    const compactCls = changes.length > 4 ? 'compact-grid' : '';
+    let diffLines = '';
+    if (changes.length) {
+      diffLines = changes.map(([k, [oldV, newV]]) => `
+        <div class="tnode-diff-line">
+          <span class="tnode-knob">${esc(knobLabel(k))}</span>
+          <span class="tnode-val" title="${esc(oldV)} → ${esc(newV)}">${changes.length > 4 ? esc(newV) : `<span class="old">${esc(oldV)}</span> <span class="arr">→</span> ${esc(newV)}`}</span>
+        </div>
+      `).join('');
+    } else {
+      const eff = step.effective_config || {};
+      const baseKeys = ['base', 'quant', 'build', 'context'].filter((k) => eff[k] && !(fam.na || []).includes(k));
+      diffLines = baseKeys.map((k) => `
+        <div class="tnode-diff-line">
+          <span class="tnode-knob">${esc(knobLabel(k))}</span>
+          <span class="tnode-val">${esc(eff[k])}</span>
+        </div>
+      `).join('');
+    }
+
+    return `
+      <button type="button" class="tnode ${esc(step.state)} ${matchCls}" data-action="select-node" data-kind="step" data-id="${esc(step.id)}" aria-pressed="${isSelected}">
+        <div class="tnode-head">
+          <span>T${String(idx + 1).padStart(2, '0')} · ${esc(subs)}</span>
+          <span class="tnode-tag ${step.state === 'live' ? 'live' : ''}">${step.state === 'live' ? 'LIVE ★' : 'RANK'}</span>
+        </div>
+        <div class="tnode-body">
+          <div class="tnode-title-row">
+            <span class="tnode-title">${esc(step.title)}</span>
+            ${payoff ? `<span class="tnode-payoff">${esc(payoff)}</span>` : ''}
+          </div>
+          <div class="tnode-diffs ${compactCls}">${diffLines}</div>
+        </div>
+        <div class="tnode-foot">
+          <span>${esc(step.date || '—')}</span>
+          <span class="tnode-cta">${isSelected ? 'SELECTED ●' : 'INSPECT ›'}</span>
+        </div>
+      </button>
+    `;
   }
 
-  function renderHeading(fam) {
-    const wsCount = workstationFamilies().length;
+  function renderBranchTalentNode(br, isSelected, hasNext) {
+    const grp = (br.subsystems && br.subsystems[0]) || groupForKnob(br.key);
+    const ready = isReadyRadar(br);
+    const payoff = derivePayoff(br, br.state);
+    const isMatch = !activeSubsystem || grp === activeSubsystem;
+    const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
+    const tagCls = br.state === 'pruned' ? 'pruned' : ready ? 'ready' : 'blocked';
+    const tagText = br.state === 'pruned' ? '× PRUNED' : ready ? '◇ READY' : br.state === 'radar' ? '◇ BLOCKED' : '◐ TEST';
+
     return `
-      <div class="heading">
-        <div>
-          <div class="caps">${overview ? 'Workstation / live inventory' : 'Configuration / evolution'}</div>
-          <h1>${overview ? `${wsCount} live model profiles` : esc(fam.name)}</h1>
-          <div class="subtitle">${
-            overview
-              ? 'Select a family to inspect its full configuration and history.'
-              : `${esc(fam.desc)} · ${(fam.steps || []).length} recorded steps · ${radarsOf(fam).length} on radar`
-          }</div>
-        </div>
-        ${renderLegend()}
+      <div class="branch-item ${esc(br.state)} ${hasNext ? 'has-next' : ''}">
+        <div class="branch-rail" aria-hidden="true"></div>
+        <button type="button" class="tnode ${esc(br.state)} ${ready ? 'ready' : ''} ${matchCls}" data-action="select-node" data-kind="branch" data-id="${esc(br.id)}" aria-pressed="${isSelected}">
+          <div class="tnode-head">
+            <span>${esc(shortGroup(grp))}</span>
+            <span class="tnode-tag ${tagCls}">${tagText}</span>
+          </div>
+          <div class="tnode-body">
+            <div class="tnode-title-row">
+              <span class="tnode-title">${esc(br.title)}</span>
+              ${payoff ? `<span class="tnode-payoff">${esc(payoff)}</span>` : ''}
+            </div>
+            <div class="tnode-diffs">
+              <div class="tnode-diff-line">
+                <span class="tnode-knob">${esc(knobLabel(br.key))}</span>
+                <span class="tnode-val"><span class="old">${esc(br.old || '—')}</span> <span class="arr">→</span> ${esc(br.new || '—')}</span>
+              </div>
+            </div>
+          </div>
+          <div class="tnode-foot">
+            <span>${esc(br.block ? `Blocked: ${br.block.slice(0, 28)}` : br.date || '—')}</span>
+            <span class="tnode-cta">${isSelected ? 'SELECTED ●' : br.state === 'pruned' ? 'VERDICT ›' : 'DETAILS ›'}</span>
+          </div>
+        </button>
       </div>
     `;
   }
 
-  function renderChip(branch) {
-    const st = SYM[branch.state] ? branch.state : 'radar';
-    return `<button type="button" class="chip ${st}" data-action="modal" data-kind="branch" data-id="${esc(branch.id)}" title="${esc(branch.title)}">${SYM[st]} ${esc(branch.title)}</button>`;
+  function renderBenchmarkChart(rows, title, interactiveMode) {
+    if (!rows || !rows.length) return '';
+    const maxWall = Math.max(...rows.map((r) => Number(r.wall_s) || 0), 1);
+    const minWall = Math.min(...rows.map((r) => Number(r.wall_s) || Infinity));
+
+    return `
+      <section class="chart-block">
+        <div class="chart-head">
+          <span>${esc(title)}</span>
+          <span>LOWER WALL-CLOCK = FASTER · CLICK ANY BAR</span>
+        </div>
+        <div class="chart-list">
+          ${rows.map((r) => {
+            const w = Math.max(8, Math.round((Number(r.wall_s) / maxWall) * 320));
+            const passParts = String(r.pass_rate || '').split('/');
+            const isPartialPass = passParts.length === 2 && Number(passParts[0]) < Number(passParts[1]);
+            const barCls = r.state === 'pruned'
+              ? 'pruned'
+              : isPartialPass
+                ? 'radar'
+                : r.state === 'live'
+                  ? 'live'
+                  : Number(r.wall_s) === minWall
+                    ? 'best'
+                    : 'sup';
+            const pressed = interactiveMode === 'family' && selectedNode && selectedNode.id === r.id && selectedNode.kind === r.kind;
+            const subTag = r.state === 'pruned'
+              ? 'PRUNED'
+              : isPartialPass
+                ? `${r.pass_rate}`
+                : r.state === 'live'
+                  ? 'LIVE'
+                  : Number(r.wall_s) === minWall
+                    ? 'RECORD'
+                    : '';
+            const label = interactiveMode === 'overview'
+              ? `${r.family_name} · ${r.title}`
+              : r.title;
+            return `
+              <button type="button" class="chart-row ${interactiveMode === 'overview' ? 'overview-row' : ''}"
+                data-action="${interactiveMode === 'overview' ? 'jump-node' : 'select-node'}"
+                data-family="${esc(r.family_id)}"
+                data-kind="${esc(r.kind)}"
+                data-id="${esc(r.id)}"
+                aria-pressed="${Boolean(pressed)}">
+                <span class="chart-lbl" title="${esc(label)}">${esc(label)}${subTag ? ` <small>[${esc(subTag)}]</small>` : ''}</span>
+                <svg class="chart-svg" viewBox="0 0 320 14" preserveAspectRatio="none" aria-hidden="true">
+                  <rect class="bar-track" x="0" y="2" width="320" height="10"/>
+                  <rect class="bar-fill ${barCls}" x="0" y="2" width="${w}" height="10"/>
+                </svg>
+                <span class="chart-val">${esc(r.wall_s)} s${r.avg_tok_s ? ` · ${esc(r.avg_tok_s)}t/s` : ''}<span class="cta">›</span></span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    `;
   }
 
-  function renderSpine(fam) {
-    const prunes = prunesOf(fam);
-    const radars = radarsOf(fam);
+  function renderTalentTreePane(fam) {
+    const steps = fam.steps || [];
+    const branches = fam.branches || [];
+    const liveStep = liveStepOf(fam);
+    const sel = ensureSelection(fam);
+
+    // Attach branches to their declared parent step (or default to the live head step)
+    const byParent = new Map();
+    for (const s of steps) byParent.set(s.id, []);
+    for (const b of branches) {
+      const pid = (b.parent && byParent.has(b.parent)) ? b.parent : (liveStep ? liveStep.id : null);
+      if (pid) byParent.get(pid).push(b);
+    }
+
+    const prunedCount = branches.filter((b) => b.state === 'pruned').length;
+    const radarCount = branches.filter((b) => b.state === 'radar').length;
+    const hasAnyBranches = branches.length > 0;
+    const famBench = [...(fam.benchmarks || [])].sort((a, b) => a.wall_s - b.wall_s);
+
     return `
-      <section class="spine">
-        <div class="sectionhead">
-          <strong>Evolution spine</strong>
-          <span>SELECT A STEP TO INSPECT ITS KNOBS</span>
+      <section class="tree-pane" aria-label="Model talent tree">
+        <div class="pane-head">
+          <div class="pane-title">
+            Talent Tree · ${steps.length} rank${steps.length === 1 ? '' : 's'} · ${prunedCount} pruned · ${radarCount} on radar
+          </div>
+          <div class="pane-legend">
+            <span class="leg-live">■ LIVE</span>
+            <span class="leg-sup">□ RANK</span>
+            <span class="leg-pruned">× PRUNED</span>
+            <span class="leg-radar">◇ RADAR</span>
+            ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} ×</button>` : ''}
+          </div>
         </div>
-        <div class="steps">
-          ${(fam.steps || []).map((s, i) => {
-            const st = SYM[s.state] ? s.state : 'sup';
-            const nChanges = Object.keys(s.changes || {}).length;
-            const forks = prunes.filter((b) => b.parent === s.id);
+
+        <div class="talent-tree">
+          ${steps.map((s, idx) => {
+            const attached = byParent.get(s.id) || [];
+            const isSel = sel && sel.kind === 'step' && sel.id === s.id;
             return `
-              <div class="step ${st} ${activeStepId(fam) === s.id ? 'active' : ''}">
-                <button type="button" class="node" data-action="modal" data-kind="step" data-id="${esc(s.id)}" aria-label="${esc(s.title)}">${SYM[st]}</button>
-                <strong title="${esc(s.title)}">${esc(s.title)}</strong>
-                <small>${String(i + 1).padStart(2, '0')} / ${nChanges ? `${nChanges} knob${nChanges === 1 ? '' : 's'}` : st === 'live' ? 'LIVE' : '—'}</small>
-                ${forks.length ? `
-                  <div class="fork-zone">
-                    ${forks.map((b) => `<button type="button" class="fork" data-action="modal" data-kind="branch" data-id="${esc(b.id)}" aria-label="Pruned experiment: ${esc(b.title)}">× ${esc(b.title)}</button>`).join('')}
+              <div class="tier-row ${hasAnyBranches ? '' : 'no-branches'}">
+                <div class="tier-rail">
+                  <div class="tier-wire-top"></div>
+                  <div class="tier-socket ${s.state === 'live' ? 'live' : ''} ${isSel ? 'selected' : ''}">${String(idx + 1).padStart(2, '0')}</div>
+                  <div class="tier-wire-bot"></div>
+                </div>
+                <div class="tier-main">
+                  ${renderMainTalentNode(fam, s, idx, Boolean(isSel))}
+                </div>
+                ${hasAnyBranches ? `
+                  <div class="tier-branches">
+                    ${attached.map((b, bIdx) => renderBranchTalentNode(b, Boolean(sel && sel.kind === 'branch' && sel.id === b.id), bIdx < attached.length - 1)).join('')}
                   </div>
                 ` : ''}
               </div>
             `;
           }).join('')}
-          <div class="future">
-            <span class="caps">Candidates</span>
-            ${radars.length ? radars.map(renderChip).join('') : '<span class="quiet tiny">—</span>'}
-          </div>
         </div>
+
+        ${famBench.length >= 2 ? renderBenchmarkChart(famBench, `${fam.name} — Measured Workbench Runs`, 'family') : ''}
       </section>
     `;
-  }
-
-  function renderSetting(fam, key, label) {
-    if ((fam.na || []).includes(key)) return '';
-    const hist = changesForKnob(fam, key);
-    const last = hist.length ? hist[hist.length - 1] : null;
-    const branches = (fam.branches || []).filter((b) => b.key === key);
-    const val = valueAt(fam, key);
-    const isHighlighted = Boolean(selectedStepId && hist.some((s) => s.id === selectedStepId));
-
-    return `
-      <div class="setting ${hist.length ? 'changed' : ''} ${isHighlighted ? 'highlight' : ''}">
-        <div class="setrow">
-          <span class="label">${esc(label)}</span>
-          ${hist.length ? `
-            <button type="button" data-action="modal" data-kind="knob" data-id="${esc(key)}" title="Inspect ${esc(label)} history">
-              <span class="value ${val === '—' ? 'unknown' : ''}">${esc(val)}</span>
-              <span class="count">×${hist.length}</span>
-            </button>
-          ` : `<span class="value ${val === '—' ? 'unknown' : ''}">${esc(val)}</span>`}
-        </div>
-        ${hist.length || branches.length ? `
-          <div class="trail">
-            ${last ? `<button type="button" class="diff" data-action="modal" data-kind="step" data-id="${esc(last.id)}">${esc(last.changes[key][0])} → ${esc(last.changes[key][1])}</button>` : ''}
-            ${branches.map(renderChip).join('')}
-          </div>
-        ` : ''}
-      </div>
-    `;
-  }
-
-  function renderGroup(fam, idx) {
-    const entry = (DATA.groups || [])[idx];
-    if (!entry) return '';
-    const [title, knobs] = entry;
-    const visible = knobs.filter(([k]) => !(fam.na || []).includes(k));
-    if (!visible.length) return '';
-    return `
-      <section class="group">
-        <div class="ghead">
-          <strong>${esc(title)}</strong>
-          <span>${String(visible.length).padStart(2, '0')} KNOB${visible.length === 1 ? '' : 'S'}</span>
-        </div>
-        ${visible.map(([k, l]) => renderSetting(fam, k, l)).join('')}
-      </section>
-    `;
-  }
-
-  function renderSheet(fam) {
-    const lastId = fam.steps?.length ? fam.steps[fam.steps.length - 1].id : null;
-    const viewingOld = Boolean(selectedStepId && selectedStepId !== lastId);
-    const groupCount = (DATA.groups || []).length;
-    const columns = groupCount === 7
-      ? [[0, 1, 2], [3, 4], [5, 6]]
-      : [0, 1, 2].map((colIdx) =>
-          (DATA.groups || []).map((_, idx) => idx).filter((idx) => idx % 3 === colIdx)
-        );
-
-    return `
-      ${(fam.config_drift || []).length ? `
-        <div class="drift-banner">
-          <span>⚠ Router drift detected vs live config: ${esc(fam.config_drift.join('; '))}</span>
-        </div>
-      ` : ''}
-      <div class="sheet-head">
-        <strong>${snapshotMode && viewingOld ? 'Recorded configuration at selected step' : 'Active configuration'}</strong>
-        <small>
-          ${snapshotMode && viewingOld ? 'Inherited historical snapshot · click any knob to trace changes' : '×n documented changes · select a value to inspect'}
-          ${viewingOld && !snapshotMode ? `<button type="button" class="inline-action" data-action="snapshot">Inspect snapshot</button>` : ''}
-          ${selectedStepId ? `<button type="button" class="inline-action" data-action="return-live">Return to live</button>` : ''}
-        </small>
-      </div>
-      <div class="sheet">
-        ${columns.map((col) => `<div class="col">${col.map((idx) => renderGroup(fam, idx)).join('')}</div>`).join('')}
-      </div>
-      ${(fam.na || []).length ? `<div class="architecture-note">${fam.na.length} inapplicable architecture-specific knobs hidden</div>` : ''}
-    `;
-  }
-
-  function renderStats(fam) {
-    const metricOrder = ['Throughput', 'Pass rate', 'VRAM / RAM', 'Cache hit rate', 'Uncensored score', 'Cold start'];
-    const extraLabels = (fam.stats || []).map((r) => r[0]).filter((lbl) => !metricOrder.includes(lbl));
-    const labels = [...metricOrder, ...extraLabels];
-    const statMap = Object.fromEntries(fam.stats || []);
-
-    return `
-      <aside class="stats">
-        <div class="caps">${mark('live')} Live build / measured</div>
-        <h2>${esc(fam.name)}</h2>
-        <div class="desc">${esc(fam.desc)}</div>
-        <div class="hero">
-          <div class="caps">Benchmark time</div>
-          <div class="number">${esc(fam.hero || '—')} <span class="unit">${fam.hero && fam.hero !== '—' ? esc(fam.unit || '') : ''}</span></div>
-          <div class="delta ${fam.hero && fam.hero !== '—' ? 'live' : ''}">${esc(fam.delta || 'No workbench timing recorded for this revision')}</div>
-        </div>
-        <div class="caps">Live metrics</div>
-        ${labels.map((lbl) => `
-          <div class="metric">
-            <span>${esc(lbl)}</span>
-            <span>${esc(statMap[lbl] ?? '—')}</span>
-          </div>
-        `).join('')}
-        ${(fam.recent || []).length ? `
-          <div class="recent">
-            <div class="caps">Recorded step results / prior revisions</div>
-            ${fam.recent.map(([stTitle, summary]) => `
-              <div class="r">
-                <small>${esc(stTitle)}</small>
-                <b>${esc(summary)}</b>
-              </div>
-            `).join('')}
-          </div>
-        ` : ''}
-        <div class="foot">Live statistics stay anchored to the active build while inspecting historical steps. Numbers come strictly from benchmark files; unreported fields display as —.</div>
-      </aside>
-    `;
-  }
-
-  function renderOverview() {
-    const wsFams = workstationFamilies();
-    return `
-      <div class="overview">
-        ${wsFams.map((fam) => {
-          const previewKeys = (fam.overview_keys || ['base', 'quant', 'build', 'context', 'draft'])
-            .filter((k) => !(fam.na || []).includes(k))
-            .slice(0, 5);
-          return `
-            <button type="button" class="ovcard" data-action="choose" data-id="${esc(fam.id)}">
-              <div class="ovtop">
-                <h3>${esc(fam.name)}</h3>
-                <span class="live tiny">◆ LIVE</span>
-              </div>
-              <div class="muted tiny">${esc(fam.desc)}</div>
-              <div class="ovhero">${esc(fam.summary)}</div>
-              <div class="ovpath">
-                ${(fam.steps || []).map((s, i) => `${i ? '<i></i>' : ''}<span class="${SYM[s.state] ? s.state : 'sup'}" title="${esc(s.title)}">${SYM[s.state] || '○'}</span>`).join('')}
-                ${radarsOf(fam).length ? '<i></i><span class="radar">◇</span>' : ''}
-              </div>
-              ${previewKeys.map((k) => `
-                <div class="ovrow">
-                  <span>${esc(knobLabel(k))}</span>
-                  <b>${esc(fam.values?.[k] ?? '—')}</b>
-                </div>
-              `).join('')}
-              <div class="ovfooter">
-                <span>${(fam.steps || []).length} steps · ${prunesOf(fam).length} pruned</span>
-                <span class="radar">◇ ${radarsOf(fam).length} on radar</span>
-              </div>
-            </button>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
-  function renderStatusTrigger() {
-    const warn = hasHealthWarning();
-    const total = (STATUS?.sources || []).length;
-    const okCount = healthySourceCount();
-    const dot = warn ? '⚠' : total > 0 && okCount === total ? '●' : '○';
-    const lastRun = STATUS?.collector_last_run ? fmtTs(STATUS.collector_last_run) : '—';
-    const statusWord = statusError ? 'status unavailable' : `${okCount}/${total} ok`;
-    return `
-      <button type="button" class="status-trigger ${warn ? 'warning' : ''}" data-action="health" aria-label="Open collector health and 30-day scorecard">
-        <span class="dot">${dot}</span>
-        Sources ${esc(statusWord)} · Last run ${esc(lastRun)} <span>↗</span>
-      </button>
-    `;
-  }
-
-  function renderFootnote() {
-    const snap = DATA.snapshot || {};
-    const provText = snap.commit
-      ? `Data as of ${snap.commit}${snap.date ? ` (${snap.date})` : ''}${snap.dirty ? ' · dirty working tree' : ''}`
-      : `Compiled ${fmtTs(DATA.generated_at)}`;
-    const caveat = DATA.footnote ? `<span>${esc(DATA.footnote)}</span><br>` : '';
-    return `
-      <footer class="footnote">
-        <div>
-          ${caveat}
-          <span class="ethos">Everything is a hypothesis.</span>
-          <span class="provenance ${snap.dirty ? 'dirty' : ''}">${esc(provText)}</span>
-        </div>
-        ${renderStatusTrigger()}
-      </footer>
-    `;
-  }
-
-  function deriveCallout(item, state) {
-    const metrics = item?.metrics || [];
-    if (!metrics.length) return null;
-    // Derive callout purely by rule from the primary measured metric row
-    const bench = metrics.find(([m]) => /benchmark/i.test(m));
-    if (bench && bench[2] && bench[2] !== '—') {
-      const subtitle = bench[1] && bench[1] !== '—'
-        ? `${bench[0]} · ${bench[1]} → ${bench[2]}${state === 'pruned' ? ' · rejected' : ''}`
-        : `${bench[0]}${state === 'pruned' ? ' · rejected' : ''}`;
-      return [bench[2], subtitle];
-    }
-    const first = metrics[0];
-    if (first && first[2] && first[2] !== '—' && /[+-]\d/.test(String(first[2]))) {
-      return [first[2], first[0]];
-    }
-    return null;
   }
 
   function renderTable(rows, headers) {
@@ -483,179 +576,363 @@
     `;
   }
 
-  function renderEvidence(list) {
-    if (!list?.length) return '';
-    const items = list.map((ev) => {
-      const href = safeUrl(ev.url);
-      const link = href
-        ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(ev.url)}</a>`
-        : `<span class="quiet">${esc(ev.url || '—')}</span>`;
-      return `<li>${link}${ev.note ? ` — ${esc(ev.note)}` : ''}</li>`;
-    }).join('');
-    return `<h3>Evidence</h3><ul class="evidence-list">${items}</ul>`;
-  }
-
-  function renderThreadLink(url) {
-    const href = safeUrl(url);
-    if (href) {
-      const label = href.startsWith('t3-thread:') ? 'Discussed in T3 ↗' : 'Discussion thread ↗';
-      return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}</a><span class="quiet tiny mono">${esc(href)}</span>`;
+  function renderInspector(fam) {
+    const sel = ensureSelection(fam);
+    if (!sel) {
+      return `<aside class="inspector"><div class="insp-head"><h2>Select a talent node</h2></div></aside>`;
     }
-    return `<span class="disabled-link">Discussion link</span><span class="quiet tiny">No thread URL recorded</span>`;
+
+    const isBranch = sel.kind === 'branch';
+    const item = isBranch
+      ? (fam.branches || []).find((b) => b.id === sel.id)
+      : (fam.steps || []).find((s) => s.id === sel.id);
+    if (!item) return `<aside class="inspector"></aside>`;
+
+    const st = item.state || 'sup';
+    const kickerMap = {
+      live: '■ LIVE EQUIPPED RANK',
+      sup: '□ RECORDED RANK',
+      pruned: '× PRUNED DEAD END',
+      radar: isReadyRadar(item) ? '◇ ON RADAR · TESTABLE NOW' : '◇ ON RADAR · BLOCKED',
+      testing: '◐ IN TESTING',
+    };
+    const callout = deriveCallout(item, st);
+    const diffRows = isBranch
+      ? [[knobLabel(item.key), item.old || '—', item.new || '—']]
+      : Object.entries(item.changes || {}).map(([k, [o, n]]) => [knobLabel(k), o, n]);
+    const metrics = item.metrics || [];
+    const evidence = item.evidence || [];
+    const threadHref = safeUrl(item.thread_url);
+    const stepIdx = !isBranch ? (fam.steps || []).indexOf(item) : -1;
+
+    // Show family-level measured live stats ONLY when inspecting the LIVE step and there are real stats
+    const showLiveStats = !isBranch && st === 'live' && (fam.stats || []).length > 0;
+
+    return `
+      <aside class="inspector" aria-label="Selected talent node inspector">
+        <div class="insp-head">
+          <div class="insp-kicker ${esc(st)}">
+            <span>${esc(kickerMap[st] || st.toUpperCase())}</span>
+            <span>${esc(item.date || '—')}</span>
+          </div>
+          <h2>${esc(item.title)}</h2>
+          <div class="insp-meta">${esc(fam.name)} · ${isBranch ? `Target: ${esc(knobLabel(item.key))}` : `Rank T${String(stepIdx + 1).padStart(2, '0')}`}</div>
+        </div>
+
+        ${callout ? `
+          <div class="insp-callout ${esc(st)}">
+            <strong>${esc(callout[0])}</strong>
+            <span>${esc(callout[1])}</span>
+          </div>
+        ` : ''}
+
+        ${isBranch && item.block ? `
+          <div class="insp-sec">
+            <div class="insp-block-alert">BLOCKED ON: ${esc(item.block)}</div>
+          </div>
+        ` : ''}
+
+        <div class="insp-sec">
+          <h3>${isBranch ? 'Tested / Candidate Change' : 'Config Changes at This Rank'}</h3>
+          ${diffRows.length
+            ? renderTable(diffRows, ['Knob', 'Before', 'After'])
+            : '<p class="insp-prose">Foundation baseline — no prior rank diff. Open full snapshot below for complete config.</p>'}
+        </div>
+
+        ${metrics.length ? `
+          <div class="insp-sec">
+            <h3>Measured Results</h3>
+            ${renderTable(metrics, ['Metric', 'Before', 'After'])}
+          </div>
+        ` : ''}
+
+        ${showLiveStats ? `
+          <div class="insp-sec">
+            <h3>Live Build Telemetry</h3>
+            ${renderTable(fam.stats.map(([k, v]) => [k, v]), ['Metric', 'Measured'])}
+          </div>
+        ` : ''}
+
+        <div class="insp-sec">
+          <h3>${st === 'pruned' ? 'Verdict' : st === 'radar' ? 'Hypothesis & Context' : 'Why This Change Was Made'}</h3>
+          <p class="insp-prose">${esc(item.why || '—')}</p>
+        </div>
+
+        ${evidence.length ? `
+          <div class="insp-sec">
+            <h3>Verified Evidence</h3>
+            <ul class="evidence-list">
+              ${evidence.map((ev) => {
+                const href = safeUrl(ev.url);
+                const link = href
+                  ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(ev.url)} ↗</a>`
+                  : `<span>${esc(ev.url)}</span>`;
+                return `<li>${link}${ev.note ? `<br>${esc(ev.note)}` : ''}</li>`;
+              }).join('')}
+            </ul>
+          </div>
+        ` : ''}
+
+        <div class="insp-actions">
+          ${!isBranch ? `
+            <button type="button" class="btn primary" data-action="open-spec" data-step="${esc(item.id)}">
+              <span>Inspect Full Snapshot @ T${String(stepIdx + 1).padStart(2, '0')}</span>
+              <span>↗</span>
+            </button>
+          ` : ''}
+          ${threadHref ? `
+            <a class="btn" href="${esc(threadHref)}" target="_blank" rel="noopener noreferrer">
+              <span>${threadHref.startsWith('t3-thread:') ? 'Discussed in T3' : 'Discussion Thread'}</span>
+              <span>↗</span>
+            </a>
+          ` : ''}
+        </div>
+      </aside>
+    `;
   }
 
-  function renderLineageModal(kind, id) {
-    const fam = currentFamily();
-    if (!fam) return '';
-    const branch = kind === 'branch' ? (fam.branches || []).find((b) => b.id === id) : null;
-    const knobSteps = kind === 'knob' ? changesForKnob(fam, id) : null;
-    const step = kind === 'step' ? (fam.steps || []).find((s) => s.id === id) : knobSteps?.[knobSteps.length - 1];
-    if (!step && !branch) return '';
+  function renderOverview() {
+    const actives = activeFamilies();
+    const standbys = standbyFamilies();
+    const allBench = DATA.benchmarks || [];
+    const hLvl = healthLevel();
+    const okCnt = okSourceCount();
+    const totSrc = (STATUS?.sources || []).length;
 
-    const title = branch ? branch.title : knobSteps ? `${knobLabel(id)} · history` : step.title;
-    const state = branch ? branch.state : step.state;
-    const st = SYM[state] ? state : 'sup';
-    const stateNames = { sup: 'Superseded step', pruned: 'Pruned experiment', radar: 'On radar', live: 'Live revision', testing: 'Testing' };
+    const allRadars = [];
+    for (const f of DATA.families || []) {
+      for (const b of f.branches || []) {
+        if (b.state === 'radar') allRadars.push({ fam: f, br: b });
+      }
+    }
+    allRadars.sort((a, b) => Number(isReadyRadar(b.br)) - Number(isReadyRadar(a.br)));
 
-    const rows = branch
-      ? [[knobLabel(branch.key), branch.old || '—', branch.new || '—']]
-      : knobSteps
-        ? knobSteps.map((s) => [s.title, s.changes[id][0], s.changes[id][1]])
-        : Object.entries(step.changes || {}).map(([k, v]) => [knobLabel(k), v[0], v[1]]);
+    return `
+      <div class="overview-page">
+        <section class="kpi-strip">
+          <div class="kpi-tile">
+            <span class="kpi-lbl">Active rig</span>
+            <span class="kpi-val accent">${actives.length}</span>
+            <span class="kpi-note">${standbys.length} standby tucked in rail</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-lbl">Testable now</span>
+            <span class="kpi-val green">${totalRadarReady()}</span>
+            <span class="kpi-note">${allRadars.length} total on radar</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-lbl">Pruned dead ends</span>
+            <span class="kpi-val danger">${DATA.counts?.pruned || 0}</span>
+            <span class="kpi-note">Kept as taste memory</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-lbl">Router drift</span>
+            <span class="kpi-val ${(DATA.counts?.config_drifts || 0) > 0 ? 'warn' : 'green'}">${DATA.counts?.config_drifts || 0}</span>
+            <span class="kpi-note">Checked vs profile-router</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-lbl">Watchlist sources</span>
+            <span class="kpi-val ${hLvl === 'ok' ? 'green' : hLvl === 'warning' ? 'warn' : 'danger'}">${statusError ? 'ERR' : `${okCnt}/${totSrc}`}</span>
+            <span class="kpi-note">${esc(fmtTs(STATUS?.collector_last_run))}</span>
+          </div>
+        </section>
 
-    const metrics = branch ? (branch.metrics || []) : (step.metrics || []);
-    const why = branch ? branch.why : step.why;
-    const evidence = branch ? branch.evidence : step.evidence;
-    const date = branch ? branch.date : step.date;
-    const threadUrl = branch ? branch.thread_url : step.thread_url;
-    const callout = kind === 'knob' ? null : deriveCallout(branch || step, st);
+        ${allBench.length ? `
+          <section class="ov-section">
+            ${renderBenchmarkChart(allBench, 'Measured Workbench Leaderboard (All Runs)', 'overview')}
+          </section>
+        ` : ''}
 
-    const metaDesc = branch
-      ? `Target: ${knobLabel(branch.key)}`
-      : knobSteps
-        ? 'Documented knob history'
-        : `Revision ${String((fam.steps || []).indexOf(step) + 1).padStart(2, '0')}`;
+        <div class="ov-split">
+          <section class="ov-col">
+            <div class="pane-head">
+              <span class="pane-title">Active Models (${actives.length})</span>
+              <span class="pane-legend">CLICK TO OPEN TALENT TREE</span>
+            </div>
+            <div class="active-cards">
+              ${actives.map((f) => {
+                const previewKeys = (f.overview_keys || ['base', 'quant', 'build', 'context']).slice(0, 4);
+                const rCnt = (f.branches || []).filter((b) => b.state === 'radar').length;
+                const pCnt = (f.branches || []).filter((b) => b.state === 'pruned').length;
+                return `
+                  <button type="button" class="active-card" data-action="choose" data-id="${esc(f.id)}">
+                    <div class="active-card-top">
+                      <h3>${esc(f.name)}</h3>
+                      <span class="active-card-role">${f.host_role === 'laptop' ? 'COMPANION' : 'WORKSTATION'}</span>
+                    </div>
+                    <div class="active-card-summary">${esc(f.summary)}</div>
+                    <div class="active-card-specs">
+                      ${previewKeys.map((k) => `
+                        <div><span>${esc(knobLabel(k))}</span><b>${esc(f.values?.[k] ?? '—')}</b></div>
+                      `).join('')}
+                    </div>
+                    <div class="active-card-foot">
+                      <span>${(f.steps || []).length} rank${(f.steps || []).length === 1 ? '' : 's'} · ${pCnt} pruned · ${rCnt} radar</span>
+                      <span class="cta">OPEN TALENT TREE →</span>
+                    </div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </section>
+
+          <section class="ov-col">
+            <div class="pane-head">
+              <span class="pane-title">Radar Queue (${allRadars.length})</span>
+              <span class="pane-legend">READY TO TEST FIRST</span>
+            </div>
+            <div class="queue-list">
+              ${allRadars.length ? allRadars.map(({ fam, br }) => {
+                const ready = isReadyRadar(br);
+                return `
+                  <button type="button" class="queue-card ${ready ? '' : 'blocked'}" data-action="jump-node" data-family="${esc(fam.id)}" data-kind="branch" data-id="${esc(br.id)}">
+                    <div class="queue-card-top">
+                      <span>${esc(fam.name)} · ${esc(knobLabel(br.key))}</span>
+                      <span class="tnode-tag ${ready ? 'ready' : 'blocked'}">${ready ? '◇ READY TO TEST' : '◇ BLOCKED'}</span>
+                    </div>
+                    <div class="queue-card-title">${esc(br.title)}</div>
+                    <div class="queue-card-meta">${esc(br.old || '—')} → ${esc(br.new || '—')}</div>
+                    <div class="active-card-foot">
+                      <span>${esc(br.block ? `Blocked: ${br.block}` : br.stage || 'Ready')}</span>
+                      <span class="cta">INSPECT →</span>
+                    </div>
+                  </button>
+                `;
+              }).join('') : '<p class="insp-prose">No candidates currently on radar.</p>'}
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSpecModal(fam, stepId) {
+    const step = stepId ? (fam.steps || []).find((s) => s.id === stepId) : liveStepOf(fam);
+    const cfg = step?.effective_config || fam.values || {};
+    const changedKeys = new Set(Object.keys(step?.changes || {}));
+    const na = new Set(fam.na || []);
+    const stepIdx = step ? (fam.steps || []).indexOf(step) : -1;
 
     return `
       <div class="modal-back" data-action="close-backdrop">
-        <section class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-          <div class="topline">
-            <span class="caps ${st}">${mark(st)} ${esc(stateNames[st] || st)}</span>
-            <button type="button" class="close" data-action="close-modal" aria-label="Close">×</button>
+        <section class="modal" role="dialog" aria-modal="true" aria-label="Full configuration snapshot">
+          <div class="modal-head">
+            <h2>${esc(fam.name)} · Full Spec @ T${String(stepIdx + 1).padStart(2, '0')} (${esc(step?.title || 'Live')})</h2>
+            <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
-          <h2>${esc(title)}</h2>
-          <div class="meta">${esc(fam.name)} · ${esc(metaDesc)} · Date ${esc(date || '—')}</div>
-          ${callout ? `<div class="bigwin ${st === 'pruned' ? 'pruned' : ''}"><strong>${esc(callout[0])}</strong><span>${esc(callout[1])}</span></div>` : ''}
-          <h3>${branch ? 'Tested / candidate value' : knobSteps ? 'Full recorded history' : 'Coupled configuration changes'}</h3>
-          ${rows.length ? renderTable(rows, knobSteps ? ['Revision', 'Before', 'After'] : ['Setting', 'Before', 'After']) : '<p>No setting diffs recorded for this baseline step.</p>'}
-          ${metrics.length ? `<h3>Measured results</h3>${renderTable(metrics, ['Measurement', 'Before / live', 'After / tested'])}` : ''}
-          ${branch && (branch.stage || branch.block) ? `<h3>Evidence stage</h3><p>${esc(branch.stage || '—')}${branch.block ? ` · Blocked on ${esc(branch.block)}` : ''}</p>` : ''}
-          <h3>${st === 'pruned' ? 'Verdict' : st === 'radar' ? 'Claim / context' : 'Why this change was made'}</h3>
-          <p>${esc(why || '—')}</p>
-          ${renderEvidence(evidence)}
-          <div class="end">${renderThreadLink(threadUrl)}</div>
+          <div class="modal-sub">
+            Complete inherited configuration snapshot · Orange rows changed at this rank · ${na.size} inapplicable knobs omitted.
+          </div>
+          <div class="modal-body">
+            <div class="spec-grid">
+              ${(DATA.groups || []).map(([gtitle, knobs]) => {
+                const visible = knobs.filter(([k]) => !na.has(k));
+                if (!visible.length) return '';
+                return `
+                  <div class="spec-group">
+                    <h3>${esc(gtitle)}</h3>
+                    ${visible.map(([k, lbl]) => `
+                      <div class="spec-row ${changedKeys.has(k) ? 'changed' : ''}">
+                        <span>${esc(lbl)}</span>
+                        <span>${esc(cfg[k] ?? '—')}</span>
+                      </div>
+                    `).join('')}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
         </section>
       </div>
     `;
   }
 
   function renderHealthModal() {
-    const warn = hasHealthWarning();
     const sources = STATUS?.sources || [];
     const sc = DATA?.scorecard || {};
-    const badCount = sources.filter(isBadSource).length;
-
     return `
       <div class="modal-back" data-action="close-backdrop">
-        <section class="modal health-modal" role="dialog" aria-modal="true" aria-label="Collector health and 30-day scorecard">
-          <div class="topline">
-            <span class="caps ${warn ? 'testing' : 'live'}">${warn ? '⚠ Attention required' : '◆ Diagnostics / read-only'}</span>
-            <button type="button" class="close" data-action="close-modal" aria-label="Close">×</button>
+        <section class="modal" role="dialog" aria-modal="true" aria-label="Collector health and scorecard">
+          <div class="modal-head">
+            <h2>Collector Health &amp; 30-Day Scorecard</h2>
+            <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
-          <h2>Collector health & scorecard</h2>
-          <div class="meta">${statusError ? 'Live status.json unavailable' : 'Loaded live from /api/status.json'} · schema v${esc(STATUS?.schema_version ?? '—')}</div>
-          <div class="health-summary">
-            <div><span class="caps">Collector last run</span><b>${esc(fmtTs(STATUS?.collector_last_run))}</b></div>
-            <div><span class="caps">Overall status · intake queue</span><b>${esc(STATUS?.overall ?? 'unavailable')} · ${esc(STATUS?.pending_intake_count ?? '—')} pending</b></div>
+          <div class="modal-sub">
+            ${statusError ? esc(statusError) : `Overall: ${esc(STATUS.overall)} · Last run: ${esc(fmtTs(STATUS.collector_last_run))} · Intake pending: ${esc(STATUS.pending_intake_count ?? 0)}`}
           </div>
-          ${warn ? `
-            <div class="health-banner">
-              ${statusError ? `${esc(statusError)} · ` : ''}
-              ${STATUS?.validation_error ? `Lineage validation error (serving last good tree.json): ${esc(STATUS.validation_error)} · ` : ''}
-              ${badCount} source${badCount === 1 ? '' : 's'} flagged
+          <div class="modal-body">
+            ${STATUS?.validation_error ? `<div class="insp-block-alert">VALIDATION ERROR (serving last good tree.json): ${esc(STATUS.validation_error)}</div>` : ''}
+            <div class="score-row">
+              <div class="score-box"><strong>${esc(sc.pitches_made ?? 0)}</strong><span>Pitches</span></div>
+              <div class="score-box"><strong>${esc(sc.pitches_accepted ?? 0)}</strong><span>Accepted</span></div>
+              <div class="score-box"><strong>${esc(sc.shipped_live ?? 0)}</strong><span>Shipped live</span></div>
+              <div class="score-box"><strong>${esc(sc.pruned_after_test ?? 0)}</strong><span>Pruned</span></div>
             </div>
-          ` : ''}
-          <div class="sectionhead">
-            <strong>Source health</strong>
-            <span>${healthySourceCount()} / ${sources.length} CONFIRMED HEALTHY</span>
-          </div>
-          ${sources.length ? `
             <div class="health-grid">
               ${sources.map((s) => {
-                const [badge, cl] = sourceBadge(s);
+                const st = String(s.state || 'unknown').toLowerCase();
+                const cls = st === 'ok' ? 'st-ok' : (st === 'broken' || st === 'needs_matt') ? 'st-bad' : 'st-warn';
                 return `
-                  <div class="source">
+                  <div class="source-card">
                     <div class="source-top">
-                      <b>${esc(s.id)}</b>
-                      <span class="source-state ${cl}">${esc(badge)}</span>
+                      <span>${esc(s.id)}</span>
+                      <span class="${cls}">${esc(st.toUpperCase())}</span>
                     </div>
-                    <div class="source-meta">
-                      ${esc(s.target || '—')} · 30d items: ${esc(s.items_30d ?? '—')}<br>
-                      Last ok: ${esc(fmtTs(s.last_ok))} · Last item: ${esc(fmtTs(s.last_item_seen))}
-                    </div>
-                    ${s.last_error ? `<div class="source-error">${esc(s.last_error)}</div>` : ''}
+                    <div class="source-meta">${esc(s.target || '—')} · 30d: ${esc(s.items_30d ?? 0)} · ok: ${esc(fmtTs(s.last_ok))}</div>
+                    ${s.last_error ? `<div class="source-err">${esc(s.last_error)}</div>` : ''}
                   </div>
                 `;
               }).join('')}
             </div>
-          ` : '<p>No source health data loaded.</p>'}
-          <h3>Radar scorecard · since ${esc(sc.started_on || '—')}</h3>
-          <div class="score-flow">
-            <div class="score-cell"><span class="caps">Pitches</span><strong>${esc(sc.pitches_made ?? '—')}</strong></div>
-            <span class="score-arrow">→</span>
-            <div class="score-cell"><span class="caps">Accepted</span><strong>${esc(sc.pitches_accepted ?? '—')}</strong></div>
-            <span class="score-arrow">→</span>
-            <div class="score-cell"><span class="caps">Shipped live</span><strong>${esc(sc.shipped_live ?? '—')}</strong></div>
-          </div>
-          <div class="end">
-            <span class="quiet tiny">Pruned after test: ${esc(sc.pruned_after_test ?? 0)} · Scorecard sourced from tree.json (Git).</span>
-            <span class="status-link mono">/api/status.json</span>
           </div>
         </section>
       </div>
     `;
   }
 
+  function renderStatusBar() {
+    const snap = DATA.snapshot || {};
+    const prov = snap.commit
+      ? `DATA ${snap.commit}${snap.date ? ` (${snap.date})` : ''}${snap.dirty ? ' · DIRTY' : ''}`
+      : `COMPILED ${fmtTs(DATA.generated_at)}`;
+    return `
+      <footer class="status" role="status">
+        <span>■ AZIMUTH</span>
+        <span class="sep">│</span>
+        <span>${esc(prov)}</span>
+        <span class="sep">│</span>
+        <span>${DATA.counts?.live || 0} LIVE · ${DATA.counts?.on_radar || 0} RADAR · ${DATA.counts?.config_drifts || 0} DRIFT</span>
+        <span class="status-right">
+          <span>EVERYTHING IS A HYPOTHESIS.</span>
+          <button type="button" class="status-btn" data-action="open-health">HEALTH ↗</button>
+        </span>
+      </footer>
+    `;
+  }
+
   function renderOverlay() {
     const el = $('#overlay');
-    if (!openModalState) {
+    if (!openModal || !DATA) {
       el.innerHTML = '';
       return;
     }
-    if (openModalState.kind === 'health') {
+    if (openModal.kind === 'health') {
       el.innerHTML = renderHealthModal();
-    } else {
-      el.innerHTML = renderLineageModal(openModalState.kind, openModalState.id);
+    } else if (openModal.kind === 'spec') {
+      el.innerHTML = renderSpecModal(currentFamily(), openModal.stepId);
     }
-    const closeBtn = el.querySelector('.close');
+    const closeBtn = el.querySelector('[data-action="close-modal"]');
     if (closeBtn) closeBtn.focus();
   }
 
   function renderErrorScreen(msg) {
     $('#app').innerHTML = `
-      <header class="top">
-        <div class="brand">
-          <img class="brand-mark" src="azimuth-mark.svg" alt="Azimuth">
-          <div><strong>Azimuth</strong><small>MODEL LINEAGE</small></div>
-        </div>
-      </header>
       <div class="shell">
-        <section class="error-panel">
-          <div class="caps pruned">× Data unavailable</div>
-          <h2>Unable to load live lineage data</h2>
+        <div class="error-panel">
+          <h2>× Live Lineage Data Unavailable</h2>
           <p>${esc(msg)}</p>
-          <p>Azimuth never falls back to fake sample data. Verify that <code>/api/tree.json</code> is present and matches <code>schema_version: ${EXPECTED_SCHEMA}</code>.</p>
-        </section>
+          <p>Azimuth never falls back to fake sample data. Verify <code>/api/tree.json</code> exists and matches <code>schema_version: ${EXPECTED_SCHEMA}</code>.</p>
+        </div>
       </div>
     `;
     $('#overlay').innerHTML = '';
@@ -671,18 +948,30 @@
       renderErrorScreen('tree.json contains no model families.');
       return;
     }
-    $('#app').innerHTML = `
-      ${renderHeader()}
-      <div class="shell">
-        ${renderSwitcher()}
-        <div class="work">
-          <main class="main">
-            ${renderHeading(fam)}
-            ${overview ? renderOverview() : `${renderSpine(fam)}${renderSheet(fam)}`}
-          </main>
-          ${renderStats(fam)}
+
+    const bodyHtml = viewMode === 'overview'
+      ? renderOverview()
+      : `
+        ${(fam.config_drift || []).length ? `<div class="drift-banner">▲ ROUTER DRIFT DETECTED: ${esc(fam.config_drift.join('; '))}</div>` : ''}
+        ${renderLoadoutBar(fam)}
+        <div class="tree-workspace">
+          ${renderTalentTreePane(fam)}
+          ${renderInspector(fam)}
         </div>
-        ${renderFootnote()}
+      `;
+
+    $('#app').innerHTML = `
+      <div class="shell">
+        <div class="workspace">
+          ${renderRail()}
+          <div class="desk">
+            ${renderTopbar(fam)}
+            <main class="content" id="main">
+              ${bodyHtml}
+            </main>
+          </div>
+        </div>
+        ${renderStatusBar()}
       </div>
     `;
     renderOverlay();
@@ -698,13 +987,15 @@
       try {
         const parsed = await treeRes.value.json();
         if (parsed.schema_version !== EXPECTED_SCHEMA) {
-          throw new Error(`Schema mismatch: page expects schema_version ${EXPECTED_SCHEMA}, got ${parsed.schema_version} (page is older than the data).`);
+          throw new Error(`Schema mismatch: page expects schema_version ${EXPECTED_SCHEMA}, got ${parsed.schema_version}.`);
         }
         if (!Array.isArray(parsed.families) || !Array.isArray(parsed.groups)) {
           throw new Error('tree.json missing required families or groups array.');
         }
         DATA = parsed;
-        focusId = DATA.families[0]?.id ?? null;
+        const firstActive = activeFamilies()[0] || DATA.families[0];
+        focusId = firstActive ? firstActive.id : null;
+        selectedNode = null;
         treeError = null;
       } catch (e) {
         treeError = `tree.json parse/validation failed: ${e.message}`;
@@ -739,54 +1030,79 @@
   document.addEventListener('click', (ev) => {
     const backdrop = ev.target.closest('[data-action="close-backdrop"]');
     if (backdrop && ev.target === backdrop) {
-      openModalState = null;
+      openModal = null;
       renderOverlay();
       return;
     }
     const btn = ev.target.closest('[data-action]');
     if (!btn) return;
     const action = btn.dataset.action;
-    if (action === 'choose') {
+
+    if (action === 'overview') {
+      viewMode = 'overview';
+      activeSubsystem = null;
+      openModal = null;
+      render();
+    } else if (action === 'choose') {
+      viewMode = 'family';
       focusId = btn.dataset.id;
-      overview = false;
-      selectedStepId = null;
-      snapshotMode = false;
-      openModalState = null;
+      selectedNode = null;
+      activeSubsystem = null;
+      openModal = null;
       render();
-    } else if (action === 'overview') {
-      overview = true;
-      selectedStepId = null;
-      snapshotMode = false;
-      openModalState = null;
+    } else if (action === 'select-node') {
+      selectedNode = { kind: btn.dataset.kind, id: btn.dataset.id };
       render();
-    } else if (action === 'snapshot') {
-      snapshotMode = true;
+    } else if (action === 'jump-node') {
+      viewMode = 'family';
+      focusId = btn.dataset.family;
+      selectedNode = { kind: btn.dataset.kind, id: btn.dataset.id };
+      activeSubsystem = null;
+      openModal = null;
       render();
-    } else if (action === 'return-live') {
-      selectedStepId = null;
-      snapshotMode = false;
+    } else if (action === 'filter-sub') {
+      const grp = btn.dataset.group;
+      activeSubsystem = activeSubsystem === grp ? null : grp;
       render();
-    } else if (action === 'modal') {
-      const kind = btn.dataset.kind;
-      const id = btn.dataset.id;
-      if (kind === 'step') {
-        selectedStepId = id;
-        snapshotMode = false;
-      }
-      openModalState = { kind, id };
+    } else if (action === 'clear-filter') {
+      activeSubsystem = null;
       render();
-    } else if (action === 'health') {
-      openModalState = { kind: 'health' };
+    } else if (action === 'open-spec') {
+      openModal = { kind: 'spec', stepId: btn.dataset.step || null };
+      renderOverlay();
+    } else if (action === 'open-health') {
+      openModal = { kind: 'health' };
       renderOverlay();
     } else if (action === 'close-modal') {
-      openModalState = null;
+      openModal = null;
       renderOverlay();
     }
   });
 
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && openModalState) {
-      openModalState = null;
+    if (ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
+    if (ev.key === 'Escape' && openModal) {
+      openModal = null;
+      renderOverlay();
+      return;
+    }
+    if (openModal || !DATA) return;
+    if (ev.key === '0') {
+      viewMode = 'overview';
+      activeSubsystem = null;
+      render();
+    } else if (/^[1-9]$/.test(ev.key)) {
+      const idx = Number(ev.key) - 1;
+      const actives = activeFamilies();
+      if (actives[idx]) {
+        viewMode = 'family';
+        focusId = actives[idx].id;
+        selectedNode = null;
+        activeSubsystem = null;
+        render();
+      }
+    } else if (ev.key === 'f' && viewMode === 'family') {
+      openModal = { kind: 'spec', stepId: null };
       renderOverlay();
     }
   });
