@@ -72,16 +72,44 @@ Defines model families, their chronological evolution spines (`steps`), and reje
   - `steps[]`:
     - `id`, `title`, `state` (`sup` | `live` | `testing` | `planned`), `date`, `hf_repo` *(optional, inherited by subsequent steps)*
     - `set`: only the knobs changed at this revision (parent values inherit automatically; diffs are computed automatically)
-    - `workbench_id` *(optional)*: hydrates benchmark timing, pass rate, and avg decode from `results.jsonl`
-    - `metrics`: list of `[measurement, before, after]` rows
+    - `workbench_id` *(optional)*: hydrates legacy custom benchmark timing, pass rate, and avg decode from `results.jsonl`
+    - `runs` *(optional)*: list of imported `run_id` strings resolved from `<config-dir>/runs/<run-id>.json` (created via `azimuth import`)
+    - `baseline_run_id` *(optional)*: explicitly pin which prior `run_id` to compare against
+    - `metrics`: list of `[measurement, before, after]` rows (displayed as `DECLARED` unless hydrated)
     - `why`, `evidence: [{url, note}]`, `thread_url`
   - `branches[]`:
     - `id`, `key` (target knob), `title`, `state` (`queued` | `pruned` | `testing`)
     - `parent` *(optional)*: step `id` where this experiment forked
     - `idea_stage` *(optional)*: `heard_of` | `has_code` | `has_numbers` | `runs_on_hardware` | `tested`
-    - `stage`, `block`, `date`, `old`, `new`, `workbench_id`, `metrics`, `why`, `evidence`, `thread_url`
+    - `stage`, `block`, `date`, `old`, `new`, `workbench_id`, `runs`, `baseline_run_id`, `metrics`, `why`, `evidence`, `thread_url`
 
-### 3. `snapshot.json` *(optional)*
+### 3. Imported Benchmark Receipts (`runs/<run-id>.json`)
+
+Run `azimuth import <artifact> --config-dir my-rig` to import native outputs from:
+- **`llama-bench -o json`** (prefill `pp`, decode `tg`, and combined `pg` sweeps across occupied context depths; converts `stddev_ts` to standard error of the mean `stddev / sqrt(n)`)
+- **`llama-perplexity --kl-divergence`** (mean/median/p99 KLD, same-top-1 %, PPL)
+- **`inspect-ai` logs** (`.eval` zip or `.json`: IFEval, BFCL, LiveCodeBench, etc. with exact `*_stderr` pairing or binomial `±` error bars)
+- **Canonical JSON** (any custom runner like `llama-benchy`, `RULER`, or private agent evals; always badged `CUSTOM`)
+
+Example canonical JSON input for `azimuth import custom.json --config-dir my-rig`:
+
+```json
+{
+  "suite": "ruler",
+  "task": "niah_multikey_3@32k",
+  "status": "completed",
+  "rig": "RTX 5070 Ti",
+  "subject": { "model": "qwen4-35b-q4", "engine": "ninfer-serve 2026-12-05.4" },
+  "conditions": { "dataset": "ruler-32k", "context_len": 32768, "sample_count": 100 },
+  "metrics": [
+    { "key": "accuracy", "label": "Accuracy", "value": 94.0, "unit": "%", "direction": "higher", "sample_count": 100 }
+  ]
+}
+```
+
+Azimuth hashes the protocol fields (suite, version, task, dataset, context length, depth, sample count, reference, scorer, rig) into a `comparison_key`. Before/after deltas are only computed when two runs match; otherwise the UI surfaces the exact mismatch reason (`ctx 512 vs 4096`, `samples 541 vs 100`, `partial`, etc.).
+
+### 4. `snapshot.json` *(optional)*
 
 Stamps Git provenance into `tree.json` when the collector runs outside a `.git` checkout (for example inside a container or Kubernetes PVC):
 

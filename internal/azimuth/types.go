@@ -175,6 +175,8 @@ type CompiledStep struct {
 	Changes         map[string][]string `json:"changes"`
 	EffectiveConfig map[string]string   `json:"effective_config"`
 	Metrics         [][]string          `json:"metrics"`
+	RunIDs          []string            `json:"run_ids"`
+	RunResults      []CompiledRunResult `json:"run_results"`
 	WallS           *float64            `json:"wall_s"`
 	Why             string              `json:"why"`
 	Evidence        []EvidenceLink      `json:"evidence"`
@@ -184,26 +186,28 @@ type CompiledStep struct {
 
 // CompiledBranch is an off-spine candidate, benchmarked test, or pruned dead end in tree.json.
 type CompiledBranch struct {
-	ID          string          `json:"id"`
-	Key         string          `json:"key"`
-	Subsystems  []string        `json:"subsystems"`
-	Title       string          `json:"title"`
-	State       string          `json:"state"`
-	IdeaStage   *string         `json:"idea_stage"`
-	Stage       *string         `json:"stage"`
-	Block       *string         `json:"block"`
-	Parent      *string         `json:"parent"`
-	Date        *string         `json:"date"`
-	HFRepo      *string         `json:"hf_repo"`
-	HFLineage   []HFLineageNode `json:"hf_lineage"`
-	Old         string          `json:"old"`
-	New         string          `json:"new"`
-	Metrics     [][]string      `json:"metrics"`
-	WallS       *float64        `json:"wall_s"`
-	Why         string          `json:"why"`
-	Evidence    []EvidenceLink  `json:"evidence"`
-	ThreadURL   *string         `json:"thread_url"`
-	WorkbenchID *string         `json:"workbench_id"`
+	ID          string              `json:"id"`
+	Key         string              `json:"key"`
+	Subsystems  []string            `json:"subsystems"`
+	Title       string              `json:"title"`
+	State       string              `json:"state"`
+	IdeaStage   *string             `json:"idea_stage"`
+	Stage       *string             `json:"stage"`
+	Block       *string             `json:"block"`
+	Parent      *string             `json:"parent"`
+	Date        *string             `json:"date"`
+	HFRepo      *string             `json:"hf_repo"`
+	HFLineage   []HFLineageNode     `json:"hf_lineage"`
+	Old         string              `json:"old"`
+	New         string              `json:"new"`
+	Metrics     [][]string          `json:"metrics"`
+	RunIDs      []string            `json:"run_ids"`
+	RunResults  []CompiledRunResult `json:"run_results"`
+	WallS       *float64            `json:"wall_s"`
+	Why         string              `json:"why"`
+	Evidence    []EvidenceLink      `json:"evidence"`
+	ThreadURL   *string             `json:"thread_url"`
+	WorkbenchID *string             `json:"workbench_id"`
 }
 
 // CompiledFamily is one model family in tree.json.
@@ -244,17 +248,19 @@ type TreeCounts struct {
 
 // TreePayload is the top-level /api/tree.json document.
 type TreePayload struct {
-	SchemaVersion int              `json:"schema_version"`
-	GeneratedAt   string           `json:"generated_at"`
-	Snapshot      map[string]any   `json:"snapshot"`
-	Footnote      string           `json:"footnote"`
-	Rig           map[string]any   `json:"rig"`
-	RouterModels  []string         `json:"router_models"`
-	Counts        TreeCounts       `json:"counts"`
-	Scorecard     map[string]any   `json:"scorecard"`
-	Groups        []GroupSpec      `json:"groups"`
-	Benchmarks    []BenchmarkEntry `json:"benchmarks"`
-	Families      []CompiledFamily `json:"families"`
+	SchemaVersion int                  `json:"schema_version"`
+	GeneratedAt   string               `json:"generated_at"`
+	Snapshot      map[string]any       `json:"snapshot"`
+	Footnote      string               `json:"footnote"`
+	Rig           map[string]any       `json:"rig"`
+	RouterModels  []string             `json:"router_models"`
+	Counts        TreeCounts           `json:"counts"`
+	Scorecard     map[string]any       `json:"scorecard"`
+	Groups        []GroupSpec          `json:"groups"`
+	Suites        []SuiteMeta          `json:"suites"`
+	Runs          map[string]RunRecord `json:"runs"`
+	Benchmarks    []BenchmarkEntry     `json:"benchmarks"`
+	Families      []CompiledFamily     `json:"families"`
 }
 
 // SourceStatus represents one watched upstream source in status.json.

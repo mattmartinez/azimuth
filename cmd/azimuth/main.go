@@ -37,6 +37,8 @@ func run(args []string) int {
 		return cmdServe(args[1:])
 	case "compile":
 		return cmdCompile(args[1:])
+	case "import":
+		return cmdImport(args[1:])
 	case "init":
 		return cmdInit(args[1:])
 	case "healthcheck":
@@ -60,6 +62,7 @@ func printUsage() {
 Usage:
   azimuth init [--write my-rig] [--force]     Detect GPU/RAM/engines and scaffold starter configs
   azimuth serve [config-dir] [flags]          Compile, watch, refresh hourly, and serve the web UI
+  azimuth import <file> [flags]               Import a llama-bench, KLD, Inspect AI, or canonical run
   azimuth compile [flags]                     Compile YAML configs into static /api/*.json files
   azimuth healthcheck [--url <url>]           Probe /api/health.json (for Docker / k8s readiness)
   azimuth version                             Show binary version
@@ -67,6 +70,7 @@ Usage:
 Examples:
   azimuth init --write my-rig
   azimuth serve my-rig --open
+  azimuth import bench.json --config-dir my-rig
   azimuth serve examples --skip-network
 `)
 }
@@ -341,6 +345,106 @@ func cmdServe(args []string) int {
 			return 1
 		}
 		return 0
+	}
+}
+
+func cmdImport(args []string) int {
+	fsFlags := flag.NewFlagSet("import", flag.ContinueOnError)
+	configDir := fsFlags.String("config-dir", "", "Config directory containing lineage.yaml (writes into <config-dir>/runs/)")
+	format := fsFlags.String("format", "auto", "Input format: auto | llama-bench | kld | inspect | canonical")
+	rig := fsFlags.String("rig", "", "Optional hardware/rig label (e.g. 'RTX 5070 Ti' or 'Apple M5 Pro')")
+	model := fsFlags.String("model", "", "Optional model identifier override")
+	dataset := fsFlags.String("dataset", "", "Optional dataset/corpus name (useful for KLD logs)")
+	reference := fsFlags.String("reference", "", "Optional reference model for KL divergence")
+	ctxLen := fsFlags.Int("ctx", 0, "Optional context length override")
+	command := fsFlags.String("command", "", "Optional command line recorded in the receipt")
+	force := fsFlags.Bool("force", false, "Overwrite an existing run record with the same ID")
+
+	// Support `azimuth import <file> --config-dir my-rig` in either order, rejecting unexpected extra args.
+	var positionals []string
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") && (i == 0 || !needsImportValue(args[i-1])) {
+			positionals = append(positionals, args[i])
+			continue
+		}
+		filtered = append(filtered, args[i])
+	}
+	if err := fsFlags.Parse(filtered); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	positionals = append(positionals, fsFlags.Args()...)
+	if len(positionals) == 0 {
+		fmt.Fprintln(os.Stderr, "azimuth import: input file path is required (e.g. azimuth import results.json --config-dir my-rig)")
+		return 2
+	}
+	if len(positionals) > 1 {
+		fmt.Fprintf(os.Stderr, "azimuth import: expected 1 input file, got %d (%s)\n", len(positionals), strings.Join(positionals, ", "))
+		return 2
+	}
+	inputPath := positionals[0]
+
+	cfg := *configDir
+	if cfg == "" {
+		if _, err := os.Stat(filepath.Join("my-rig", "lineage.yaml")); err == nil {
+			cfg = "my-rig"
+		} else {
+			fmt.Fprintln(os.Stderr, "azimuth import: --config-dir is required when ./my-rig/lineage.yaml does not exist")
+			return 2
+		}
+	}
+
+	var ctxPtr *int
+	if *ctxLen > 0 {
+		v := *ctxLen
+		ctxPtr = &v
+	}
+
+	res, err := azimuth.ImportArtifact(azimuth.ImportOptions{
+		InputPath: inputPath,
+		ConfigDir: cfg,
+		Format:    *format,
+		Rig:       *rig,
+		Model:     *model,
+		Dataset:   *dataset,
+		Reference: *reference,
+		Context:   ctxPtr,
+		Command:   *command,
+		Force:     *force,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth import: %v\n", err)
+		return 1
+	}
+
+	out, _ := json.MarshalIndent(map[string]any{
+		"run_id":         res.Record.RunID,
+		"suite":          res.Record.Suite,
+		"task":           res.Record.Task,
+		"status":         res.Record.Status,
+		"comparison_key": res.Record.ComparisonKey,
+		"metrics_count":  len(res.Record.Metrics),
+		"output_path":    res.OutputPath,
+		"duplicate":      res.Duplicate,
+		"updated":        res.Updated,
+		"attach_hint":    fmt.Sprintf("runs: [%s]", res.Record.RunID),
+	}, "", "  ")
+	fmt.Println(string(out))
+	return 0
+}
+
+func needsImportValue(flagArg string) bool {
+	if !strings.HasPrefix(flagArg, "-") || strings.Contains(flagArg, "=") {
+		return false
+	}
+	switch strings.TrimLeft(flagArg, "-") {
+	case "config-dir", "format", "rig", "model", "dataset", "reference", "ctx", "command":
+		return true
+	default:
+		return false
 	}
 }
 

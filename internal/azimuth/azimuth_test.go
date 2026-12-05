@@ -1,6 +1,8 @@
 package azimuth_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -579,5 +581,232 @@ func TestWebSecurityHardeningAndSkillFrontmatter(t *testing.T) {
 	skill := string(skillBytes)
 	if !strings.HasPrefix(skill, "---\n") || !strings.Contains(skill, "name: azimuth") || !strings.Contains(skill, "plain English") {
 		t.Fatalf("skills/azimuth/SKILL.md missing expected frontmatter or plain-English handoff")
+	}
+}
+
+func TestImportersAndComparability(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := filepath.Join(tmp, "rig")
+	if err := os.MkdirAll(cfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. llama-bench JSON (baseline + faster candidate, verifying SEM = stddev/sqrt(n) & -pg rows)
+	lbBasePath := filepath.Join(tmp, "lb-base.json")
+	_ = os.WriteFile(lbBasePath, []byte(`[
+		{"build_commit":"abc12345","backends":"CUDA","gpu_info":"RTX 5070 Ti","model_filename":"/models/q4.gguf","model_type":"qwen4 35B","n_gpu_layers":99,"type_k":"q8_0","type_v":"q8_0","flash_attn":1,"n_prompt":512,"n_gen":0,"n_depth":0,"avg_ts":1400.0,"stddev_ts":30.0,"samples_ts":[1370,1400,1430]},
+		{"build_commit":"abc12345","backends":"CUDA","gpu_info":"RTX 5070 Ti","model_filename":"/models/q4.gguf","model_type":"qwen4 35B","n_gpu_layers":99,"type_k":"q8_0","type_v":"q8_0","flash_attn":1,"n_prompt":0,"n_gen":128,"n_depth":4096,"avg_ts":50.0,"stddev_ts":0.8,"samples_ts":[49.2,49.8,50.0,50.2,50.8]},
+		{"build_commit":"abc12345","backends":"CUDA","gpu_info":"RTX 5070 Ti","model_filename":"/models/q4.gguf","model_type":"qwen4 35B","n_gpu_layers":99,"type_k":"q8_0","type_v":"q8_0","flash_attn":1,"n_prompt":512,"n_gen":128,"n_depth":0,"avg_ts":210.0,"stddev_ts":2.0,"samples_ts":[208,210,212]}
+	]`), 0o644)
+	lbFastPath := filepath.Join(tmp, "lb-fast.json")
+	_ = os.WriteFile(lbFastPath, []byte(`[
+		{"build_commit":"def67890","backends":"CUDA","gpu_info":"RTX 5070 Ti","model_filename":"/models/q4.gguf","model_type":"qwen4 35B","n_gpu_layers":99,"type_k":"q8_0","type_v":"q8_0","flash_attn":1,"n_prompt":512,"n_gen":0,"n_depth":0,"avg_ts":1410.0,"stddev_ts":30.0,"samples_ts":[1380,1410,1440]},
+		{"build_commit":"def67890","backends":"CUDA","gpu_info":"RTX 5070 Ti","model_filename":"/models/q4.gguf","model_type":"qwen4 35B","n_gpu_layers":99,"type_k":"q8_0","type_v":"q8_0","flash_attn":1,"n_prompt":0,"n_gen":128,"n_depth":4096,"avg_ts":52.0,"stddev_ts":0.8,"samples_ts":[51.2,51.8,52.0,52.2,52.8]},
+		{"build_commit":"def67890","backends":"CUDA","gpu_info":"RTX 5070 Ti","model_filename":"/models/q4.gguf","model_type":"qwen4 35B","n_gpu_layers":99,"type_k":"q8_0","type_v":"q8_0","flash_attn":1,"n_prompt":512,"n_gen":128,"n_depth":0,"avg_ts":260.0,"stddev_ts":2.0,"samples_ts":[258,260,262]}
+	]`), 0o644)
+
+	rBase, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: lbBasePath, ConfigDir: cfg})
+	if err != nil {
+		t.Fatalf("llama-bench base import failed: %v", err)
+	}
+	// Duplicate import with same metadata must be idempotent
+	rBaseDup, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: lbBasePath, ConfigDir: cfg})
+	if err != nil || !rBaseDup.Duplicate || rBaseDup.Updated || rBaseDup.Record.RunID != rBase.Record.RunID {
+		t.Fatalf("expected idempotent duplicate import, got dup=%v upd=%v err=%v", rBaseDup.Duplicate, rBaseDup.Updated, err)
+	}
+	// Re-import with changed --rig must fail without --force, and succeed with --force (updated=true, duplicate=false)
+	if _, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: lbBasePath, ConfigDir: cfg, Rig: "Other Rig"}); err == nil {
+		t.Fatalf("expected error re-importing with changed flags without --force")
+	}
+	rUpdated, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: lbBasePath, ConfigDir: cfg, Rig: "Other Rig", Force: true})
+	if err != nil || rUpdated.Duplicate || !rUpdated.Updated {
+		t.Fatalf("expected clean --force update, got dup=%v upd=%v err=%v", rUpdated.Duplicate, rUpdated.Updated, err)
+	}
+	// Restore original rig so rBase matches rFast for comparison below
+	if _, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: lbBasePath, ConfigDir: cfg, Force: true}); err != nil {
+		t.Fatalf("failed restoring rBase: %v", err)
+	}
+	rFast, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: lbFastPath, ConfigDir: cfg})
+	if err != nil {
+		t.Fatalf("llama-bench fast import failed: %v", err)
+	}
+
+	// Reject multi-model llama-bench files cleanly
+	lbMultiPath := filepath.Join(tmp, "lb-multi.json")
+	_ = os.WriteFile(lbMultiPath, []byte(`[
+		{"model_filename":"/models/a.gguf","n_prompt":512,"n_gen":0,"avg_ts":1000},
+		{"model_filename":"/models/b.gguf","n_prompt":512,"n_gen":0,"avg_ts":1200}
+	]`), 0o644)
+	if _, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: lbMultiPath, ConfigDir: cfg}); err == nil || !strings.Contains(err.Error(), "distinct models") {
+		t.Fatalf("expected multi-model rejection, got %v", err)
+	}
+
+	comp, reasons, deltas := azimuth.CompareRuns(&rBase.Record, &rFast.Record)
+	if !comp || len(reasons) != 0 || len(deltas) != 3 {
+		t.Fatalf("expected comparable llama-bench runs with 3 deltas, got comp=%v reasons=%v deltas=%+v", comp, reasons, deltas)
+	}
+	if !deltas[0].WithinNoise {
+		t.Fatalf("expected pp512 (+10 with SEM ~17.3) to be within noise: %+v", deltas[0])
+	}
+	// With n=5 reps, stddev 0.8 -> SEM ~0.36, so 50.0 -> 52.0 (+2.0) IS statistically significant (outside noise)
+	if !deltas[1].Improved || deltas[1].WithinNoise {
+		t.Fatalf("expected tg128 50.0->52.0 (n=5, SEM=0.36) to be improved outside noise: %+v", deltas[1])
+	}
+	if deltas[2].Key != "pg_tok_s" || !deltas[2].Improved {
+		t.Fatalf("expected combined -pg metric pg_tok_s improved: %+v", deltas[2])
+	}
+
+	// 2. Real llama-perplexity KLD output (aligned spaces, ± symbol, Same top p: X ± Y %, decoy llama_context banner)
+	kld1Path := filepath.Join(tmp, "kld1.txt")
+	_ = os.WriteFile(kld1Path, []byte(`
+llama_context: n_ctx = 8192
+perplexity: computing over 64 chunks, n_ctx=512
+
+Mean    KLD:   0.012686 ±   0.000122
+Median  KLD:   0.008100
+99.0%   KLD:   0.145000
+Same top p:  91.901 ± 0.073 %
+Final estimate: PPL = 6.4123 +/- 0.0412
+`), 0o644)
+	kld2Path := filepath.Join(tmp, "kld2.txt")
+	_ = os.WriteFile(kld2Path, []byte(`
+llama_context: n_ctx = 8192
+perplexity: computing over 64 chunks, n_ctx=4096
+
+Mean    KLD:   0.011000 ±   0.000110
+Same top p:  93.200 ± 0.065 %
+Final estimate: PPL = 6.3800 ± 0.0400
+`), 0o644)
+	rKld1, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: kld1Path, ConfigDir: cfg, Dataset: "wikitext-2", Reference: "BF16"})
+	if err != nil || len(rKld1.Record.Metrics) != 5 {
+		t.Fatalf("real KLD import failed (expected 5 metrics): err=%v rec=%+v", err, rKld1)
+	}
+	if rKld1.Record.Conditions.ContextLen == nil || *rKld1.Record.Conditions.ContextLen != 512 {
+		t.Fatalf("expected n_ctx=512 (not decoy 8192), got %v", rKld1.Record.Conditions.ContextLen)
+	}
+	if rKld1.Record.Conditions.SampleCount == nil || *rKld1.Record.Conditions.SampleCount != 64 {
+		t.Fatalf("expected 64 chunks sample_count, got %v", rKld1.Record.Conditions.SampleCount)
+	}
+	rKld2, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: kld2Path, ConfigDir: cfg, Dataset: "wikitext-2", Reference: "BF16"})
+	if err != nil {
+		t.Fatalf("KLD2 import failed: %v", err)
+	}
+	compKld, kldReasons, _ := azimuth.CompareRuns(&rKld1.Record, &rKld2.Record)
+	if compKld || len(kldReasons) == 0 || !strings.Contains(kldReasons[0], "ctx 512 vs 4096") {
+		t.Fatalf("expected ctx mismatch on KLD runs, got comp=%v reasons=%v", compKld, kldReasons)
+	}
+
+	// 3. Real inspect_evals IFEval .eval zip archive (multi-metric + deterministic *_stderr pairing across repeated imports)
+	evalZipPath := filepath.Join(tmp, "ifeval.eval")
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fw, _ := zw.Create("header.json")
+	_, _ = fw.Write([]byte(`{
+		"version": 2,
+		"status": "success",
+		"eval": {
+			"created": "2026-12-05T12:00:00Z",
+			"task": "inspect_evals/ifeval",
+			"task_version": 1,
+			"model": "openai/qwen4-35b",
+			"dataset": {"name": "google/IFEval", "samples": 541},
+			"config": {"temperature": 0.6, "seed": 42},
+			"packages": {"inspect_ai": "0.3.80"}
+		},
+		"results": {
+			"total_samples": 541,
+			"completed_samples": 541,
+			"scores": [{
+				"name": "instruction_following",
+				"scorer": "instruction_following",
+				"metrics": {
+					"final_acc": {"name": "final_acc", "value": 0.8429},
+					"final_acc_stderr": {"name": "final_acc_stderr", "value": 0.0156},
+					"prompt_strict_acc": {"name": "prompt_strict_acc", "value": 0.8078},
+					"prompt_strict_acc_stderr": {"name": "prompt_strict_acc_stderr", "value": 0.0170},
+					"inst_loose_acc": {"name": "inst_loose_acc", "value": 0.8780},
+					"inst_loose_acc_stderr": {"name": "inst_loose_acc_stderr", "value": 0.0141}
+				}
+			}]
+		}
+	}`))
+	_ = zw.Close()
+	_ = os.WriteFile(evalZipPath, buf.Bytes(), 0o644)
+
+	var rInspect *azimuth.ImportResult
+	for i := 0; i < 10; i++ {
+		res, ierr := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: evalZipPath, ConfigDir: cfg, Rig: "RTX 5070 Ti"})
+		if ierr != nil {
+			t.Fatalf("Inspect .eval zip import failed: %v", ierr)
+		}
+		rInspect = res
+		if len(res.Record.Metrics) != 3 || res.Record.Metrics[0].Key != "final_acc" || res.Record.Metrics[0].Value != 84.29 || res.Record.Metrics[0].Unit != "%" || res.Record.Metrics[0].Stderr == nil || *res.Record.Metrics[0].Stderr != 1.56 {
+			t.Fatalf("nondeterministic or unscaled IFEval metrics on iter %d: %+v", i, res.Record.Metrics)
+		}
+		if res.Record.Metrics[1].Key != "prompt_strict_acc" || res.Record.Metrics[1].Stderr == nil || *res.Record.Metrics[1].Stderr != 1.7 {
+			t.Fatalf("wrong prompt_strict_acc stderr pairing on iter %d: %+v", i, res.Record.Metrics[1])
+		}
+	}
+
+	// 4. Canonical JSON: path traversal blocked, invalid schema_version blocked, source forced to "custom"
+	traversalPath := filepath.Join(tmp, "evil.json")
+	_ = os.WriteFile(traversalPath, []byte(`{"run_id":"../../../escaped","suite":"custom","task":"x","metrics":[{"key":"s","value":1,"direction":"higher"}]}`), 0o644)
+	if _, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: traversalPath, ConfigDir: cfg}); err == nil {
+		t.Fatalf("expected path-traversal run_id to be rejected")
+	}
+	badVerPath := filepath.Join(tmp, "badver.json")
+	_ = os.WriteFile(badVerPath, []byte(`{"schema_version":99,"suite":"custom","task":"x","metrics":[{"key":"s","value":1,"direction":"higher"}]}`), 0o644)
+	if _, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: badVerPath, ConfigDir: cfg}); err == nil {
+		t.Fatalf("expected unsupported schema_version 99 to be rejected")
+	}
+
+	canonPath := filepath.Join(tmp, "custom.json")
+	_ = os.WriteFile(canonPath, []byte(`{
+		"source": "imported",
+		"suite": "ruler",
+		"task": "niah_multikey_3@32k",
+		"conditions": {"context_len": 32768, "sample_count": 100},
+		"metrics": [{"key": "accuracy", "label": "Accuracy", "value": 92.0, "unit": "%", "sample_count": 100}]
+	}`), 0o644)
+	rCanon, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: canonPath, ConfigDir: cfg})
+	if err != nil || rCanon.Record.Suite != "ruler" || rCanon.Record.Source != "custom" || rCanon.Record.Metrics[0].Stderr == nil {
+		t.Fatalf("canonical import failed or failed to enforce source=custom: err=%v rec=%+v", err, rCanon)
+	}
+
+	// Compiler wires runs and rejects dangling run_id
+	lineageOK := map[string]any{
+		"version": 1,
+		"families": []any{
+			map[string]any{
+				"id": "q4", "name": "Qwen4", "desc": "Test",
+				"steps": []any{
+					map[string]any{"id": "s1", "title": "Base", "state": "sup", "runs": []any{rBase.Record.RunID}},
+					map[string]any{"id": "s2", "title": "Fast", "state": "live", "runs": []any{rFast.Record.RunID, rInspect.Record.RunID}},
+				},
+			},
+		},
+	}
+	tree, err := azimuth.BuildTreeJSON(cfg, cfg, map[string]any{}, lineageOK, nil)
+	if err != nil {
+		t.Fatalf("BuildTreeJSON with runs failed: %v", err)
+	}
+	s2Res := tree.Families[0].Steps[1].RunResults
+	if len(s2Res) != 2 || !s2Res[0].Comparable || s2Res[0].BaselineRunID == nil || *s2Res[0].BaselineRunID != rBase.Record.RunID {
+		t.Fatalf("expected s2 llama-bench run comparable against s1, got %+v", s2Res)
+	}
+
+	lineageBad := map[string]any{
+		"version": 1,
+		"families": []any{
+			map[string]any{
+				"id": "q4", "name": "Qwen4", "desc": "Test",
+				"steps": []any{
+					map[string]any{"id": "s1", "title": "Base", "state": "live", "runs": []any{"run-does-not-exist"}},
+				},
+			},
+		},
+	}
+	if _, err := azimuth.BuildTreeJSON(cfg, cfg, map[string]any{}, lineageBad, nil); err == nil || !strings.Contains(err.Error(), "unknown run_id") {
+		t.Fatalf("expected unknown run_id validation error, got %v", err)
 	}
 }

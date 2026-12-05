@@ -599,6 +599,18 @@ func ValidateLineage(lineage any) ([]GroupSpec, map[string]bool, error) {
 					}
 				}
 			}
+
+			if rawRuns, exists := step["runs"]; exists && rawRuns != nil {
+				rList, ok := rawRuns.([]any)
+				if !ok {
+					return nil, nil, validationErr("Family '%s' step '%s' field 'runs' must be a list of run IDs", fid, sid)
+				}
+				for _, rid := range rList {
+					if s, ok := rid.(string); !ok || strings.TrimSpace(s) == "" {
+						return nil, nil, validationErr("Family '%s' step '%s' runs entries must be non-empty strings", fid, sid)
+					}
+				}
+			}
 		}
 
 		if rawBranches, exists := fam["branches"]; exists && rawBranches != nil {
@@ -652,6 +664,18 @@ func ValidateLineage(lineage any) ([]GroupSpec, map[string]bool, error) {
 						row, ok := rraw.([]any)
 						if !ok || len(row) != 3 {
 							return nil, nil, validationErr("Family '%s' branch '%s' metrics[%d] must be [name, before, after]", fid, bid, midx)
+						}
+					}
+				}
+
+				if rawRuns, exists := br["runs"]; exists && rawRuns != nil {
+					rList, ok := rawRuns.([]any)
+					if !ok {
+						return nil, nil, validationErr("Family '%s' branch '%s' field 'runs' must be a list of run IDs", fid, bid)
+					}
+					for _, rid := range rList {
+						if s, ok := rid.(string); !ok || strings.TrimSpace(s) == "" {
+							return nil, nil, validationErr("Family '%s' branch '%s' runs entries must be non-empty strings", fid, bid)
 						}
 					}
 				}
@@ -756,6 +780,71 @@ func inferSubsystems(keys []string, groups []GroupSpec) []string {
 	return out
 }
 
+func resolveNodeRuns(
+	runIDs []string,
+	explicitBaseline *string,
+	candidateBaselines []RunRecord,
+	runsMap map[string]RunRecord,
+) []CompiledRunResult {
+	out := make([]CompiledRunResult, 0, len(runIDs))
+	for _, rid := range runIDs {
+		rec, ok := runsMap[rid]
+		if !ok {
+			continue
+		}
+		var baseRec *RunRecord
+		if explicitBaseline != nil && *explicitBaseline != "" {
+			if b, bok := runsMap[*explicitBaseline]; bok {
+				bCopy := b
+				baseRec = &bCopy
+			}
+		} else {
+			// Pick the most recent prior run with exact comparison key first,
+			// otherwise the most recent prior run of the same suite (so the UI can explain why it's not comparable).
+			for i := len(candidateBaselines) - 1; i >= 0; i-- {
+				if candidateBaselines[i].ComparisonKey == rec.ComparisonKey && candidateBaselines[i].RunID != rec.RunID {
+					bCopy := candidateBaselines[i]
+					baseRec = &bCopy
+					break
+				}
+			}
+			if baseRec == nil {
+				for i := len(candidateBaselines) - 1; i >= 0; i-- {
+					if strings.EqualFold(candidateBaselines[i].Suite, rec.Suite) && candidateBaselines[i].RunID != rec.RunID {
+						bCopy := candidateBaselines[i]
+						baseRec = &bCopy
+						break
+					}
+				}
+			}
+		}
+
+		res := CompiledRunResult{
+			RunID:           rec.RunID,
+			Suite:           rec.Suite,
+			SuiteLabel:      rec.SuiteLabel,
+			SuiteVersion:    rec.SuiteVersion,
+			Task:            rec.Task,
+			Source:          rec.Source,
+			Status:          rec.Status,
+			ComparisonKey:   rec.ComparisonKey,
+			Comparable:      false,
+			MismatchReasons: []string{},
+			Deltas:          []RunMetricDelta{},
+			Metrics:         rec.Metrics,
+		}
+		if baseRec != nil {
+			res.BaselineRunID = strPtr(baseRec.RunID)
+			comp, reasons, deltas := CompareRuns(baseRec, &rec)
+			res.Comparable = comp
+			res.MismatchReasons = reasons
+			res.Deltas = deltas
+		}
+		out = append(out, res)
+	}
+	return out
+}
+
 func compileFamily(
 	fam map[string]any,
 	wbAgg map[string]WorkbenchAgg,
@@ -763,6 +852,7 @@ func compileFamily(
 	groups []GroupSpec,
 	defaultTier string,
 	hfMap map[string][]HFLineageNode,
+	runsMap map[string]RunRecord,
 ) CompiledFamily {
 	naList := toStringSlice(fam["na"])
 	naSet := map[string]bool{}
@@ -786,6 +876,8 @@ func compileFamily(
 	compiledSteps := make([]CompiledStep, 0, len(rawSteps))
 	var prevWB *WorkbenchAgg
 	stepWBByID := map[string]WorkbenchAgg{}
+	stepRunsByID := map[string][]RunRecord{}
+	var priorStepRuns []RunRecord
 	familyBenchmarks := []BenchmarkEntry{}
 
 	famID := asString(fam["id"])
@@ -903,6 +995,15 @@ func compileFamily(
 			stepHFRepoCopy = strPtr(*curHFRepo)
 		}
 
+		stepRunIDs := toStringSlice(step["runs"])
+		stepRunResults := resolveNodeRuns(stepRunIDs, optionalStringPtr(step["baseline_run_id"]), priorStepRuns, runsMap)
+		for _, rid := range stepRunIDs {
+			if rec, ok := runsMap[rid]; ok {
+				stepRunsByID[sid] = append(stepRunsByID[sid], rec)
+				priorStepRuns = append(priorStepRuns, rec)
+			}
+		}
+
 		compiledSteps = append(compiledSteps, CompiledStep{
 			ID:              sid,
 			Title:           stitle,
@@ -914,6 +1015,8 @@ func compileFamily(
 			Changes:         changes,
 			EffectiveConfig: effCopy,
 			Metrics:         metrics,
+			RunIDs:          stepRunIDs,
+			RunResults:      stepRunResults,
 			WallS:           wallS,
 			Why:             asString(step["why"]),
 			Evidence:        evidence,
@@ -1050,6 +1153,19 @@ func compileFamily(
 			familyBenchmarks = append(familyBenchmarks, entry)
 		}
 
+		brRunIDs := toStringSlice(br["runs"])
+		var brBaselinePool []RunRecord
+		if parentPtr != nil {
+			brBaselinePool = append(brBaselinePool, stepRunsByID[*parentPtr]...)
+		}
+		if len(brBaselinePool) == 0 {
+			brBaselinePool = append(brBaselinePool, stepRunsByID[liveStep.ID]...)
+		}
+		if len(brBaselinePool) == 0 {
+			brBaselinePool = priorStepRuns
+		}
+		brRunResults := resolveNodeRuns(brRunIDs, optionalStringPtr(br["baseline_run_id"]), brBaselinePool, runsMap)
+
 		compiledBranches = append(compiledBranches, CompiledBranch{
 			ID:          bid,
 			Key:         bkey,
@@ -1066,6 +1182,8 @@ func compileFamily(
 			Old:         oldVal,
 			New:         newVal,
 			Metrics:     metrics,
+			RunIDs:      brRunIDs,
+			RunResults:  brRunResults,
 			WallS:       bWallS,
 			Why:         asString(br["why"]),
 			Evidence:    evidence,
@@ -1265,7 +1383,47 @@ func BuildTreeJSON(
 		hfMap = map[string][]HFLineageNode{}
 	}
 
+	runsMap, err := LoadRunsDir(filepath.Join(configDir, "runs"))
+	if err != nil {
+		return nil, validationErr("loading runs/: %v", err)
+	}
+	// Verify every run_id and baseline_run_id referenced in lineage.yaml exists in runs/
 	rawFams := lineage["families"].([]any)
+	for _, fraw := range rawFams {
+		f := fraw.(map[string]any)
+		fid := asString(f["id"])
+		for _, sraw := range f["steps"].([]any) {
+			s := sraw.(map[string]any)
+			sid := asString(s["id"])
+			for _, rid := range toStringSlice(s["runs"]) {
+				if _, ok := runsMap[rid]; !ok {
+					return nil, validationErr("Family '%s' step '%s' references unknown run_id '%s'", fid, sid, rid)
+				}
+			}
+			if b := asString(s["baseline_run_id"]); b != "" {
+				if _, ok := runsMap[b]; !ok {
+					return nil, validationErr("Family '%s' step '%s' references unknown baseline_run_id '%s'", fid, sid, b)
+				}
+			}
+		}
+		if rawBranches, ok := f["branches"].([]any); ok {
+			for _, braw := range rawBranches {
+				br := braw.(map[string]any)
+				bid := asString(br["id"])
+				for _, rid := range toStringSlice(br["runs"]) {
+					if _, ok := runsMap[rid]; !ok {
+						return nil, validationErr("Family '%s' branch '%s' references unknown run_id '%s'", fid, bid, rid)
+					}
+				}
+				if b := asString(br["baseline_run_id"]); b != "" {
+					if _, ok := runsMap[b]; !ok {
+						return nil, validationErr("Family '%s' branch '%s' references unknown baseline_run_id '%s'", fid, bid, b)
+					}
+				}
+			}
+		}
+	}
+
 	families := make([]CompiledFamily, 0, len(rawFams))
 	wsSeen := 0
 	for _, fraw := range rawFams {
@@ -1281,7 +1439,7 @@ func BuildTreeJSON(
 			}
 			wsSeen++
 		}
-		families = append(families, compileFamily(f, wbAgg, routerByID, groups, defaultTier, hfMap))
+		families = append(families, compileFamily(f, wbAgg, routerByID, groups, defaultTier, hfMap, runsMap))
 	}
 
 	allBenchmarks := []BenchmarkEntry{}
@@ -1341,6 +1499,8 @@ func BuildTreeJSON(
 		},
 		Scorecard:  scorecard,
 		Groups:     groups,
+		Suites:     DefaultSuites(),
+		Runs:       runsMap,
 		Benchmarks: allBenchmarks,
 		Families:   families,
 	}, nil

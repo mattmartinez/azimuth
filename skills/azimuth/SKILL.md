@@ -82,6 +82,29 @@ Use this whenever the user tunes a knob, upgrades an engine, tests an adapter/qu
   - `pruned`: **tested and rejected**, kept as a receipt (`× REJECTED`)
 - **Valid knob keys:** `base`, `quant`, `format`, `build`, `gpu`, `lora`, `vector`, `adapter`, `passes`, `omega`, `context`, `kv`, `hostkv`, `vision`, `gdn`, `residency`, `cache`, `adaptive`, `ngram`, `draft`, `tokens`, `temp`, `topk`, `topp`, `minp`, `reason`.
 
+### Choosing the right real benchmark (knob-to-test guide)
+Never invent toy code puzzles when a respected open benchmark fits the knob being tested:
+- **Quant or KV dtype (`quant`, `kv`):** `llama-perplexity --kl-divergence` (mean, p99 KLD, same-top-1%; ideally on real agent/tool transcripts, not just WikiText). Note: once a quant is near lossless (>=99% of BF16), KLD stops ranking well, so switch to a functional eval below.
+- **Engine build, offload, cache, or context fill (`build`, `gpu`, `cache`, `residency`):** `llama-bench -o json` separating prompt processing (`pp`) and token generation (`tg`) at real occupied context depths (`-d 4096`, `-d 16384`, etc.).
+- **Adapters, loop passes, sampling, templates, or tool use (`adapter`, `passes`, `omega`, `lora`, `temp`, `minp`, `reason`):** **IFEval** (cheap, rule-scored), **BFCL** (pinned version/category for tool-call JSON), or a pinned **LiveCodeBench** slice via **Inspect AI (`inspect_evals`)**.
+- **Long-context KV integrity (`context`, `kv`):** **RULER** subsets at real lengths (`32K`/`64K`/`128K`).
+- **Skip saturated/noisy traps:** MMLU/ARC/HellaSwag sweeps, old HumanEval/MBPP, plain Needle-in-a-Haystack, MRCR, and standalone WikiText perplexity.
+
+### Importing & attaching real benchmark receipts (`azimuth import`)
+Always import raw harness outputs instead of hand-typing scores:
+```bash
+# Supports llama-bench JSON, llama-perplexity KLD text, Inspect AI (.eval / .json), and canonical JSON:
+./azimuth import <result-file> --config-dir my-rig
+# Or if building from source with Go:
+go run ./cmd/azimuth import <result-file> --config-dir my-rig
+```
+`azimuth import` writes an immutable receipt under `my-rig/runs/<run-id>.json` with the SHA-256 hash and comparison key. Both Docker Compose and `azimuth serve` watch `my-rig/runs/` and recompile automatically within ~2 seconds. Attach it to the relevant step or branch in `my-rig/lineage.yaml`:
+```yaml
+runs:
+  - <run-id>
+```
+Azimuth automatically checks apples-to-apples comparability (suite, task, sample count, context length, rig) before showing a before/after delta, and marks differences inside error bars as `within noise`.
+
 ### Common operations
 - **Add an untested idea:** Append to `branches[]` with `state: queued`, `parent: <live_step_id>`, `key: <knob>`, `new: <proposed_value>`, `idea_stage: runs_on_hardware` (or add `block: "..."` if blocked), `why`, and `evidence[]` URLs.
 - **Record a benchmarked experiment:** Set `state: testing` on the branch, attach `workbench_id` (if logged in `results.jsonl`) and/or exact measured `metrics: [[label, before, after], ...]`, and summarize real findings in `why:`.

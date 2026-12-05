@@ -251,7 +251,40 @@
     return '';
   }
 
+  function formatMetricVal(val, unit, stderr) {
+    if (val == null) return '-';
+    const base = unit === '%' ? `${val}%` : (unit ? `${val} ${unit}` : `${val}`);
+    if (stderr != null && stderr > 0) {
+      return unit === '%' ? `${val} ± ${stderr}%` : (unit ? `${val} ± ${stderr} ${unit}` : `${val} ± ${stderr}`);
+    }
+    return base;
+  }
+
+  function primaryMetricOf(rr) {
+    const metrics = rr?.metrics || [];
+    if (!metrics.length) return null;
+    const suiteMeta = (DATA?.suites || []).find((s) => s.id === rr.suite);
+    if (suiteMeta?.primary_metric) {
+      const hit = metrics.find((m) => m.key === suiteMeta.primary_metric);
+      if (hit) return hit;
+    }
+    return metrics[0];
+  }
+
   function deriveCallout(item, state) {
+    const runResults = item?.run_results || [];
+    if (runResults.length) {
+      const rr = runResults[0];
+      const m = primaryMetricOf(rr);
+      if (m) {
+        const primary = formatMetricVal(m.value, m.unit, m.stderr);
+        const d = (rr.deltas || []).find((x) => x.key === m.key);
+        const sub = d
+          ? `${rr.suite_label}${d.within_noise ? ' · within noise' : (d.delta_pct != null ? ` · ${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : '')}`
+          : `${rr.suite_label}${rr.source === 'imported' ? ' · IMPORTED' : ''}`;
+        return [primary, sub];
+      }
+    }
     const metrics = item?.metrics || [];
     const bench = metrics.find(([m]) => /benchmark/i.test(m));
     if (bench && !isUnset(bench[2])) {
@@ -543,10 +576,9 @@
     `;
   }
 
-  function renderBenchmarkChart(rows, title, interactiveMode) {
+  function renderBenchmarkChart(rows, title) {
     if (!rows || !rows.length) return '';
     const maxWall = Math.max(...rows.map((r) => Number(r.wall_s) || 0), 1);
-    const minWall = Math.min(...rows.map((r) => Number(r.wall_s) || Infinity));
 
     return `
       <section class="chart-block">
@@ -565,10 +597,8 @@
                 ? 'queued'
                 : r.state === 'live'
                   ? 'live'
-                  : Number(r.wall_s) === minWall
-                    ? 'best'
-                    : 'sup';
-            const pressed = interactiveMode === 'family' && selectedNode && selectedNode.id === r.id && selectedNode.kind === r.kind;
+                  : 'sup';
+            const pressed = selectedNode && selectedNode.id === r.id && selectedNode.kind === r.kind;
             const subTag = r.state === 'pruned'
               ? 'REJECTED'
               : isPartialPass
@@ -577,20 +607,15 @@
                   ? 'LIVE'
                   : r.state === 'testing'
                     ? 'BENCHMARKED'
-                    : Number(r.wall_s) === minWall
-                      ? 'RECORD'
-                      : '';
-            const label = interactiveMode === 'overview'
-              ? `${r.family_name} · ${r.title}`
-              : r.title;
+                    : '';
             return `
-              <button type="button" class="chart-row ${interactiveMode === 'overview' ? 'overview-row' : ''}"
-                data-action="${interactiveMode === 'overview' ? 'jump-node' : 'select-node'}"
+              <button type="button" class="chart-row"
+                data-action="select-node"
                 data-family="${esc(r.family_id)}"
                 data-kind="${esc(r.kind)}"
                 data-id="${esc(r.id)}"
                 aria-pressed="${Boolean(pressed)}">
-                <span class="chart-lbl" title="${esc(label)}">${esc(label)}${subTag ? ` <small>[${esc(subTag)}]</small>` : ''}</span>
+                <span class="chart-lbl" title="${esc(r.title)}">${esc(r.title)}${subTag ? ` <small>[${esc(subTag)}]</small>` : ''}</span>
                 <svg class="chart-svg" viewBox="0 0 320 14" preserveAspectRatio="none" aria-hidden="true">
                   <rect class="bar-track" x="0" y="2" width="320" height="10"/>
                   <rect class="bar-fill ${barCls}" x="0" y="2" width="${w}" height="10"/>
@@ -763,6 +788,90 @@
     `;
   }
 
+  function renderRunReceipts(item) {
+    const results = item?.run_results || [];
+    if (!results.length) return '';
+    const runsById = DATA?.runs || {};
+    return `
+      <div class="insp-sec">
+        <h3>What Was Run (${results.length})</h3>
+        <div class="run-cards">
+          ${results.map((rr) => {
+            const rec = runsById[rr.run_id] || {};
+            const cond = rec.conditions || {};
+            const art = rec.artifact || {};
+            const harness = rec.harness || {};
+            const srcBadge = rr.source === 'imported' ? 'IMPORTED' : 'CUSTOM';
+            const srcCls = rr.source === 'imported' ? 'imported' : 'custom';
+            const stCls = rr.status === 'completed' ? 'ok' : (rr.status === 'partial' ? 'warn' : 'bad');
+
+            const metaBits = [
+              harness.name ? `${harness.name}${harness.version ? ` ${harness.version}` : ''}` : '',
+              rr.task ? `task: ${rr.task}` : '',
+              cond.sample_count ? `n=${cond.sample_count}` : '',
+              cond.context_len ? `ctx ${cond.context_len}` : '',
+              cond.depth ? `depth ${cond.depth}` : '',
+              cond.dataset ? `corpus: ${cond.dataset}` : '',
+              cond.reference ? `ref: ${cond.reference}` : '',
+              rec.rig ? `rig: ${rec.rig}` : '',
+              art.sha256 ? `sha256:${String(art.sha256).slice(0, 8)}` : '',
+            ].filter(Boolean);
+
+            let tableHtml = '';
+            if (rr.comparable && (rr.deltas || []).length) {
+              tableHtml = `
+                <table class="mtable run-table">
+                  <thead><tr><th>Metric</th><th>Before</th><th>After</th><th>Delta</th></tr></thead>
+                  <tbody>
+                    ${rr.deltas.map((d) => {
+                      const isZero = Math.abs(Number(d.delta) || 0) < 1e-12;
+                      const deltaText = d.within_noise
+                        ? 'within noise'
+                        : isZero
+                          ? '0%'
+                          : (d.delta_pct != null ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : `${d.delta > 0 ? '+' : ''}${d.delta}`);
+                      const dCls = (d.within_noise || isZero) ? 'noise' : (d.improved ? 'good' : 'bad');
+                      return `
+                        <tr>
+                          <td>${esc(d.label)}</td>
+                          <td>${esc(formatMetricVal(d.before, d.unit, d.before_stderr))}</td>
+                          <td>${esc(formatMetricVal(d.after, d.unit, d.after_stderr))}</td>
+                          <td><span class="run-delta ${dCls}">${esc(deltaText)}</span></td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              `;
+            } else {
+              const rows = (rr.metrics || []).map((m) => [m.label || m.key, formatMetricVal(m.value, m.unit, m.stderr)]);
+              tableHtml = renderTable(rows, ['Metric', 'Measured']);
+            }
+
+            const mismatchHtml = (rr.baseline_run_id && !rr.comparable && (rr.mismatch_reasons || []).length)
+              ? `<div class="run-mismatch">Not comparable to baseline (${esc(rr.baseline_run_id)}): ${esc(rr.mismatch_reasons.join('; '))}</div>`
+              : '';
+
+            return `
+              <div class="run-card">
+                <div class="run-card-head">
+                  <span class="run-suite">${esc(rr.suite_label || rr.suite)}${rr.suite_version ? ` <small>v${esc(rr.suite_version)}</small>` : ''}</span>
+                  <span class="run-badges">
+                    <span class="src-badge ${srcCls}">${srcBadge}</span>
+                    <span class="run-st ${stCls}">${esc(String(rr.status || 'completed').toUpperCase())}</span>
+                  </span>
+                </div>
+                <div class="run-meta">${esc(metaBits.join(' · ') || rr.run_id)}</div>
+                ${mismatchHtml}
+                ${tableHtml}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
   function renderInspectorInner(fam) {
     const sel = ensureSelection(fam);
     if (!sel) {
@@ -833,9 +942,14 @@
 
       ${renderHfProvenance(item)}
 
+      ${renderRunReceipts(item)}
+
       ${metrics.length ? `
         <div class="insp-sec">
-          <h3>Measured Results</h3>
+          <div class="insp-sec-head">
+            <h3>Measured Results</h3>
+            <span class="src-badge ${item.workbench_id ? 'custom' : 'declared'}">${item.workbench_id ? 'CUSTOM' : 'DECLARED'}</span>
+          </div>
           ${renderTable(metrics, ['Metric', 'Before', 'After'])}
         </div>
       ` : ''}
@@ -937,7 +1051,9 @@
   function renderOverview() {
     const actives = activeFamilies();
     const standbys = standbyFamilies();
-    const allBench = DATA.benchmarks || [];
+    const runList = Object.values(DATA.runs || {});
+    const importedRuns = runList.filter((r) => r.source === 'imported').length;
+    const customRuns = runList.length - importedRuns;
     const hLvl = healthLevel();
     const okCnt = okSourceCount();
     const totSrc = (STATUS?.sources || []).length;
@@ -975,17 +1091,16 @@
             <span class="kpi-note">Kept as taste memory</span>
           </div>
           <div class="kpi-tile">
+            <span class="kpi-lbl">Run receipts</span>
+            <span class="kpi-val green">${runList.length}</span>
+            <span class="kpi-note">${importedRuns} imported · ${customRuns} custom</span>
+          </div>
+          <div class="kpi-tile">
             <span class="kpi-lbl">Watchlist sources</span>
             <span class="kpi-val ${hLvl === 'ok' ? 'green' : hLvl === 'warning' ? 'warn' : 'danger'}">${statusError ? 'ERR' : `${okCnt}/${totSrc}`}</span>
             <span class="kpi-note">${esc(fmtTs(STATUS?.collector_last_run))}</span>
           </div>
         </section>
-
-        ${allBench.length ? `
-          <section class="ov-section">
-            ${renderBenchmarkChart(allBench, 'Measured Workbench Leaderboard (All Runs)', 'overview')}
-          </section>
-        ` : ''}
 
         <div class="ov-split">
           <section class="ov-col">

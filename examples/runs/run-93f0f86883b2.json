@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "run_id": "run-93f0f86883b2",
+  "source": "imported",
+  "status": "completed",
+  "suite": "ifeval",
+  "suite_label": "IFEval",
+  "suite_version": "1",
+  "task": "inspect_evals/ifeval",
+  "comparison_key": "b47ad1fdef1fe74e",
+  "harness": {
+    "name": "inspect-ai",
+    "version": "0.3.80"
+  },
+  "rig": "NVIDIA GeForce RTX 5070 Ti",
+  "executed_at": "2026-12-04T21:05:00Z",
+  "imported_at": "2026-12-05T21:00:32Z",
+  "subject": {
+    "model": "openai/qwen4-35b-a3b-live"
+  },
+  "conditions": {
+    "dataset": "google/IFEval",
+    "temp": 0.8,
+    "seed": 42,
+    "sample_count": 541,
+    "scorer": "instruction_following"
+  },
+  "artifact": {
+    "format": "inspect",
+    "filename": "qwen4-s5-ifeval.json",
+    "sha256": "93f0f86883b21dedd36570e050af2e4792bc034b5109db7d307f6ec7affe9bb9"
+  },
+  "metrics": [
+    {
+      "key": "final_acc",
+      "label": "Final accuracy",
+      "value": 84.29,
+      "stderr": 1.56,
+      "unit": "%",
+      "direction": "higher",
+      "sample_count": 541
+    },
+    {
+      "key": "prompt_strict_acc",
+      "label": "Prompt strict",
+      "value": 80.78,
+      "stderr": 1.7,
+      "unit": "%",
+      "direction": "higher",
+      "sample_count": 541
+    },
+    {
+      "key": "inst_loose_acc",
+      "label": "Instruction loose",
+      "value": 87.8,
+      "stderr": 1.41,
+      "unit": "%",
+      "direction": "higher",
+      "sample_count": 541
+    }
+  ]
+}

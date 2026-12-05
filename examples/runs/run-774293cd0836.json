@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "run_id": "run-774293cd0836",
+  "source": "imported",
+  "status": "completed",
+  "suite": "llama-bench",
+  "suite_label": "llama-bench",
+  "task": "pp512+tg128@d4096",
+  "comparison_key": "5d2b9e3cdd04f4e7",
+  "harness": {
+    "name": "llama-bench",
+    "version": "b13000a1"
+  },
+  "rig": "NVIDIA GeForce RTX 5070 Ti",
+  "executed_at": "2026-12-03T18:10:00Z",
+  "imported_at": "2026-12-05T21:00:32Z",
+  "subject": {
+    "model": "Qwen4-35B-A3B-Q4_K_M.gguf (qwen4 35B MoE)",
+    "engine": "llama.cpp (b13000a1)",
+    "backend": "CUDA",
+    "flags": "kv_k=q8_0 kv_v=q8_0 ngl=99 fa=1"
+  },
+  "conditions": {
+    "prompt_tokens": 512,
+    "gen_tokens": 128,
+    "depth": 4096,
+    "sample_count": 5
+  },
+  "artifact": {
+    "format": "llama-bench",
+    "filename": "qwen4-s1-llamabench.json",
+    "sha256": "774293cd08365ec5090ad57b0077ae955714c25ae964705c922b0fd2271e78a5"
+  },
+  "metrics": [
+    {
+      "key": "pp_tok_s",
+      "label": "Prefill pp512",
+      "value": 1420.5,
+      "stderr": 8.23,
+      "unit": "tok/s",
+      "direction": "higher",
+      "sample_count": 5,
+      "dimensions": {
+        "depth": "0",
+        "n": "512",
+        "phase": "pp"
+      }
+    },
+    {
+      "key": "tg_tok_s",
+      "label": "Decode tg128 @ 4096 ctx",
+      "value": 51.4,
+      "stderr": 0.4,
+      "unit": "tok/s",
+      "direction": "higher",
+      "sample_count": 5,
+      "dimensions": {
+        "depth": "4096",
+        "n": "128",
+        "phase": "tg"
+      }
+    }
+  ]
+}

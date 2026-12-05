@@ -66,6 +66,8 @@ families:
         date: "2026-12-03"
         hf_repo: "unsloth/Qwen4-35B-A3B-GGUF"
         workbench_id: "qwen4-35b-stock-q4km"
+        runs:
+          - run-774293cd0836
         why: "Baseline run on stock GGUF Q4_K_M established pass accuracy before engine and cache tuning."
       - id: s2
         title: "Native engine"
@@ -109,6 +111,9 @@ families:
         title: "Sampling tune"
         state: live
         date: "2026-12-04"
+        runs:
+          - run-e39fabc31bc6
+          - run-93f0f86883b2
         set:
           temp: "0.8"
           minp: "0.10"
@@ -124,6 +129,8 @@ families:
         date: "2026-12-03"
         new: "UD-IQ4_NL"
         workbench_id: "qwen4-35b-ud-iq4nl"
+        runs:
+          - run-2427ef4b12c1
         why: "Dynamic IQ4_NL quant passed all checks but ran 56.7s slower than Q4_K_M on the same hardware."
       - id: b-loop
         key: adapter

@@ -25,7 +25,7 @@ what I'm running (or what fits on my hardware), get Azimuth
 running, and open the dashboard in my browser once it's done.
 ```
 
-> **Audit before running:** Your agent reads ~125 lines of plain markdown ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)), with no remote install scripts and no hidden Unicode. Scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) and [scripts/check-unicode.py](scripts/check-unicode.py).
+> **Audit before running:** Your agent reads ~150 lines of plain markdown ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)), with no remote install scripts and no hidden Unicode. Scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) and [scripts/check-unicode.py](scripts/check-unicode.py).
 
 ### With Docker
 
@@ -56,7 +56,7 @@ chmod +x azimuth-* && mv azimuth-* azimuth
 
 - **Lineage & knob diffs:** Declare `base_config` once and record only what changed (`set:`) at each step, with plain-English explanations for every knob.
 - **Hugging Face provenance:** Add `hf_repo: "owner/repo"` to trace derived checkpoints back to their root model, weight format, quant scheme, and model card summary.
-- **Real benchmarks & dead ends:** Hydrates metrics from JSONL benchmark logs and keeps rejected experiments (`pruned`) as receipts so you don't re-test them.
+- **Verified benchmark receipts (`azimuth import`):** Import real outputs from `llama-bench`, `llama-perplexity --kl-divergence`, `inspect-ai` (IFEval, BFCL, LiveCodeBench), or custom JSON into immutable `runs/` receipts with `±` error bars, `IMPORTED` / `CUSTOM` / `DECLARED` badges, and mechanical apples-to-apples comparability checks. Keep rejected experiments (`pruned`) as receipts so you don't re-test them.
 - **Live config drift:** Optionally compares your declared live settings against your inference router config and flags mismatches.
 - **Upstream release watch:** Polls allowlisted GitHub repos and Hugging Face orgs hourly with ETag caching and 3-strike health checks.
 

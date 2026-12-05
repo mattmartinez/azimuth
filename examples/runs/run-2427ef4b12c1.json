@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "run_id": "run-2427ef4b12c1",
+  "source": "imported",
+  "status": "completed",
+  "suite": "kld",
+  "suite_label": "KL Divergence (KLD)",
+  "task": "kl-divergence",
+  "comparison_key": "47ec76c167170288",
+  "harness": {
+    "name": "llama-perplexity"
+  },
+  "rig": "NVIDIA GeForce RTX 5070 Ti",
+  "imported_at": "2026-12-05T21:00:32Z",
+  "subject": {
+    "model": "Qwen4-35B-A3B-UD-IQ4_NL.gguf"
+  },
+  "conditions": {
+    "dataset": "wikitext-2-raw-v1",
+    "context_len": 4096,
+    "sample_count": 64,
+    "reference": "Qwen/Qwen4-35B-A3B (BF16)"
+  },
+  "artifact": {
+    "format": "kld",
+    "filename": "ud-iq4nl-kld.txt",
+    "sha256": "2427ef4b12c10d597769ba3778fec775870434766db7528efc30830f72ec5cad"
+  },
+  "metrics": [
+    {
+      "key": "mean_kld",
+      "label": "Mean KLD",
+      "value": 0.012686,
+      "stderr": 0.000122,
+      "unit": "nats",
+      "direction": "lower"
+    },
+    {
+      "key": "median_kld",
+      "label": "Median KLD",
+      "value": 0.00814,
+      "unit": "nats",
+      "direction": "lower"
+    },
+    {
+      "key": "p99_kld",
+      "label": "p99 KLD",
+      "value": 0.1482,
+      "unit": "nats",
+      "direction": "lower"
+    },
+    {
+      "key": "same_top1_pct",
+      "label": "Same top-1",
+      "value": 95.84,
+      "stderr": 0.062,
+      "unit": "%",
+      "direction": "higher"
+    },
+    {
+      "key": "ppl",
+      "label": "Perplexity",
+      "value": 6.4123,
+      "stderr": 0.0412,
+      "unit": "ppl",
+      "direction": "lower"
+    }
+  ]
+}

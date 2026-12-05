@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "status": "success",
+  "eval": {
+    "created": "2026-12-04T21:05:00Z",
+    "task": "inspect_evals/ifeval",
+    "task_version": 1,
+    "model": "openai/qwen4-35b-a3b-live",
+    "dataset": {
+      "name": "google/IFEval",
+      "samples": 541
+    },
+    "config": {
+      "temperature": 0.8,
+      "seed": 42
+    },
+    "packages": {
+      "inspect_ai": "0.3.80"
+    }
+  },
+  "results": {
+    "total_samples": 541,
+    "completed_samples": 541,
+    "scores": [
+      {
+        "name": "instruction_following",
+        "scorer": "instruction_following",
+        "metrics": {
+          "final_acc": { "name": "final_acc", "value": 0.8429 },
+          "final_acc_stderr": { "name": "final_acc_stderr", "value": 0.0156 },
+          "prompt_strict_acc": { "name": "prompt_strict_acc", "value": 0.8078 },
+          "prompt_strict_acc_stderr": { "name": "prompt_strict_acc_stderr", "value": 0.0170 },
+          "inst_loose_acc": { "name": "inst_loose_acc", "value": 0.8780 },
+          "inst_loose_acc_stderr": { "name": "inst_loose_acc_stderr", "value": 0.0141 }
+        }
+      }
+    ]
+  }
+}

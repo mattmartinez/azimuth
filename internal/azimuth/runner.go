@@ -322,7 +322,7 @@ func RunCollector(opts CompileOptions) (int, *CompileResult, error) {
 	return 0, res, nil
 }
 
-// ConfigFingerprint returns a cheap mtime+size snapshot for watched YAML/provenance files.
+// ConfigFingerprint returns a cheap mtime+size snapshot for watched YAML, provenance, and runs/*.json files.
 func ConfigFingerprint(configDir string) string {
 	var parts []byte
 	for _, name := range []string{"lineage.yaml", "tuneables.yaml", "snapshot.json"} {
@@ -332,6 +332,17 @@ func ConfigFingerprint(configDir string) string {
 			continue
 		}
 		parts = fmt.Appendf(parts, "%s:%d:%d;", name, st.ModTime().UnixNano(), st.Size())
+	}
+	runsDir := filepath.Join(configDir, "runs")
+	if entries, err := os.ReadDir(runsDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+				continue
+			}
+			if info, ierr := e.Info(); ierr == nil {
+				parts = fmt.Appendf(parts, "runs/%s:%d:%d;", e.Name(), info.ModTime().UnixNano(), info.Size())
+			}
+		}
 	}
 	return string(parts)
 }

@@ -1,0 +1,38 @@
+[
+  {
+    "build_commit": "b13000a1",
+    "backends": "CUDA",
+    "gpu_info": "NVIDIA GeForce RTX 5070 Ti",
+    "model_filename": "/models/Qwen4-35B-A3B-Q4_K_M.gguf",
+    "model_type": "qwen4 35B MoE",
+    "n_gpu_layers": 99,
+    "type_k": "q8_0",
+    "type_v": "q8_0",
+    "flash_attn": 1,
+    "n_prompt": 512,
+    "n_gen": 0,
+    "n_depth": 0,
+    "avg_ts": 1420.5,
+    "stddev_ts": 18.4,
+    "samples_ts": [1398.1, 1412.4, 1421.0, 1430.2, 1440.8],
+    "test_time": "2026-12-03T18:10:00Z"
+  },
+  {
+    "build_commit": "b13000a1",
+    "backends": "CUDA",
+    "gpu_info": "NVIDIA GeForce RTX 5070 Ti",
+    "model_filename": "/models/Qwen4-35B-A3B-Q4_K_M.gguf",
+    "model_type": "qwen4 35B MoE",
+    "n_gpu_layers": 99,
+    "type_k": "q8_0",
+    "type_v": "q8_0",
+    "flash_attn": 1,
+    "n_prompt": 0,
+    "n_gen": 128,
+    "n_depth": 4096,
+    "avg_ts": 51.4,
+    "stddev_ts": 0.9,
+    "samples_ts": [50.4, 51.0, 51.4, 51.8, 52.4],
+    "test_time": "2026-12-03T18:11:00Z"
+  }
+]
