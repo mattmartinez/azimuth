@@ -1,4 +1,4 @@
-/* Azimuth — Signal Terminal Orange · Flat Talent-Tree Shell
+/* Azimuth — Signal Terminal Orange · Flat Lineage-Tree Shell
    Zero rounded corners, zero drop shadows, zero gradients, all monospace. */
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -192,7 +192,7 @@ img { display: block; }
   font-size: 11px;
 }
 
-/* ---- Equipped Subsystem Loadout Strip (Unites Config & Talent Tree) ---- */
+/* ---- Active Subsystem Loadout Strip (Unites Config & Lineage Tree) ---- */
 .loadout-bar {
   flex: none;
   display: flex;
@@ -246,7 +246,7 @@ img { display: block; }
   text-overflow: ellipsis;
 }
 
-/* ---- Split Talent Tree Workspace ---- */
+/* ---- Split Lineage Workspace ---- */
 .tree-workspace {
   flex: 1;
   min-height: 0;
@@ -255,7 +255,7 @@ img { display: block; }
   overflow: hidden;
 }
 
-/* ---- Talent Tree Canvas (Left) ---- */
+/* ---- Lineage Tree Canvas (Left) ---- */
 .tree-pane {
   min-width: 0;
   min-height: 0;
@@ -296,8 +296,8 @@ img { display: block; }
 .leg-pruned { color: var(--danger); }
 .leg-radar { color: var(--accent-hover); }
 
-/* ---- Talent Tree Tier Rows & Connectors ---- */
-.talent-tree { display: flex; flex-direction: column; gap: 0; }
+/* ---- Lineage Tree Rows & Connectors ---- */
+.lineage-tree { display: flex; flex-direction: column; gap: 0; }
 
 .tier-row {
   display: grid;
@@ -308,7 +308,7 @@ img { display: block; }
   grid-template-columns: 38px minmax(260px, 1fr);
 }
 
-/* Vertical Spine Rail & Rank Socket */
+/* Vertical Spine Rail & Revision Socket */
 .tier-rail {
   position: relative;
   display: flex;
@@ -350,14 +350,14 @@ img { display: block; }
 }
 .tier-row:last-child .tier-wire-bot { background: transparent; }
 
-/* Main Talent Node Cell */
+/* Main Revision Node Cell */
 .tier-main {
   padding: 0 0 14px 6px;
   display: flex;
   align-items: flex-start;
 }
 
-/* Branching Talents Cell (Pruned / On-Radar forks off this Tier) */
+/* Branching Experiment Nodes (Pruned / On-Radar forks off this Revision) */
 .tier-branches {
   padding: 0 0 12px 0;
   display: flex;
@@ -410,7 +410,7 @@ img { display: block; }
   border-bottom: 2px solid var(--danger);
 }
 
-/* ---- Talent Node Card (Clickable Unit) ---- */
+/* ---- Revision & Branch Node Card (Clickable Unit) ---- */
 .tnode {
   width: 100%;
   display: flex;
@@ -574,7 +574,7 @@ img { display: block; }
 .chart-val { text-align: right; font-size: 11px; color: var(--text); white-space: nowrap; }
 .chart-val .cta { color: var(--accent); margin-left: 6px; font-size: 10px; }
 
-/* ---- Right Pinned Talent Inspector ---- */
+/* ---- Right Pinned Node Inspector ---- */
 .inspector {
   border-left: 2px solid var(--accent);
   background: var(--bg);

@@ -333,7 +333,7 @@
     ].filter((s) => !s.hide);
 
     return `
-      <section class="loadout-bar" aria-label="Equipped subsystem loadout — click to filter talent tree">
+      <section class="loadout-bar" aria-label="Active subsystem configuration — click to filter lineage tree">
         ${slotDefs.map((slot) => {
           const stepHits = (fam.steps || []).filter((s) => (s.subsystems || []).includes(slot.group)).length;
           const radarHits = (fam.branches || []).filter(
@@ -342,7 +342,7 @@
           const badge = radarHits > 0 ? `◇${radarHits}` : stepHits > 0 ? `×${stepHits}` : '';
           const pressed = activeSubsystem === slot.group;
           return `
-            <button type="button" class="loadout-slot" data-action="filter-sub" data-group="${esc(slot.group)}" aria-pressed="${pressed}" title="Click to highlight ${esc(slot.group)} nodes in the talent tree">
+            <button type="button" class="loadout-slot" data-action="filter-sub" data-group="${esc(slot.group)}" aria-pressed="${pressed}" title="Click to highlight ${esc(slot.group)} revisions in the lineage tree">
               <div class="loadout-slot-head">
                 <span>${esc(shortGroup(slot.group))}</span>
                 ${badge ? `<span class="loadout-slot-badge">${esc(badge)}</span>` : ''}
@@ -356,14 +356,14 @@
     `;
   }
 
-  function renderMainTalentNode(fam, step, idx, isSelected) {
+  function renderMainNode(fam, step, idx, isSelected) {
     const changes = Object.entries(step.changes || {});
     const subs = (step.subsystems || ['Model & weights']).map(shortGroup).join(' · ');
     const payoff = derivePayoff(step, step.state);
     const isMatch = !activeSubsystem || (step.subsystems || []).includes(activeSubsystem);
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
 
-    // Show knob changes inside the talent node; compact 2-column grid when >4 changes
+    // Show knob changes inside the revision node; compact 2-column grid when >4 changes
     const compactCls = changes.length > 4 ? 'compact-grid' : '';
     let diffLines = '';
     if (changes.length) {
@@ -387,8 +387,8 @@
     return `
       <button type="button" class="tnode ${esc(step.state)} ${matchCls}" data-action="select-node" data-kind="step" data-id="${esc(step.id)}" aria-pressed="${isSelected}">
         <div class="tnode-head">
-          <span>T${String(idx + 1).padStart(2, '0')} · ${esc(subs)}</span>
-          <span class="tnode-tag ${step.state === 'live' ? 'live' : ''}">${step.state === 'live' ? 'LIVE ★' : 'RANK'}</span>
+          <span>R${String(idx + 1).padStart(2, '0')} · ${esc(subs)}</span>
+          <span class="tnode-tag ${step.state === 'live' ? 'live' : ''}">${step.state === 'live' ? 'LIVE ◆' : 'STEP'}</span>
         </div>
         <div class="tnode-body">
           <div class="tnode-title-row">
@@ -405,7 +405,7 @@
     `;
   }
 
-  function renderBranchTalentNode(br, isSelected, hasNext) {
+  function renderBranchNode(br, isSelected, hasNext) {
     const grp = (br.subsystems && br.subsystems[0]) || groupForKnob(br.key);
     const ready = isReadyRadar(br);
     const payoff = derivePayoff(br, br.state);
@@ -502,7 +502,7 @@
     `;
   }
 
-  function renderTalentTreePane(fam) {
+  function renderLineageTreePane(fam) {
     const steps = fam.steps || [];
     const branches = fam.branches || [];
     const liveStep = liveStepOf(fam);
@@ -522,21 +522,21 @@
     const famBench = [...(fam.benchmarks || [])].sort((a, b) => a.wall_s - b.wall_s);
 
     return `
-      <section class="tree-pane" aria-label="Model talent tree">
+      <section class="tree-pane" aria-label="Model lineage tree">
         <div class="pane-head">
           <div class="pane-title">
-            Talent Tree · ${steps.length} rank${steps.length === 1 ? '' : 's'} · ${prunedCount} pruned · ${radarCount} on radar
+            Lineage Tree · ${steps.length} step${steps.length === 1 ? '' : 's'} · ${prunedCount} pruned · ${radarCount} on radar
           </div>
           <div class="pane-legend">
             <span class="leg-live">■ LIVE</span>
-            <span class="leg-sup">□ RANK</span>
+            <span class="leg-sup">□ STEP</span>
             <span class="leg-pruned">× PRUNED</span>
             <span class="leg-radar">◇ RADAR</span>
             ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} ×</button>` : ''}
           </div>
         </div>
 
-        <div class="talent-tree">
+        <div class="lineage-tree">
           ${steps.map((s, idx) => {
             const attached = byParent.get(s.id) || [];
             const isSel = sel && sel.kind === 'step' && sel.id === s.id;
@@ -548,11 +548,11 @@
                   <div class="tier-wire-bot"></div>
                 </div>
                 <div class="tier-main">
-                  ${renderMainTalentNode(fam, s, idx, Boolean(isSel))}
+                  ${renderMainNode(fam, s, idx, Boolean(isSel))}
                 </div>
                 ${hasAnyBranches ? `
                   <div class="tier-branches">
-                    ${attached.map((b, bIdx) => renderBranchTalentNode(b, Boolean(sel && sel.kind === 'branch' && sel.id === b.id), bIdx < attached.length - 1)).join('')}
+                    ${attached.map((b, bIdx) => renderBranchNode(b, Boolean(sel && sel.kind === 'branch' && sel.id === b.id), bIdx < attached.length - 1)).join('')}
                   </div>
                 ` : ''}
               </div>
@@ -579,7 +579,7 @@
   function renderInspector(fam) {
     const sel = ensureSelection(fam);
     if (!sel) {
-      return `<aside class="inspector"><div class="insp-head"><h2>Select a talent node</h2></div></aside>`;
+      return `<aside class="inspector"><div class="insp-head"><h2>Select a revision</h2></div></aside>`;
     }
 
     const isBranch = sel.kind === 'branch';
@@ -590,8 +590,8 @@
 
     const st = item.state || 'sup';
     const kickerMap = {
-      live: '■ LIVE EQUIPPED RANK',
-      sup: '□ RECORDED RANK',
+      live: '■ LIVE REVISION',
+      sup: '□ RECORDED REVISION',
       pruned: '× PRUNED DEAD END',
       radar: isReadyRadar(item) ? '◇ ON RADAR · TESTABLE NOW' : '◇ ON RADAR · BLOCKED',
       testing: '◐ IN TESTING',
@@ -609,14 +609,14 @@
     const showLiveStats = !isBranch && st === 'live' && (fam.stats || []).length > 0;
 
     return `
-      <aside class="inspector" aria-label="Selected talent node inspector">
+      <aside class="inspector" aria-label="Selected revision inspector">
         <div class="insp-head">
           <div class="insp-kicker ${esc(st)}">
             <span>${esc(kickerMap[st] || st.toUpperCase())}</span>
             <span>${esc(item.date || '—')}</span>
           </div>
           <h2>${esc(item.title)}</h2>
-          <div class="insp-meta">${esc(fam.name)} · ${isBranch ? `Target: ${esc(knobLabel(item.key))}` : `Rank T${String(stepIdx + 1).padStart(2, '0')}`}</div>
+          <div class="insp-meta">${esc(fam.name)} · ${isBranch ? `Target: ${esc(knobLabel(item.key))}` : `Revision R${String(stepIdx + 1).padStart(2, '0')}`}</div>
         </div>
 
         ${callout ? `
@@ -633,10 +633,10 @@
         ` : ''}
 
         <div class="insp-sec">
-          <h3>${isBranch ? 'Tested / Candidate Change' : 'Config Changes at This Rank'}</h3>
+          <h3>${isBranch ? 'Tested / Candidate Change' : 'Config Changes at This Revision'}</h3>
           ${diffRows.length
             ? renderTable(diffRows, ['Knob', 'Before', 'After'])
-            : '<p class="insp-prose">Foundation baseline — no prior rank diff. Open full snapshot below for complete config.</p>'}
+            : '<p class="insp-prose">Foundation baseline — no prior diff. Open full snapshot below for complete config.</p>'}
         </div>
 
         ${metrics.length ? `
@@ -676,7 +676,7 @@
         <div class="insp-actions">
           ${!isBranch ? `
             <button type="button" class="btn primary" data-action="open-spec" data-step="${esc(item.id)}">
-              <span>Inspect Full Snapshot @ T${String(stepIdx + 1).padStart(2, '0')}</span>
+              <span>Inspect Full Snapshot @ R${String(stepIdx + 1).padStart(2, '0')}</span>
               <span>↗</span>
             </button>
           ` : ''}
@@ -747,7 +747,7 @@
           <section class="ov-col">
             <div class="pane-head">
               <span class="pane-title">Active Models (${actives.length})</span>
-              <span class="pane-legend">CLICK TO OPEN TALENT TREE</span>
+              <span class="pane-legend">CLICK TO OPEN LINEAGE</span>
             </div>
             <div class="active-cards">
               ${actives.map((f) => {
@@ -767,8 +767,8 @@
                       `).join('')}
                     </div>
                     <div class="active-card-foot">
-                      <span>${(f.steps || []).length} rank${(f.steps || []).length === 1 ? '' : 's'} · ${pCnt} pruned · ${rCnt} radar</span>
-                      <span class="cta">OPEN TALENT TREE →</span>
+                      <span>${(f.steps || []).length} step${(f.steps || []).length === 1 ? '' : 's'} · ${pCnt} pruned · ${rCnt} radar</span>
+                      <span class="cta">OPEN LINEAGE →</span>
                     </div>
                   </button>
                 `;
@@ -817,11 +817,11 @@
       <div class="modal-back" data-action="close-backdrop">
         <section class="modal" role="dialog" aria-modal="true" aria-label="Full configuration snapshot">
           <div class="modal-head">
-            <h2>${esc(fam.name)} · Full Spec @ T${String(stepIdx + 1).padStart(2, '0')} (${esc(step?.title || 'Live')})</h2>
+            <h2>${esc(fam.name)} · Full Spec @ R${String(stepIdx + 1).padStart(2, '0')} (${esc(step?.title || 'Live')})</h2>
             <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
           <div class="modal-sub">
-            Complete inherited configuration snapshot · Orange rows changed at this rank · ${na.size} inapplicable knobs omitted.
+            Complete inherited configuration snapshot · Orange rows changed at this revision · ${na.size} inapplicable knobs omitted.
           </div>
           <div class="modal-body">
             <div class="spec-grid">
@@ -955,7 +955,7 @@
         ${(fam.config_drift || []).length ? `<div class="drift-banner">▲ ROUTER DRIFT DETECTED: ${esc(fam.config_drift.join('; '))}</div>` : ''}
         ${renderLoadoutBar(fam)}
         <div class="tree-workspace">
-          ${renderTalentTreePane(fam)}
+          ${renderLineageTreePane(fam)}
           ${renderInspector(fam)}
         </div>
       `;
