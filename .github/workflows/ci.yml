@@ -6,30 +6,36 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: "3.12"
+          go-version: "1.24"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install package
-        run: pip install -e .
+      - name: Check formatting, vet, and test Go backend
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race -v ./...
       - name: Syntax check frontend JS
         run: node --check web/app.js
-      - name: Run unit and security tests
-        run: python3 -m unittest discover -s tests -v
-      - name: Validate example lineage strictly
+      - name: Build static binary and validate example lineage strictly
         run: |
-          azimuth \
+          CGO_ENABLED=0 go build -trimpath -o /tmp/azimuth ./cmd/azimuth
+          /tmp/azimuth compile \
             --repo-root examples \
             --config-dir examples \
-            --db /tmp/ci-azimuth.db \
+            --state /tmp/ci-state.json \
             --out-dir /tmp/ci-out \
+            --auto-seed \
             --skip-network \
             --strict
           test -f /tmp/ci-out/tree.json
@@ -40,7 +46,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build collector and web container images
-        run: |
-          docker build --target collector -t azimuth-collector:ci .
-          docker build --target web -t azimuth-web:ci .
+      - name: Build single-binary container image
+        run: docker build -t azimuth:ci .

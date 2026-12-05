@@ -1,0 +1,389 @@
+package azimuth
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// CompileOptions configures a single or looped collector pass.
+type CompileOptions struct {
+	RepoRoot    string
+	ConfigDir   string
+	StatePath   string
+	OutDir      string
+	Seed        bool
+	AutoSeed    bool
+	SkipNetwork bool
+	Strict      bool
+	UserAgent   string
+	Hooks       *FetchHooks
+	OnCompiled  func(res *CompileResult)
+}
+
+// CompileResult holds the four compiled JSON documents from a pass.
+type CompileResult struct {
+	Tree            *TreePayload
+	Status          StatusPayload
+	Intake          IntakePayload
+	Health          HealthPayload
+	ValidationError *string
+}
+
+func resolvePaths(repoRoot, configDir string) (string, string, error) {
+	if configDir != "" {
+		absCfg, err := filepath.Abs(configDir)
+		if err != nil {
+			return "", "", err
+		}
+		if repoRoot != "" {
+			absRepo, err := filepath.Abs(repoRoot)
+			if err != nil {
+				return "", "", err
+			}
+			return absRepo, absCfg, nil
+		}
+		return absCfg, absCfg, nil
+	}
+	if repoRoot == "" {
+		return "", "", fmt.Errorf("either --repo-root or --config-dir must be provided")
+	}
+	absRepo, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", "", err
+	}
+	return absRepo, absRepo, nil
+}
+
+// loadYAMLMap reads a YAML file into a normalized map[string]any using gopkg.in/yaml.v3.
+func loadYAMLMap(path string) (any, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var raw any
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	return normalizeYAMLValue(raw), nil
+}
+
+func normalizeYAMLValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = normalizeYAMLValue(val)
+		}
+		return out
+	case map[any]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[asString(k)] = normalizeYAMLValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = normalizeYAMLValue(item)
+		}
+		return out
+	case time.Time:
+		if x.Hour() == 0 && x.Minute() == 0 && x.Second() == 0 && x.Nanosecond() == 0 {
+			return x.Format("2006-01-02")
+		}
+		return x.UTC().Format(time.RFC3339)
+	default:
+		return v
+	}
+}
+
+func publishDegraded(opts CompileOptions, errMsg string, status *StatusPayload, intake *IntakePayload) (int, *CompileResult, error) {
+	now := isoNow()
+	st := StatusPayload{
+		SchemaVersion:    SchemaVersion,
+		GeneratedAt:      now,
+		CollectorLastRun: now,
+		Overall:          "degraded",
+		ValidationError:  strPtr(errMsg),
+		Sources:          []SourceStatus{},
+	}
+	if status != nil {
+		st = *status
+		st.Overall = "degraded"
+		st.ValidationError = strPtr(errMsg)
+	}
+	in := IntakePayload{
+		SchemaVersion: SchemaVersion,
+		GeneratedAt:   now,
+		Items:         []IntakeItem{},
+	}
+	if intake != nil {
+		in = *intake
+	}
+
+	var liveNodes, queuedIdeas, driftCount *int
+	if opts.OutDir != "" {
+		if prevData, rerr := os.ReadFile(filepath.Join(opts.OutDir, "tree.json")); rerr == nil {
+			var prev TreePayload
+			if json.Unmarshal(prevData, &prev) == nil {
+				liveNodes = intPtr(prev.Counts.Live)
+				queuedIdeas = intPtr(prev.Counts.Queued)
+				driftCount = intPtr(prev.Counts.ConfigDrifts)
+			}
+		}
+	}
+
+	health := HealthPayload{
+		SchemaVersion:      SchemaVersion,
+		OK:                 false,
+		Overall:            "degraded",
+		ValidationError:    strPtr(errMsg),
+		CollectorLastRun:   st.CollectorLastRun,
+		PendingIntakeCount: st.PendingIntakeCount,
+		LiveFamilies:       liveNodes,
+		QueuedIdeas:        queuedIdeas,
+		ConfigDrifts:       driftCount,
+	}
+
+	if opts.OutDir != "" {
+		_ = AtomicWriteJSON(filepath.Join(opts.OutDir, "status.json"), st)
+		_ = AtomicWriteJSON(filepath.Join(opts.OutDir, "intake.json"), in)
+		_ = AtomicWriteJSON(filepath.Join(opts.OutDir, "health.json"), health)
+	}
+
+	fmt.Fprintf(os.Stderr, "azimuth-collector: overall=degraded families=preserved error=%s\n", errMsg)
+
+	res := &CompileResult{
+		Tree:            nil,
+		Status:          st,
+		Intake:          in,
+		Health:          health,
+		ValidationError: strPtr(errMsg),
+	}
+	if opts.OnCompiled != nil {
+		opts.OnCompiled(res)
+	}
+	if opts.Strict {
+		return 2, res, fmt.Errorf("%s", errMsg)
+	}
+	return 1, res, fmt.Errorf("%s", errMsg)
+}
+
+// RunCollector executes one deterministic poll + validate + compile pass and atomically writes JSON outputs.
+// Returns exitCode (0 on success, 2 on strict validation failure) and the compiled payloads.
+func RunCollector(opts CompileOptions) (int, *CompileResult, error) {
+	resolvedRepo, resolvedCfg, err := resolvePaths(opts.RepoRoot, opts.ConfigDir)
+	if err != nil {
+		return 1, nil, err
+	}
+	if opts.UserAgent == "" {
+		opts.UserAgent = DefaultUserAgent
+	}
+
+	tuneablesRaw, err := loadYAMLMap(filepath.Join(resolvedCfg, "tuneables.yaml"))
+	if err != nil {
+		return publishDegraded(opts, fmt.Sprintf("tuneables.yaml error: %v", err), nil, nil)
+	}
+	tuneables, ok := tuneablesRaw.(map[string]any)
+	if !ok && tuneablesRaw != nil {
+		return publishDegraded(opts, "tuneables.yaml root must be a YAML mapping", nil, nil)
+	}
+	if tuneables == nil {
+		tuneables = map[string]any{}
+	}
+
+	st, existed, err := LoadState(opts.StatePath)
+	if err != nil {
+		return publishDegraded(opts, fmt.Sprintf("loading state %s: %v", opts.StatePath, err), nil, nil)
+	}
+	effectiveSeed := opts.Seed || (opts.AutoSeed && !existed)
+
+	status := PollSources(st, tuneables, effectiveSeed, opts.SkipNetwork, opts.UserAgent, opts.Hooks)
+	intake := BuildIntakeJSON(st)
+
+	var (
+		tree   *TreePayload
+		valErr *string
+	)
+	lineageRaw, lerr := loadYAMLMap(filepath.Join(resolvedCfg, "lineage.yaml"))
+	if lerr != nil {
+		msg := fmt.Sprintf("YAMLError: %v", lerr)
+		valErr = &msg
+		status.ValidationError = valErr
+		status.Overall = "degraded"
+	} else if _, _, verr := ValidateLineage(lineageRaw); verr != nil {
+		msg := verr.Error()
+		valErr = &msg
+		status.ValidationError = valErr
+		status.Overall = "degraded"
+	} else {
+		lineageMap := lineageRaw.(map[string]any)
+		hfMap := ResolveHFLineageMap(st, lineageMap, opts.SkipNetwork, opts.UserAgent, 4, opts.Hooks)
+		compiled, berr := BuildTreeJSON(resolvedRepo, resolvedCfg, tuneables, lineageMap, hfMap)
+		if berr != nil {
+			msg := berr.Error()
+			valErr = &msg
+			status.ValidationError = valErr
+			status.Overall = "degraded"
+		} else {
+			tree = compiled
+		}
+	}
+
+	if err := SaveState(opts.StatePath, st); err != nil {
+		return publishDegraded(opts, fmt.Sprintf("saving state: %v", err), &status, &intake)
+	}
+
+	var liveNodes, queuedIdeas, driftCount *int
+	treePath := ""
+	if opts.OutDir != "" {
+		treePath = filepath.Join(opts.OutDir, "tree.json")
+	}
+
+	if tree != nil {
+		if treePath != "" {
+			if err := AtomicWriteJSON(treePath, tree); err != nil {
+				return 1, nil, err
+			}
+		}
+		liveNodes = intPtr(tree.Counts.Live)
+		queuedIdeas = intPtr(tree.Counts.Queued)
+		driftCount = intPtr(tree.Counts.ConfigDrifts)
+	} else if treePath != "" {
+		if prevData, rerr := os.ReadFile(treePath); rerr == nil {
+			var prev TreePayload
+			if json.Unmarshal(prevData, &prev) == nil {
+				liveNodes = intPtr(prev.Counts.Live)
+				queuedIdeas = intPtr(prev.Counts.Queued)
+				driftCount = intPtr(prev.Counts.ConfigDrifts)
+			}
+		}
+	}
+
+	health := HealthPayload{
+		SchemaVersion:      SchemaVersion,
+		OK:                 status.Overall != "degraded" && valErr == nil,
+		Overall:            status.Overall,
+		ValidationError:    valErr,
+		CollectorLastRun:   status.CollectorLastRun,
+		PendingIntakeCount: status.PendingIntakeCount,
+		LiveFamilies:       liveNodes,
+		QueuedIdeas:        queuedIdeas,
+		ConfigDrifts:       driftCount,
+	}
+
+	if opts.OutDir != "" {
+		if err := AtomicWriteJSON(filepath.Join(opts.OutDir, "status.json"), status); err != nil {
+			return 1, nil, err
+		}
+		if err := AtomicWriteJSON(filepath.Join(opts.OutDir, "intake.json"), intake); err != nil {
+			return 1, nil, err
+		}
+		if err := AtomicWriteJSON(filepath.Join(opts.OutDir, "health.json"), health); err != nil {
+			return 1, nil, err
+		}
+	}
+
+	famSummary := "preserved"
+	if tree != nil {
+		famSummary = fmt.Sprintf("%d", len(tree.Families))
+	}
+	driftSummary := "n/a"
+	if driftCount != nil {
+		driftSummary = fmt.Sprintf("%d", *driftCount)
+	}
+	errSuffix := ""
+	if valErr != nil {
+		errSuffix = " validation_error=" + *valErr
+	}
+	fmt.Printf("azimuth-collector: overall=%s sources=%d new=%d pending_intake=%d families=%s drifts=%s%s\n",
+		status.Overall, len(status.Sources), status.NewItemsThisRun, status.PendingIntakeCount,
+		famSummary, driftSummary, errSuffix)
+
+	res := &CompileResult{
+		Tree:            tree,
+		Status:          status,
+		Intake:          intake,
+		Health:          health,
+		ValidationError: valErr,
+	}
+	if opts.OnCompiled != nil {
+		opts.OnCompiled(res)
+	}
+	if opts.Strict && valErr != nil {
+		return 2, res, nil
+	}
+	return 0, res, nil
+}
+
+// ConfigFingerprint returns a cheap mtime+size snapshot for watched YAML/provenance files.
+func ConfigFingerprint(configDir string) string {
+	var parts []byte
+	for _, name := range []string{"lineage.yaml", "tuneables.yaml", "snapshot.json"} {
+		st, err := os.Stat(filepath.Join(configDir, name))
+		if err != nil {
+			parts = fmt.Appendf(parts, "%s:0:-1;", name)
+			continue
+		}
+		parts = fmt.Appendf(parts, "%s:%d:%d;", name, st.ModTime().UnixNano(), st.Size())
+	}
+	return string(parts)
+}
+
+// RunCollectorLoop executes an initial pass, then refreshes upstream every interval and auto-recompiles on config edits.
+func RunCollectorLoop(ctx context.Context, opts CompileOptions, interval time.Duration, watchInterval time.Duration) (int, error) {
+	_, resolvedCfg, err := resolvePaths(opts.RepoRoot, opts.ConfigDir)
+	if err != nil {
+		return 1, err
+	}
+	if watchInterval <= 0 {
+		watchInterval = 2 * time.Second
+	}
+	if interval <= 0 {
+		interval = time.Hour
+	}
+
+	rc, _, err := RunCollector(opts)
+	if err != nil || rc != 0 {
+		return rc, err
+	}
+
+	lastFP := ConfigFingerprint(resolvedCfg)
+	nextPoll := time.Now().Add(interval)
+	ticker := time.NewTicker(watchInterval)
+	defer ticker.Stop()
+
+	loopOpts := opts
+	loopOpts.Seed = false
+	loopOpts.AutoSeed = false
+	loopOpts.Strict = false
+
+	for {
+		select {
+		case <-ctx.Done():
+			return 0, nil
+		case now := <-ticker.C:
+			fp := ConfigFingerprint(resolvedCfg)
+			if !now.Before(nextPoll) {
+				if _, _, rerr := RunCollector(loopOpts); rerr != nil {
+					fmt.Fprintf(os.Stderr, "azimuth-collector: scheduled refresh failed: %v\n", rerr)
+				}
+				lastFP = ConfigFingerprint(resolvedCfg)
+				nextPoll = time.Now().Add(interval)
+			} else if fp != lastFP {
+				lastFP = fp
+				offline := loopOpts
+				offline.SkipNetwork = true
+				if _, _, rerr := RunCollector(offline); rerr != nil {
+					fmt.Fprintf(os.Stderr, "azimuth-collector: config reload failed: %v\n", rerr)
+				}
+			}
+		}
+	}
+}

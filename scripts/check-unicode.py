@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 
 TEXT_EXTENSIONS = {
+    ".go",
+    ".mod",
     ".md",
     ".py",
     ".sh",

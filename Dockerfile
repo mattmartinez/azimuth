@@ -1,23 +1,22 @@
 # syntax=docker/dockerfile:1
 
-FROM docker.io/library/python:3.12-slim AS collector
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS build
+ARG TARGETOS=linux
+ARG TARGETARCH
+ARG VERSION=dev
 
-RUN pip install --no-cache-dir pyyaml==6.0.2 \
-    && useradd -u 1000 -m -s /usr/sbin/nologin azimuth \
-    && mkdir -p /state /api \
-    && chown 1000:1000 /state /api
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN mkdir -p /out/state \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+       go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/azimuth ./cmd/azimuth
 
-WORKDIR /app
-COPY azimuth /app/azimuth
-RUN chmod -R a+rX /app/azimuth
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/azimuth /usr/local/bin/azimuth
+COPY --from=build --chown=65532:65532 /out/state /state
 
-USER 1000:1000
-ENTRYPOINT ["python3", "-m", "azimuth.collector"]
-
-
-FROM docker.io/nginxinc/nginx-unprivileged:1.27-alpine AS web
-
-COPY --chown=101:101 nginx/default.conf /etc/nginx/conf.d/default.conf
-COPY --chown=101:101 web /data/web
-
-EXPOSE 8080
+EXPOSE 8045
+ENTRYPOINT ["/usr/local/bin/azimuth"]
+CMD ["serve", "/config", "--bind", "0.0.0.0", "--port", "8045", "--state", "/state/azimuth-state.json"]

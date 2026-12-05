@@ -1,0 +1,1516 @@
+package azimuth
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+var (
+	intExtractRe   = regexp.MustCompile(`-?\d+`)
+	floatExtractRe = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
+	wallExtractRe  = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*s\b`)
+	echoLineRe     = regexp.MustCompile(`echo "([^"]*)"`)
+	ninferBinRe    = regexp.MustCompile(`ninfer-serve-([0-9]{4}-[0-9]{2}-[0-9]{2}\.\d+)(?:-([a-zA-Z0-9]+))?`)
+)
+
+// WorkbenchAgg stores aggregated benchmark metrics for one model ID from results.jsonl.
+type WorkbenchAgg struct {
+	ScenariosPassed string
+	TotalWallS      float64
+	AvgTokS         *float64
+	AvgCachePct     *float64
+	FalsePositives  int
+	TotalTurns      int
+}
+
+// LoadWorkbenchAggregates reads JSONL benchmark runs and aggregates them per model.
+func LoadWorkbenchAggregates(resultsPath string) map[string]WorkbenchAgg {
+	data, err := os.ReadFile(resultsPath)
+	if err != nil {
+		return map[string]WorkbenchAgg{}
+	}
+	byModel := map[string]map[string]map[string]any{}
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			continue
+		}
+		model := asString(rec["model"])
+		scen := asString(rec["scenario"])
+		if model == "" || scen == "" {
+			continue
+		}
+		if byModel[model] == nil {
+			byModel[model] = map[string]map[string]any{}
+		}
+		byModel[model][scen] = rec
+	}
+
+	out := map[string]WorkbenchAgg{}
+	for model, scens := range byModel {
+		var names []string
+		for k := range scens {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+
+		totalWall := 0.0
+		var tokRates, cacheRates []float64
+		passed, fps, turns := 0, 0, 0
+		for _, sname := range names {
+			rec := scens[sname]
+			wall := asFloatDefault(rec["wall_s"], asFloatDefault(rec["wall_seconds"], 0))
+			totalWall += wall
+			if tps, ok := asFloat(rec["tok_per_s"]); ok && tps > 0 {
+				tokRates = append(tokRates, tps)
+			} else if tps, ok := asFloat(rec["decode_tok_s"]); ok && tps > 0 {
+				tokRates = append(tokRates, tps)
+			}
+			if cr, ok := asFloat(rec["cache_hit_pct"]); ok {
+				cacheRates = append(cacheRates, cr)
+			}
+			turns += asIntDefault(rec["turns"], 0)
+			ok := false
+			if strings.HasPrefix(sname, "R") {
+				found, hasFound := asInt(rec["bugs_found"])
+				expected, hasExp := asInt(rec["bugs_total"])
+				ok = hasFound && hasExp && found == expected
+				fps += asIntDefault(rec["false_positives"], 0)
+			} else {
+				ok = asBool(rec["plan_pass"])
+			}
+			if ok {
+				passed++
+			}
+		}
+		agg := WorkbenchAgg{
+			ScenariosPassed: fmt.Sprintf("%d/%d", passed, len(names)),
+			TotalWallS:      round1(totalWall),
+			FalsePositives:  fps,
+			TotalTurns:      turns,
+		}
+		if len(tokRates) > 0 {
+			sum := 0.0
+			for _, v := range tokRates {
+				sum += v
+			}
+			agg.AvgTokS = floatPtr(round1(sum / float64(len(tokRates))))
+		}
+		if len(cacheRates) > 0 {
+			sum := 0.0
+			for _, v := range cacheRates {
+				sum += v
+			}
+			agg.AvgCachePct = floatPtr(round1(sum / float64(len(cacheRates))))
+		}
+		out[model] = agg
+	}
+	return out
+}
+
+// ParseRouterConfig parses an INI-style router preset (or systemd drop-in wrapping echo "...").
+func ParseRouterConfig(routerConf string) (map[string]map[string]string, map[string]string) {
+	data, err := os.ReadFile(routerConf)
+	if err != nil {
+		return map[string]map[string]string{}, map[string]string{}
+	}
+	text := string(data)
+	meta := map[string]string{}
+	if m := ninferBinRe.FindStringSubmatch(text); len(m) >= 2 {
+		meta["build_tag"] = m[1]
+		if len(m) >= 3 && m[2] != "" {
+			meta["gpu_target"] = strings.ToUpper(m[2])
+		}
+	}
+
+	var lines []string
+	if matches := echoLineRe.FindAllStringSubmatch(text, -1); len(matches) > 0 {
+		for _, m := range matches {
+			lines = append(lines, m[1])
+		}
+	} else {
+		lines = strings.Split(text, "\n")
+	}
+
+	defaults := map[string]string{}
+	rawSections := map[string]map[string]string{}
+	curName := ""
+	hasSection := false
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			curName = strings.TrimSpace(line[1 : len(line)-1])
+			hasSection = true
+			if curName != "*" && rawSections[curName] == nil {
+				rawSections[curName] = map[string]string{}
+			}
+		} else if strings.Contains(line, "=") && hasSection {
+			parts := strings.SplitN(line, "=", 2)
+			k := strings.TrimSpace(parts[0])
+			v := strings.TrimSpace(parts[1])
+			if curName == "*" {
+				defaults[k] = v
+			} else {
+				rawSections[curName][k] = v
+			}
+		}
+	}
+
+	merged := map[string]map[string]string{}
+	for mid, overrides := range rawSections {
+		eff := map[string]string{}
+		for k, v := range defaults {
+			eff[k] = v
+		}
+		for k, v := range overrides {
+			eff[k] = v
+		}
+		merged[mid] = eff
+	}
+	return merged, meta
+}
+
+func parseIntFromText(val string) (int, bool) {
+	cleaned := strings.ReplaceAll(val, ",", "")
+	m := intExtractRe.FindString(cleaned)
+	if m == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m)
+	return n, err == nil
+}
+
+func parseFloatFromText(val string) (float64, bool) {
+	cleaned := strings.ReplaceAll(val, ",", "")
+	m := floatExtractRe.FindString(cleaned)
+	if m == "" {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(m, 64)
+	return f, err == nil
+}
+
+func normBool(val string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "on", "true", "yes", "1", "enabled":
+		return true, true
+	case "off", "false", "no", "0", "disabled", "none":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// DetectRouterDrift compares a live family's declared knob values against its live router preset.
+func DetectRouterDrift(modelID string, values map[string]string, naKeys map[string]bool, routerByID map[string]map[string]string) []string {
+	drifts := []string{}
+	if modelID == "" || len(routerByID) == 0 {
+		return drifts
+	}
+	rset, ok := routerByID[modelID]
+	if !ok {
+		return []string{fmt.Sprintf("model_id '%s' not found in router config", modelID)}
+	}
+
+	if !naKeys["context"] {
+		if rv, rok := rset["max-context"]; rok {
+			if lv, lok := values["context"]; lok {
+				vi, vok := parseIntFromText(lv)
+				ri, rik := parseIntFromText(rv)
+				if vok && rik && vi != ri {
+					drifts = append(drifts, fmt.Sprintf("context lineage=%s vs router=%s", lv, rv))
+				}
+			}
+		}
+	}
+	if !naKeys["kv"] {
+		if rv, rok := rset["kv-dtype"]; rok {
+			if lv, lok := values["kv"]; lok && !strings.EqualFold(strings.TrimSpace(lv), strings.TrimSpace(rv)) {
+				drifts = append(drifts, fmt.Sprintf("kv lineage=%s vs router=%s", lv, rv))
+			}
+		}
+	}
+	if !naKeys["hostkv"] {
+		if rv, rok := rset["host-kv-mib"]; rok {
+			if lv, lok := values["hostkv"]; lok {
+				vi, vok := parseIntFromText(lv)
+				ri, rik := parseIntFromText(rv)
+				if vok && rik && vi != ri {
+					drifts = append(drifts, fmt.Sprintf("hostkv lineage=%s vs router=%s MiB", lv, rv))
+				}
+			}
+		}
+	}
+	if !naKeys["vision"] {
+		if lv, lok := values["vision"]; lok {
+			rv := rset["vision"]
+			if rv == "" {
+				rv = "false"
+			}
+			vb, vok := normBool(lv)
+			rb, rok := normBool(rv)
+			if vok && rok && vb != rb {
+				label := "off"
+				if rb {
+					label = "on"
+				}
+				drifts = append(drifts, fmt.Sprintf("vision lineage=%s vs router=%s", lv, label))
+			}
+		}
+	}
+	if !naKeys["residency"] {
+		if rv, rok := rset["expert-residency"]; rok {
+			if lv, lok := values["residency"]; lok && !strings.EqualFold(strings.TrimSpace(lv), strings.TrimSpace(rv)) {
+				drifts = append(drifts, fmt.Sprintf("residency lineage=%s vs router=%s", lv, rv))
+			}
+		}
+	}
+	if !naKeys["cache"] {
+		if rv, rok := rset["expert-cache-mib"]; rok {
+			if lv, lok := values["cache"]; lok {
+				rc := strings.ToLower(strings.TrimSpace(rv))
+				vc := strings.ToLower(strings.TrimSpace(lv))
+				if rc == "auto" {
+					if !strings.HasPrefix(vc, "auto") {
+						drifts = append(drifts, fmt.Sprintf("cache lineage=%s vs router=auto", lv))
+					}
+				} else {
+					vi, vok := parseIntFromText(vc)
+					ri, rik := parseIntFromText(rc)
+					if vok && rik && vi != ri {
+						drifts = append(drifts, fmt.Sprintf("cache lineage=%s vs router=%s MiB", lv, rv))
+					}
+				}
+			}
+		}
+	}
+	if !naKeys["adaptive"] {
+		if _, hasRes := rset["expert-residency"]; hasRes {
+			if lv, lok := values["adaptive"]; lok {
+				rv := rset["expert-cache-adaptive"]
+				if rv == "" {
+					rv = "false"
+				}
+				vb, vok := normBool(lv)
+				rb, rok := normBool(rv)
+				if vok && rok && vb != rb {
+					label := "off"
+					if rb {
+						label = "on"
+					}
+					drifts = append(drifts, fmt.Sprintf("adaptive lineage=%s vs router=%s", lv, label))
+				}
+			}
+		}
+	}
+	if !naKeys["tokens"] {
+		if rv, rok := rset["draft-tokens"]; rok {
+			if lv, lok := values["tokens"]; lok {
+				vi, vok := parseIntFromText(lv)
+				ri, rik := parseIntFromText(rv)
+				if vok && rik && vi != ri {
+					drifts = append(drifts, fmt.Sprintf("draft tokens lineage=%s vs router=%s", lv, rv))
+				}
+			}
+		}
+	}
+	for _, pair := range [][2]string{{"temp", "temperature"}, {"topp", "top-p"}, {"minp", "min-p"}} {
+		knob, rkey := pair[0], pair[1]
+		if !naKeys[knob] {
+			if rv, rok := rset[rkey]; rok {
+				if lv, lok := values[knob]; lok {
+					vf, vok := parseFloatFromText(lv)
+					rf, rik := parseFloatFromText(rv)
+					if vok && rik && math.Abs(vf-rf) > 1e-6 {
+						drifts = append(drifts, fmt.Sprintf("%s lineage=%s vs router=%s", knob, lv, rv))
+					}
+				}
+			}
+		}
+	}
+	if !naKeys["topk"] {
+		if rv, rok := rset["top-k"]; rok {
+			if lv, lok := values["topk"]; lok {
+				vi, vok := parseIntFromText(lv)
+				ri, rik := parseIntFromText(rv)
+				if vok && rik && vi != ri {
+					drifts = append(drifts, fmt.Sprintf("topk lineage=%s vs router=%s", lv, rv))
+				}
+			}
+		}
+	}
+	if !naKeys["reason"] {
+		if rv, rok := rset["reasoning-loop"]; rok {
+			if lv, lok := values["reason"]; lok && !strings.EqualFold(strings.TrimSpace(lv), strings.TrimSpace(rv)) {
+				drifts = append(drifts, fmt.Sprintf("reason lineage=%s vs router=%s", lv, rv))
+			}
+		}
+	}
+	return drifts
+}
+
+func resolveGroups(lineage map[string]any) ([]GroupSpec, map[string]bool, error) {
+	var groups []GroupSpec
+	rawGroups, hasGroups := lineage["groups"]
+	if !hasGroups || rawGroups == nil {
+		groups = DefaultGroups()
+	} else {
+		arr, ok := rawGroups.([]any)
+		if !ok || len(arr) == 0 {
+			return nil, nil, validationErr("groups must be a non-empty list")
+		}
+		for idx, graw := range arr {
+			gpair, ok := graw.([]any)
+			if !ok || len(gpair) != 2 {
+				return nil, nil, validationErr("groups[%d] must be [title, [[key, label], ...]]", idx)
+			}
+			gtitle, ok := gpair[0].(string)
+			if !ok || strings.TrimSpace(gtitle) == "" {
+				return nil, nil, validationErr("groups[%d] title must be a non-empty string", idx)
+			}
+			rawKnobs, ok := gpair[1].([]any)
+			if !ok || len(rawKnobs) == 0 {
+				return nil, nil, validationErr("groups[%d] knobs must be a non-empty list", idx)
+			}
+			var knobs [][2]string
+			for kidx, kraw := range rawKnobs {
+				kpair, ok := kraw.([]any)
+				if !ok || len(kpair) != 2 {
+					return nil, nil, validationErr("groups[%d][1][%d] must be [key, label]", idx, kidx)
+				}
+				k, kok := kpair[0].(string)
+				lbl, lok := kpair[1].(string)
+				if !kok || strings.TrimSpace(k) == "" || !lok || strings.TrimSpace(lbl) == "" {
+					return nil, nil, validationErr("groups[%d][1][%d] key/label must be non-empty strings", idx, kidx)
+				}
+				knobs = append(knobs, [2]string{strings.TrimSpace(k), strings.TrimSpace(lbl)})
+			}
+			groups = append(groups, GroupSpec{Title: strings.TrimSpace(gtitle), Knobs: knobs})
+		}
+	}
+
+	validKeys := map[string]bool{}
+	for _, g := range groups {
+		for _, pair := range g.Knobs {
+			if validKeys[pair[0]] {
+				return nil, nil, validationErr("Duplicate knob key '%s' in groups", pair[0])
+			}
+			validKeys[pair[0]] = true
+		}
+	}
+	return groups, validKeys, nil
+}
+
+// ValidateLineage validates lineage.yaml structure and referential integrity before publishing.
+func ValidateLineage(lineage any) ([]GroupSpec, map[string]bool, error) {
+	root, ok := lineage.(map[string]any)
+	if !ok || root == nil {
+		return nil, nil, validationErr("lineage.yaml root must be a YAML mapping")
+	}
+	verRaw := root["version"]
+	if verRaw == nil {
+		verRaw = root["schema_version"]
+	}
+	ver, vok := asInt(verRaw)
+	if !vok || ver != SchemaVersion {
+		return nil, nil, validationErr("Unsupported lineage version: expected %d, got %v", SchemaVersion, verRaw)
+	}
+
+	groups, validKeys, err := resolveGroups(root)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	fams, ok := root["families"].([]any)
+	if !ok || len(fams) == 0 {
+		return nil, nil, validationErr("lineage.yaml must define a non-empty 'families' list")
+	}
+
+	seenFamIDs := map[string]bool{}
+	for fidx, fraw := range fams {
+		fam, ok := fraw.(map[string]any)
+		if !ok {
+			return nil, nil, validationErr("families[%d] must be a mapping", fidx)
+		}
+		fid, ok := fam["id"].(string)
+		if !ok || strings.TrimSpace(fid) == "" {
+			return nil, nil, validationErr("families[%d] missing non-empty string 'id'", fidx)
+		}
+		if seenFamIDs[fid] {
+			return nil, nil, validationErr("Duplicate family id '%s'", fid)
+		}
+		seenFamIDs[fid] = true
+
+		for _, req := range []string{"name", "desc"} {
+			v, ok := fam[req].(string)
+			if !ok || strings.TrimSpace(v) == "" {
+				return nil, nil, validationErr("Family '%s' missing non-empty string '%s'", fid, req)
+			}
+		}
+
+		hostRole := "workstation"
+		if hr, exists := fam["host_role"]; exists && hr != nil {
+			hostRole = asString(hr)
+		}
+		if !validHostRoles[hostRole] {
+			return nil, nil, validationErr("Family '%s' invalid host_role '%s' (expected workstation|laptop)", fid, hostRole)
+		}
+
+		if t, exists := fam["tier"]; exists && t != nil {
+			if !validTiers[asString(t)] {
+				return nil, nil, validationErr("Family '%s' invalid tier '%v' (expected active|standby)", fid, t)
+			}
+		}
+
+		if hf, exists := fam["hf_repo"]; exists && hf != nil {
+			s, ok := hf.(string)
+			if !ok || !isValidRepoSlug(strings.TrimSpace(s)) {
+				return nil, nil, validationErr("Family '%s' invalid hf_repo '%v' (expected owner/repo)", fid, hf)
+			}
+		}
+
+		if rawNA, exists := fam["na"]; exists && rawNA != nil {
+			naList, ok := rawNA.([]any)
+			if !ok {
+				return nil, nil, validationErr("Family '%s' field 'na' must be a list", fid)
+			}
+			for _, k := range naList {
+				if !validKeys[asString(k)] {
+					return nil, nil, validationErr("Family '%s' na references unknown knob '%v'", fid, k)
+				}
+			}
+		}
+
+		if rawOV, exists := fam["overview_keys"]; exists && rawOV != nil {
+			ovList, ok := rawOV.([]any)
+			if !ok {
+				return nil, nil, validationErr("Family '%s' field 'overview_keys' must be a list", fid)
+			}
+			for _, k := range ovList {
+				if !validKeys[asString(k)] {
+					return nil, nil, validationErr("Family '%s' overview_keys references unknown knob '%v'", fid, k)
+				}
+			}
+		}
+
+		if rawBase, exists := fam["base_config"]; exists && rawBase != nil {
+			baseCfg, ok := rawBase.(map[string]any)
+			if !ok {
+				return nil, nil, validationErr("Family '%s' field 'base_config' must be a mapping", fid)
+			}
+			for k := range baseCfg {
+				if !validKeys[k] {
+					return nil, nil, validationErr("Family '%s' base_config references unknown knob '%s'", fid, k)
+				}
+			}
+		}
+
+		steps, ok := fam["steps"].([]any)
+		if !ok || len(steps) == 0 {
+			return nil, nil, validationErr("Family '%s' must have a non-empty 'steps' list", fid)
+		}
+
+		seenStepIDs := map[string]bool{}
+		for sidx, sraw := range steps {
+			step, ok := sraw.(map[string]any)
+			if !ok {
+				return nil, nil, validationErr("Family '%s' steps[%d] must be a mapping", fid, sidx)
+			}
+			sid, ok := step["id"].(string)
+			if !ok || strings.TrimSpace(sid) == "" {
+				return nil, nil, validationErr("Family '%s' steps[%d] missing string 'id'", fid, sidx)
+			}
+			if seenStepIDs[sid] {
+				return nil, nil, validationErr("Family '%s' duplicate step id '%s'", fid, sid)
+			}
+			seenStepIDs[sid] = true
+
+			if title, ok := step["title"].(string); !ok || strings.TrimSpace(title) == "" {
+				return nil, nil, validationErr("Family '%s' step '%s' missing string 'title'", fid, sid)
+			}
+
+			st := "sup"
+			if rawSt, exists := step["state"]; exists && rawSt != nil {
+				st = asString(rawSt)
+			}
+			if !validStepStates[st] {
+				return nil, nil, validationErr("Family '%s' step '%s' invalid state '%s'", fid, sid, st)
+			}
+
+			if hf, exists := step["hf_repo"]; exists && hf != nil {
+				s, ok := hf.(string)
+				if !ok || !isValidRepoSlug(strings.TrimSpace(s)) {
+					return nil, nil, validationErr("Family '%s' step '%s' invalid hf_repo '%v'", fid, sid, hf)
+				}
+			}
+
+			if rawSet, exists := step["set"]; exists && rawSet != nil {
+				setMap, ok := rawSet.(map[string]any)
+				if !ok {
+					return nil, nil, validationErr("Family '%s' step '%s' field 'set' must be a mapping", fid, sid)
+				}
+				for k := range setMap {
+					if !validKeys[k] {
+						return nil, nil, validationErr("Family '%s' step '%s' sets unknown knob '%s'", fid, sid, k)
+					}
+				}
+			}
+
+			if rawCh, exists := step["changes"]; exists && rawCh != nil {
+				chMap, ok := rawCh.(map[string]any)
+				if !ok {
+					return nil, nil, validationErr("Family '%s' step '%s' field 'changes' must be a mapping", fid, sid)
+				}
+				for k, diff := range chMap {
+					if !validKeys[k] {
+						return nil, nil, validationErr("Family '%s' step '%s' changes unknown knob '%s'", fid, sid, k)
+					}
+					pair, ok := diff.([]any)
+					if !ok || len(pair) != 2 {
+						return nil, nil, validationErr("Family '%s' step '%s' change '%s' must be [before, after]", fid, sid, k)
+					}
+				}
+			}
+
+			if rawMet, exists := step["metrics"]; exists && rawMet != nil {
+				metList, ok := rawMet.([]any)
+				if !ok {
+					return nil, nil, validationErr("Family '%s' step '%s' field 'metrics' must be a list", fid, sid)
+				}
+				for midx, rraw := range metList {
+					row, ok := rraw.([]any)
+					if !ok || len(row) != 3 {
+						return nil, nil, validationErr("Family '%s' step '%s' metrics[%d] must be [name, before, after]", fid, sid, midx)
+					}
+				}
+			}
+		}
+
+		if rawBranches, exists := fam["branches"]; exists && rawBranches != nil {
+			branches, ok := rawBranches.([]any)
+			if !ok {
+				return nil, nil, validationErr("Family '%s' field 'branches' must be a list", fid)
+			}
+			seenBranchIDs := map[string]bool{}
+			for bidx, braw := range branches {
+				br, ok := braw.(map[string]any)
+				if !ok {
+					return nil, nil, validationErr("Family '%s' branches[%d] must be a mapping", fid, bidx)
+				}
+				bid, ok := br["id"].(string)
+				if !ok || strings.TrimSpace(bid) == "" {
+					return nil, nil, validationErr("Family '%s' branches[%d] missing string 'id'", fid, bidx)
+				}
+				if seenBranchIDs[bid] {
+					return nil, nil, validationErr("Family '%s' duplicate branch id '%s'", fid, bid)
+				}
+				seenBranchIDs[bid] = true
+
+				bkey := asString(br["key"])
+				if !validKeys[bkey] {
+					return nil, nil, validationErr("Family '%s' branch '%s' references unknown knob '%s'", fid, bid, bkey)
+				}
+				if title, ok := br["title"].(string); !ok || strings.TrimSpace(title) == "" {
+					return nil, nil, validationErr("Family '%s' branch '%s' missing string 'title'", fid, bid)
+				}
+				bst := asString(br["state"])
+				if !validBranchStates[bst] {
+					return nil, nil, validationErr("Family '%s' branch '%s' invalid state '%s'", fid, bid, bst)
+				}
+				if hf, exists := br["hf_repo"]; exists && hf != nil {
+					s, ok := hf.(string)
+					if !ok || !isValidRepoSlug(strings.TrimSpace(s)) {
+						return nil, nil, validationErr("Family '%s' branch '%s' invalid hf_repo '%v'", fid, bid, hf)
+					}
+				}
+				if parent, exists := br["parent"]; exists && parent != nil {
+					if !seenStepIDs[asString(parent)] {
+						return nil, nil, validationErr("Family '%s' branch '%s' references unknown parent step '%v'", fid, bid, parent)
+					}
+				}
+				if rawMet, exists := br["metrics"]; exists && rawMet != nil {
+					metList, ok := rawMet.([]any)
+					if !ok {
+						return nil, nil, validationErr("Family '%s' branch '%s' field 'metrics' must be a list", fid, bid)
+					}
+					for midx, rraw := range metList {
+						row, ok := rraw.([]any)
+						if !ok || len(row) != 3 {
+							return nil, nil, validationErr("Family '%s' branch '%s' metrics[%d] must be [name, before, after]", fid, bid, midx)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return groups, validKeys, nil
+}
+
+func loadSnapshotProvenance(configDir, repoRoot string) map[string]any {
+	for _, cand := range []string{filepath.Join(configDir, "snapshot.json"), filepath.Join(repoRoot, "snapshot.json")} {
+		data, err := os.ReadFile(cand)
+		if err != nil {
+			continue
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(data, &parsed); err == nil && parsed != nil {
+			return map[string]any{
+				"commit": parsed["commit"],
+				"date":   parsed["date"],
+				"dirty":  asBool(parsed["dirty"]),
+			}
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(repoRoot, ".git")); err == nil {
+		sha := runGitShort(repoRoot, "rev-parse", "--short", "HEAD")
+		cdate := runGitShort(repoRoot, "show", "-s", "--format=%cs", "HEAD")
+		dirtyOut := runGitShort(repoRoot, "status", "--porcelain")
+		if sha != "" || cdate != "" {
+			var commitVal, dateVal any
+			if sha != "" {
+				commitVal = sha
+			}
+			if cdate != "" {
+				dateVal = cdate
+			}
+			return map[string]any{
+				"commit": commitVal,
+				"date":   dateVal,
+				"dirty":  dirtyOut != "",
+			}
+		}
+	}
+	return map[string]any{}
+}
+
+func runGitShort(dir string, args ...string) string {
+	fullArgs := append([]string{"-C", dir}, args...)
+	out, err := exec.Command("git", fullArgs...).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func hasMetric(metrics [][]string, needle string) bool {
+	low := strings.ToLower(needle)
+	for _, row := range metrics {
+		if len(row) > 0 && strings.Contains(strings.ToLower(row[0]), low) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatWall(wallS float64) string {
+	return fmt.Sprintf("%.1f s", wallS)
+}
+
+func extractWallS(metrics [][]string, wb *WorkbenchAgg) *float64 {
+	if wb != nil {
+		return floatPtr(wb.TotalWallS)
+	}
+	for _, row := range metrics {
+		if len(row) >= 3 && strings.Contains(strings.ToLower(row[0]), "benchmark") {
+			if m := wallExtractRe.FindStringSubmatch(row[2]); len(m) == 2 {
+				if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+					return floatPtr(round1(v))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func inferSubsystems(keys []string, groups []GroupSpec) []string {
+	keySet := map[string]bool{}
+	for _, k := range keys {
+		keySet[k] = true
+	}
+	out := []string{}
+	for _, g := range groups {
+		for _, pair := range g.Knobs {
+			if keySet[pair[0]] {
+				out = append(out, g.Title)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func compileFamily(
+	fam map[string]any,
+	wbAgg map[string]WorkbenchAgg,
+	routerByID map[string]map[string]string,
+	groups []GroupSpec,
+	defaultTier string,
+	hfMap map[string][]HFLineageNode,
+) CompiledFamily {
+	naList := toStringSlice(fam["na"])
+	naSet := map[string]bool{}
+	for _, k := range naList {
+		naSet[k] = true
+	}
+
+	current := map[string]string{}
+	if baseCfg, ok := fam["base_config"].(map[string]any); ok {
+		for k, v := range baseCfg {
+			current[k] = asString(v)
+		}
+	}
+
+	var curHFRepo *string
+	if s := strings.TrimSpace(asString(fam["hf_repo"])); s != "" {
+		curHFRepo = strPtr(s)
+	}
+
+	rawSteps, _ := fam["steps"].([]any)
+	compiledSteps := make([]CompiledStep, 0, len(rawSteps))
+	var prevWB *WorkbenchAgg
+	stepWBByID := map[string]WorkbenchAgg{}
+	familyBenchmarks := []BenchmarkEntry{}
+
+	famID := asString(fam["id"])
+	famName := asString(fam["name"])
+
+	for idx, sraw := range rawSteps {
+		step := sraw.(map[string]any)
+		sid := asString(step["id"])
+		stitle := asString(step["title"])
+		sstate := "sup"
+		if rawSt := asString(step["state"]); rawSt != "" {
+			sstate = rawSt
+		}
+		if s := strings.TrimSpace(asString(step["hf_repo"])); s != "" {
+			curHFRepo = strPtr(s)
+		}
+		stepHFLineage := []HFLineageNode{}
+		if curHFRepo != nil {
+			if chain, ok := hfMap[*curHFRepo]; ok {
+				stepHFLineage = chain
+			}
+		}
+
+		changes := map[string][]string{}
+		if chMap, ok := step["changes"].(map[string]any); ok {
+			for k, rawPair := range chMap {
+				pair := rawPair.([]any)
+				oldV, newV := asString(pair[0]), asString(pair[1])
+				changes[k] = []string{oldV, newV}
+				current[k] = newV
+			}
+		}
+		if setMap, ok := step["set"].(map[string]any); ok {
+			for k, rawNew := range setMap {
+				newV := asString(rawNew)
+				oldV, existed := current[k]
+				if !existed {
+					oldV = "—"
+				}
+				if idx > 0 && oldV != newV {
+					changes[k] = []string{oldV, newV}
+				} else if idx == 0 && existed && oldV != newV {
+					changes[k] = []string{oldV, newV}
+				}
+				current[k] = newV
+			}
+		}
+
+		metrics := toStringMatrix(step["metrics"])
+		var wbIDPtr *string
+		var wbPtr *WorkbenchAgg
+		if wbID := asString(step["workbench_id"]); wbID != "" {
+			wbIDPtr = strPtr(wbID)
+			if wb, ok := wbAgg[wbID]; ok {
+				wbCopy := wb
+				wbPtr = &wbCopy
+				stepWBByID[sid] = wbCopy
+				prevWall, prevPass, prevTPS := "—", "—", "—"
+				if prevWB != nil {
+					prevWall = formatWall(prevWB.TotalWallS)
+					prevPass = prevWB.ScenariosPassed
+					if prevWB.AvgTokS != nil {
+						prevTPS = fmt.Sprintf("%g tok/s", *prevWB.AvgTokS)
+					}
+				}
+				if !hasMetric(metrics, "benchmark") {
+					metrics = append([][]string{{"Benchmark time", prevWall, formatWall(wbCopy.TotalWallS)}}, metrics...)
+				}
+				if !hasMetric(metrics, "pass rate") {
+					metrics = append(metrics, []string{"Pass rate", prevPass, fmt.Sprintf("%s (%d FPs)", wbCopy.ScenariosPassed, wbCopy.FalsePositives)})
+				}
+				if wbCopy.AvgTokS != nil && !hasMetric(metrics, "decode") {
+					metrics = append(metrics, []string{"Avg decode", prevTPS, fmt.Sprintf("%g tok/s", *wbCopy.AvgTokS)})
+				}
+				prevWB = &wbCopy
+			}
+		}
+
+		evidence := extractEvidence(step["evidence"])
+		var chKeys []string
+		for k := range changes {
+			chKeys = append(chKeys, k)
+		}
+		subsystems := inferSubsystems(chKeys, groups)
+		if len(subsystems) == 0 {
+			subsystems = []string{"Model & weights"}
+		}
+
+		wallS := extractWallS(metrics, wbPtr)
+		if wallS != nil {
+			entry := BenchmarkEntry{
+				FamilyID:   famID,
+				FamilyName: famName,
+				ID:         sid,
+				Kind:       "step",
+				Title:      stitle,
+				State:      sstate,
+				WallS:      *wallS,
+			}
+			if wbPtr != nil {
+				entry.AvgTokS = wbPtr.AvgTokS
+				entry.PassRate = strPtr(wbPtr.ScenariosPassed)
+				entry.FalsePositives = intPtr(wbPtr.FalsePositives)
+			}
+			familyBenchmarks = append(familyBenchmarks, entry)
+		}
+
+		effCopy := map[string]string{}
+		for k, v := range current {
+			effCopy[k] = v
+		}
+
+		var stepHFRepoCopy *string
+		if curHFRepo != nil {
+			stepHFRepoCopy = strPtr(*curHFRepo)
+		}
+
+		compiledSteps = append(compiledSteps, CompiledStep{
+			ID:              sid,
+			Title:           stitle,
+			State:           sstate,
+			Date:            optionalStringPtr(step["date"]),
+			HFRepo:          stepHFRepoCopy,
+			HFLineage:       stepHFLineage,
+			Subsystems:      subsystems,
+			Changes:         changes,
+			EffectiveConfig: effCopy,
+			Metrics:         metrics,
+			WallS:           wallS,
+			Why:             asString(step["why"]),
+			Evidence:        evidence,
+			ThreadURL:       optionalStringPtr(step["thread_url"]),
+			WorkbenchID:     wbIDPtr,
+		})
+	}
+
+	liveStep := compiledSteps[len(compiledSteps)-1]
+	for i := len(compiledSteps) - 1; i >= 0; i-- {
+		if compiledSteps[i].State == "live" {
+			liveStep = compiledSteps[i]
+			break
+		}
+	}
+	var liveWB *WorkbenchAgg
+	if wb, ok := stepWBByID[liveStep.ID]; ok {
+		wbCopy := wb
+		liveWB = &wbCopy
+	}
+
+	rawBranches, _ := fam["branches"].([]any)
+	compiledBranches := make([]CompiledBranch, 0, len(rawBranches))
+	for _, braw := range rawBranches {
+		br := braw.(map[string]any)
+		bid := asString(br["id"])
+		bkey := asString(br["key"])
+		btitle := asString(br["title"])
+		bstate := asString(br["state"])
+		parentPtr := optionalStringPtr(br["parent"])
+
+		metrics := toStringMatrix(br["metrics"])
+		var wbIDPtr *string
+		var wbPtr *WorkbenchAgg
+		if wbID := asString(br["workbench_id"]); wbID != "" {
+			wbIDPtr = strPtr(wbID)
+			if wb, ok := wbAgg[wbID]; ok {
+				wbCopy := wb
+				wbPtr = &wbCopy
+				refWB := liveWB
+				if parentPtr != nil {
+					if pwb, ok := stepWBByID[*parentPtr]; ok {
+						pCopy := pwb
+						refWB = &pCopy
+					}
+				}
+				refWall, refPass, refTPS := "—", "—", "—"
+				if refWB != nil {
+					refWall = formatWall(refWB.TotalWallS)
+					refPass = refWB.ScenariosPassed
+					if refWB.AvgTokS != nil {
+						refTPS = fmt.Sprintf("%g tok/s", *refWB.AvgTokS)
+					}
+				}
+				if !hasMetric(metrics, "benchmark") {
+					metrics = append([][]string{{"Benchmark time", refWall, formatWall(wbCopy.TotalWallS)}}, metrics...)
+				}
+				if !hasMetric(metrics, "pass rate") {
+					metrics = append(metrics, []string{"Pass rate", refPass, fmt.Sprintf("%s (%d FPs)", wbCopy.ScenariosPassed, wbCopy.FalsePositives)})
+				}
+				if wbCopy.AvgTokS != nil && !hasMetric(metrics, "decode") {
+					metrics = append(metrics, []string{"Avg decode", refTPS, fmt.Sprintf("%g tok/s", *wbCopy.AvgTokS)})
+				}
+			}
+		}
+
+		oldVal := ""
+		if br["old"] != nil {
+			oldVal = asString(br["old"])
+		} else {
+			foundParent := false
+			if parentPtr != nil {
+				for _, s := range compiledSteps {
+					if s.ID == *parentPtr {
+						if v, ok := s.EffectiveConfig[bkey]; ok {
+							oldVal = v
+						} else {
+							oldVal = "—"
+						}
+						foundParent = true
+						break
+					}
+				}
+			}
+			if !foundParent {
+				if v, ok := current[bkey]; ok {
+					oldVal = v
+				} else {
+					oldVal = "—"
+				}
+			}
+		}
+		newVal := "—"
+		if br["new"] != nil {
+			newVal = asString(br["new"])
+		}
+
+		evidence := extractEvidence(br["evidence"])
+		var brHFRepo *string
+		if s := strings.TrimSpace(asString(br["hf_repo"])); s != "" {
+			brHFRepo = strPtr(s)
+		} else {
+			for _, ev := range evidence {
+				if m := hfURLRe.FindStringSubmatch(strings.TrimSpace(ev.URL)); len(m) == 2 {
+					brHFRepo = strPtr(m[1])
+					break
+				}
+			}
+		}
+		brHFLineage := []HFLineageNode{}
+		if brHFRepo != nil {
+			if chain, ok := hfMap[*brHFRepo]; ok {
+				brHFLineage = chain
+			}
+		}
+
+		bSubsystems := inferSubsystems([]string{bkey}, groups)
+		bWallS := extractWallS(metrics, wbPtr)
+		if bWallS != nil {
+			entry := BenchmarkEntry{
+				FamilyID:   famID,
+				FamilyName: famName,
+				ID:         bid,
+				Kind:       "branch",
+				Title:      btitle,
+				State:      bstate,
+				WallS:      *bWallS,
+			}
+			if wbPtr != nil {
+				entry.AvgTokS = wbPtr.AvgTokS
+				entry.PassRate = strPtr(wbPtr.ScenariosPassed)
+				entry.FalsePositives = intPtr(wbPtr.FalsePositives)
+			}
+			familyBenchmarks = append(familyBenchmarks, entry)
+		}
+
+		compiledBranches = append(compiledBranches, CompiledBranch{
+			ID:          bid,
+			Key:         bkey,
+			Subsystems:  bSubsystems,
+			Title:       btitle,
+			State:       bstate,
+			IdeaStage:   optionalStringPtr(br["idea_stage"]),
+			Stage:       optionalStringPtr(br["stage"]),
+			Block:       optionalStringPtr(br["block"]),
+			Parent:      parentPtr,
+			Date:        optionalStringPtr(br["date"]),
+			HFRepo:      brHFRepo,
+			HFLineage:   brHFLineage,
+			Old:         oldVal,
+			New:         newVal,
+			Metrics:     metrics,
+			WallS:       bWallS,
+			Why:         asString(br["why"]),
+			Evidence:    evidence,
+			ThreadURL:   optionalStringPtr(br["thread_url"]),
+			WorkbenchID: wbIDPtr,
+		})
+	}
+
+	hero := ""
+	if fam["hero"] != nil {
+		hero = asString(fam["hero"])
+	}
+	unit := "s"
+	if fam["unit"] != nil {
+		unit = asString(fam["unit"])
+	}
+	delta := ""
+	hasDelta := fam["delta"] != nil
+	if hasDelta {
+		delta = asString(fam["delta"])
+	}
+
+	if (hero == "" || hero == "auto") && liveWB != nil {
+		hero = fmt.Sprintf("%.1f", liveWB.TotalWallS)
+		unit = "s"
+		if !hasDelta {
+			var priorWBs []WorkbenchAgg
+			for _, s := range compiledSteps {
+				if s.ID != liveStep.ID {
+					if wb, ok := stepWBByID[s.ID]; ok {
+						priorWBs = append(priorWBs, wb)
+					}
+				}
+			}
+			if len(priorWBs) > 0 {
+				pWall := priorWBs[len(priorWBs)-1].TotalWallS
+				if pWall > 0 {
+					pct := ((liveWB.TotalWallS - pWall) / pWall) * 100.0
+					delta = fmt.Sprintf("%+.1f%% vs parent · %.1f s → %.1f s", pct, pWall, liveWB.TotalWallS)
+				}
+			}
+			if delta == "" {
+				delta = fmt.Sprintf("Workbench %s pass · %d FPs", liveWB.ScenariosPassed, liveWB.FalsePositives)
+			}
+		}
+	}
+	if hero == "" {
+		hero = "—"
+	}
+	if hero == "—" {
+		unit = ""
+	}
+
+	stats := toPairs(fam["stats"])
+	if liveWB != nil {
+		statKeys := map[string]bool{}
+		for _, r := range stats {
+			statKeys[strings.ToLower(r[0])] = true
+		}
+		if !statKeys["pass rate"] {
+			stats = append(stats, []string{"Pass rate", fmt.Sprintf("%s (%d FPs)", liveWB.ScenariosPassed, liveWB.FalsePositives)})
+		}
+		if !statKeys["throughput"] && liveWB.AvgTokS != nil {
+			stats = append(stats, []string{"Throughput", fmt.Sprintf("%g tok/s avg", *liveWB.AvgTokS)})
+		}
+		if !statKeys["cache hit rate"] && liveWB.AvgCachePct != nil {
+			stats = append(stats, []string{"Cache hit rate", fmt.Sprintf("%g%%", *liveWB.AvgCachePct)})
+		}
+	}
+
+	recent := toPairs(fam["recent"])
+	modelIDPtr := optionalStringPtr(fam["model_id"])
+	modelIDStr := ""
+	if modelIDPtr != nil {
+		modelIDStr = *modelIDPtr
+	}
+	drifts := DetectRouterDrift(modelIDStr, current, naSet, routerByID)
+
+	tier := defaultTier
+	if t := asString(fam["tier"]); t != "" {
+		tier = t
+	}
+
+	var famHFRepo *string
+	if s := strings.TrimSpace(asString(fam["hf_repo"])); s != "" {
+		famHFRepo = strPtr(s)
+	} else {
+		famHFRepo = liveStep.HFRepo
+	}
+	famHFLineage := []HFLineageNode{}
+	if famHFRepo != nil {
+		if chain, ok := hfMap[*famHFRepo]; ok {
+			famHFLineage = chain
+		}
+	}
+
+	if len(famHFLineage) >= 2 {
+		if baseVal := current["base"]; baseVal != "" {
+			rootParts := strings.Split(famHFLineage[0].RepoID, "/")
+			leafParts := strings.Split(famHFLineage[len(famHFLineage)-1].RepoID, "/")
+			rootSlug := strings.ToLower(rootParts[len(rootParts)-1])
+			leafSlug := strings.ToLower(leafParts[len(leafParts)-1])
+			baseNorm := strings.ToLower(baseVal)
+			leafRel := famHFLineage[len(famHFLineage)-1].Relation
+			if strings.Contains(baseNorm, rootSlug) && !strings.Contains(baseNorm, leafSlug) &&
+				leafRel != "quantized" && leafRel != "adapter" {
+				drifts = append(drifts, fmt.Sprintf(
+					"HF lineage mismatch: live hf_repo is %s (derived from %s), but base='%s'",
+					famHFLineage[len(famHFLineage)-1].RepoID, famHFLineage[0].RepoID, baseVal,
+				))
+			}
+		}
+	}
+
+	shortName := asString(fam["short_name"])
+	if shortName == "" {
+		shortName = famName
+	}
+	hostRole := asString(fam["host_role"])
+	if hostRole == "" {
+		hostRole = "workstation"
+	}
+	desc := asString(fam["desc"])
+	summary := asString(fam["summary"])
+	if summary == "" {
+		summary = desc
+	}
+	ovKeys := toStringSlice(fam["overview_keys"])
+	if len(ovKeys) == 0 {
+		ovKeys = []string{"base", "quant", "build", "context", "draft"}
+	}
+
+	return CompiledFamily{
+		ID:           famID,
+		Name:         famName,
+		ShortName:    shortName,
+		HostRole:     hostRole,
+		Tier:         tier,
+		Desc:         desc,
+		Summary:      summary,
+		ModelID:      modelIDPtr,
+		HFRepo:       famHFRepo,
+		HFLineage:    famHFLineage,
+		Values:       current,
+		NA:           naList,
+		OverviewKeys: ovKeys,
+		Hero:         hero,
+		Unit:         unit,
+		Delta:        delta,
+		Stats:        stats,
+		Recent:       recent,
+		Benchmarks:   familyBenchmarks,
+		ConfigDrift:  drifts,
+		Steps:        compiledSteps,
+		Branches:     compiledBranches,
+	}
+}
+
+// BuildTreeJSON compiles tuneables.yaml + lineage.yaml into the /api/tree.json payload.
+func BuildTreeJSON(
+	repoRoot, configDir string,
+	tuneables, lineage map[string]any,
+	hfMap map[string][]HFLineageNode,
+) (*TreePayload, error) {
+	groups, _, err := ValidateLineage(lineage)
+	if err != nil {
+		return nil, err
+	}
+
+	rig, _ := tuneables["rig"].(map[string]any)
+	if rig == nil {
+		rig = map[string]any{}
+	}
+	ws, _ := rig["workstation"].(map[string]any)
+	lap, _ := rig["laptop"].(map[string]any)
+	wbRel := asString(ws["workbench_results"])
+	if wbRel == "" {
+		wbRel = asString(lap["workbench_results"])
+	}
+	routerRel := asString(ws["router_config"])
+	if routerRel == "" {
+		routerRel = asString(lap["router_config"])
+	}
+
+	wbAgg := map[string]WorkbenchAgg{}
+	if wbRel != "" {
+		wbAgg = LoadWorkbenchAggregates(filepath.Join(repoRoot, wbRel))
+	}
+	routerByID := map[string]map[string]string{}
+	if routerRel != "" {
+		routerByID, _ = ParseRouterConfig(filepath.Join(repoRoot, routerRel))
+	}
+	snapshot := loadSnapshotProvenance(configDir, repoRoot)
+
+	if hfMap == nil {
+		hfMap = map[string][]HFLineageNode{}
+	}
+
+	rawFams := lineage["families"].([]any)
+	families := make([]CompiledFamily, 0, len(rawFams))
+	wsSeen := 0
+	for _, fraw := range rawFams {
+		f := fraw.(map[string]any)
+		role := asString(f["host_role"])
+		if role == "" {
+			role = "workstation"
+		}
+		defaultTier := "active"
+		if role != "laptop" {
+			if wsSeen >= 2 {
+				defaultTier = "standby"
+			}
+			wsSeen++
+		}
+		families = append(families, compileFamily(f, wbAgg, routerByID, groups, defaultTier, hfMap))
+	}
+
+	allBenchmarks := []BenchmarkEntry{}
+	for _, f := range families {
+		allBenchmarks = append(allBenchmarks, f.Benchmarks...)
+	}
+	sort.SliceStable(allBenchmarks, func(i, j int) bool {
+		return allBenchmarks[i].WallS < allBenchmarks[j].WallS
+	})
+
+	routerModels := make([]string, 0, len(routerByID))
+	for k := range routerByID {
+		routerModels = append(routerModels, k)
+	}
+	sort.Strings(routerModels)
+
+	liveCount, activeCount, queuedCount, prunedCount, driftCount := 0, 0, 0, 0, 0
+	for _, f := range families {
+		for _, s := range f.Steps {
+			if s.State == "live" {
+				liveCount++
+				break
+			}
+		}
+		if f.Tier == "active" {
+			activeCount++
+		}
+		for _, b := range f.Branches {
+			if b.State == "queued" {
+				queuedCount++
+			} else if b.State == "pruned" {
+				prunedCount++
+			}
+		}
+		driftCount += len(f.ConfigDrift)
+	}
+
+	scorecard, _ := lineage["scorecard"].(map[string]any)
+	if scorecard == nil {
+		scorecard = map[string]any{}
+	}
+
+	return &TreePayload{
+		SchemaVersion: SchemaVersion,
+		GeneratedAt:   isoNow(),
+		Snapshot:      snapshot,
+		Footnote:      asString(lineage["footnote"]),
+		Rig:           rig,
+		RouterModels:  routerModels,
+		Counts: TreeCounts{
+			Families:     len(families),
+			Active:       activeCount,
+			Live:         liveCount,
+			Queued:       queuedCount,
+			Pruned:       prunedCount,
+			ConfigDrifts: driftCount,
+		},
+		Scorecard:  scorecard,
+		Groups:     groups,
+		Benchmarks: allBenchmarks,
+		Families:   families,
+	}, nil
+}
+
+// --- small typed conversion helpers ---
+
+func round1(v float64) float64 {
+	return math.RoundToEven(v*10) / 10
+}
+
+func asString(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return x
+	case bool:
+		if x {
+			return "true"
+		}
+		return "false"
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+func optionalStringPtr(v any) *string {
+	if v == nil {
+		return nil
+	}
+	s := asString(v)
+	if s == "" {
+		return nil
+	}
+	return strPtr(s)
+}
+
+func asInt(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case float64:
+		return int(x), true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		return n, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func asIntDefault(v any, def int) int {
+	if n, ok := asInt(v); ok {
+		return n
+	}
+	return def
+}
+
+func asFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func asFloatDefault(v any, def float64) float64 {
+	if f, ok := asFloat(v); ok {
+		return f
+	}
+	return def
+}
+
+func asBool(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case int:
+		return x != 0
+	case float64:
+		return x != 0
+	case string:
+		b, _ := normBool(x)
+		return b
+	default:
+		return false
+	}
+}
+
+func toStringSlice(v any) []string {
+	out := []string{}
+	arr, ok := v.([]any)
+	if !ok {
+		return out
+	}
+	for _, item := range arr {
+		out = append(out, asString(item))
+	}
+	return out
+}
+
+func toStringMatrix(v any) [][]string {
+	out := [][]string{}
+	arr, ok := v.([]any)
+	if !ok {
+		return out
+	}
+	for _, rraw := range arr {
+		row, ok := rraw.([]any)
+		if !ok {
+			continue
+		}
+		cells := make([]string, 0, len(row))
+		for _, c := range row {
+			cells = append(cells, asString(c))
+		}
+		out = append(out, cells)
+	}
+	return out
+}
+
+func toPairs(v any) [][]string {
+	out := [][]string{}
+	arr, ok := v.([]any)
+	if !ok {
+		return out
+	}
+	for _, rraw := range arr {
+		row, ok := rraw.([]any)
+		if !ok || len(row) != 2 {
+			continue
+		}
+		out = append(out, []string{asString(row[0]), asString(row[1])})
+	}
+	return out
+}
+
+func extractEvidence(v any) []EvidenceLink {
+	out := []EvidenceLink{}
+	arr, ok := v.([]any)
+	if !ok {
+		return out
+	}
+	for _, raw := range arr {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		u := asString(m["url"])
+		if u == "" {
+			continue
+		}
+		out = append(out, EvidenceLink{URL: u, Note: asString(m["note"])})
+	}
+	return out
+}

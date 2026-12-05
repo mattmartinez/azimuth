@@ -1,0 +1,404 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	azimuthroot "github.com/mattmartinez/azimuth"
+	"github.com/mattmartinez/azimuth/internal/azimuth"
+)
+
+var version = "dev"
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		printUsage()
+		return 0
+	}
+	switch args[0] {
+	case "serve":
+		return cmdServe(args[1:])
+	case "compile":
+		return cmdCompile(args[1:])
+	case "init":
+		return cmdInit(args[1:])
+	case "healthcheck":
+		return cmdHealthcheck(args[1:])
+	case "version", "--version", "-v":
+		fmt.Printf("azimuth %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		return 0
+	case "help", "-h", "--help":
+		printUsage()
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "azimuth: unknown command %q\n\n", args[0])
+		printUsage()
+		return 2
+	}
+}
+
+func printUsage() {
+	fmt.Print(`Azimuth — local-LLM model lineage, config tree, and experiment tracker
+
+Usage:
+  azimuth init [--write my-rig] [--force]     Detect GPU/RAM/engines and scaffold starter configs
+  azimuth serve [config-dir] [flags]          Compile, watch, refresh hourly, and serve the web UI
+  azimuth compile [flags]                     Compile YAML configs into static /api/*.json files
+  azimuth healthcheck [--url <url>]           Probe /api/health.json (for Docker / k8s readiness)
+  azimuth version                             Show binary version
+
+Examples:
+  azimuth init --write my-rig
+  azimuth serve my-rig --open
+  azimuth serve examples --skip-network
+`)
+}
+
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func cmdInit(args []string) int {
+	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
+	writeDir := fsFlags.String("write", "", "Scaffold tuneables.yaml, lineage.yaml, and AZIMUTH.md into this directory")
+	force := fsFlags.Bool("force", false, "Overwrite existing files when used with --write")
+	if err := fsFlags.Parse(args); err != nil {
+		return 2
+	}
+
+	env := azimuth.DetectEnvironment()
+	if *writeDir != "" {
+		written, err := azimuth.WriteStarterDir(*writeDir, env, *force)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "azimuth init: %v\n", err)
+			return 1
+		}
+		out, _ := json.MarshalIndent(map[string]any{
+			"environment": env,
+			"written":     written,
+		}, "", "  ")
+		fmt.Println(string(out))
+		return 0
+	}
+	out, _ := json.MarshalIndent(env, "", "  ")
+	fmt.Println(string(out))
+	return 0
+}
+
+func cmdCompile(args []string) int {
+	fsFlags := flag.NewFlagSet("compile", flag.ContinueOnError)
+	repoRoot := fsFlags.String("repo-root", "", "Repository root containing config and optional bench/router files")
+	configDir := fsFlags.String("config-dir", "", "Directory containing tuneables.yaml and lineage.yaml")
+	statePath := fsFlags.String("state", "", "Path to JSON state cache file")
+	dbAlias := fsFlags.String("db", "", "Alias for --state")
+	outDir := fsFlags.String("out-dir", "", "Directory for tree.json, status.json, intake.json, health.json")
+	seed := fsFlags.Bool("seed", false, "Mark initially fetched items as already triaged")
+	autoSeed := fsFlags.Bool("auto-seed", false, "Seed automatically only when the state file does not exist yet")
+	skipNet := fsFlags.Bool("skip-network", false, "Skip external API polling and only recompile JSON outputs")
+	strict := fsFlags.Bool("strict", false, "Exit non-zero if lineage.yaml validation fails")
+	intervalSec := fsFlags.Int("interval", 0, "If > 0, keep running: refresh upstream every N seconds and auto-recompile on config edits")
+	userAgent := fsFlags.String("user-agent", azimuth.DefaultUserAgent, "HTTP User-Agent string")
+	if err := fsFlags.Parse(args); err != nil {
+		return 2
+	}
+
+	stPath := *statePath
+	if stPath == "" {
+		stPath = *dbAlias
+	}
+	if stPath == "" {
+		base := *configDir
+		if base == "" {
+			base = *repoRoot
+		}
+		stPath = filepath.Join(base, ".state", "azimuth-state.json")
+	}
+	if *outDir == "" {
+		fmt.Fprintln(os.Stderr, "azimuth compile: --out-dir is required")
+		return 2
+	}
+
+	opts := azimuth.CompileOptions{
+		RepoRoot:    *repoRoot,
+		ConfigDir:   *configDir,
+		StatePath:   stPath,
+		OutDir:      *outDir,
+		Seed:        *seed,
+		AutoSeed:    *autoSeed,
+		SkipNetwork: *skipNet || envBool("AZIMUTH_SKIP_NETWORK"),
+		Strict:      *strict,
+		UserAgent:   *userAgent,
+	}
+
+	if *intervalSec > 0 {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		rc, err := azimuth.RunCollectorLoop(ctx, opts, time.Duration(*intervalSec)*time.Second, 2*time.Second)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "azimuth compile: %v\n", err)
+			return 1
+		}
+		return rc
+	}
+
+	rc, _, err := azimuth.RunCollector(opts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth compile: %v\n", err)
+		return 1
+	}
+	return rc
+}
+
+func cmdServe(args []string) int {
+	fsFlags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	configFlag := fsFlags.String("config-dir", "", "Directory containing tuneables.yaml and lineage.yaml")
+	repoRoot := fsFlags.String("repo-root", "", "Repository root for relative benchmark/router paths (defaults to config-dir)")
+	statePath := fsFlags.String("state", "", "Path to JSON state cache file (defaults to <config-dir>/.state/azimuth-state.json)")
+	outDir := fsFlags.String("out-dir", "", "Optional directory to also mirror compiled /api/*.json files on disk")
+	bindAddr := fsFlags.String("bind", "127.0.0.1", "Address to bind HTTP server")
+	port := fsFlags.Int("port", 8045, "Port to serve Azimuth dashboard")
+	intervalSec := fsFlags.Int("interval", 3600, "Upstream refresh interval in seconds (0 disables periodic refresh)")
+	skipNet := fsFlags.Bool("skip-network", false, "Skip external GitHub/HF API polling")
+	strict := fsFlags.Bool("strict", true, "Fail startup if lineage.yaml validation fails")
+	openBrowser := fsFlags.Bool("open", false, "Open the dashboard URL in your default browser once ready")
+	userAgent := fsFlags.String("user-agent", azimuth.DefaultUserAgent, "HTTP User-Agent string")
+
+	// Support `azimuth serve my-rig --port 8045` (positional config dir before or after flags)
+	var positional string
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") && positional == "" && (i == 0 || !needsValue(args[i-1])) {
+			positional = args[i]
+			continue
+		}
+		filtered = append(filtered, args[i])
+	}
+	if err := fsFlags.Parse(filtered); err != nil {
+		return 2
+	}
+	if positional == "" && fsFlags.NArg() > 0 {
+		positional = fsFlags.Arg(0)
+	}
+
+	cfgDir := *configFlag
+	if cfgDir == "" {
+		cfgDir = positional
+	}
+	if cfgDir == "" {
+		if _, err := os.Stat(filepath.Join("my-rig", "lineage.yaml")); err == nil {
+			cfgDir = "my-rig"
+		} else {
+			cfgDir = "examples"
+		}
+	}
+
+	stPath := *statePath
+	if stPath == "" {
+		stPath = filepath.Join(cfgDir, ".state", "azimuth-state.json")
+	}
+
+	apiStore := azimuth.NewAPIStore()
+	opts := azimuth.CompileOptions{
+		RepoRoot:    *repoRoot,
+		ConfigDir:   cfgDir,
+		StatePath:   stPath,
+		OutDir:      *outDir,
+		AutoSeed:    true,
+		SkipNetwork: *skipNet || envBool("AZIMUTH_SKIP_NETWORK"),
+		Strict:      *strict,
+		UserAgent:   *userAgent,
+		OnCompiled:  apiStore.Update,
+	}
+
+	// Initial compile & strict validation before binding the HTTP listener
+	rc, _, err := azimuth.RunCollector(opts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth serve: %v\n", err)
+		return 1
+	}
+	if rc != 0 {
+		return rc
+	}
+
+	webRoot, err := fs.Sub(azimuthroot.WebFS, "web")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth serve: embedded web assets missing: %v\n", err)
+		return 1
+	}
+
+	addr := fmt.Sprintf("%s:%d", *bindAddr, *port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth serve: failed to listen on %s: %v\n", addr, err)
+		return 1
+	}
+
+	srv := &http.Server{
+		Handler:           azimuth.NewHandler(webRoot, apiStore),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	// Background config watcher (2s) + hourly upstream refresh loop
+	go func() {
+		watchDir, err := filepath.Abs(cfgDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "azimuth serve: config watcher disabled: %v\n", err)
+			return
+		}
+		lastFP := azimuth.ConfigFingerprint(watchDir)
+		var nextPoll time.Time
+		if *intervalSec > 0 {
+			nextPoll = time.Now().Add(time.Duration(*intervalSec) * time.Second)
+		}
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+
+		bgOpts := opts
+		bgOpts.AutoSeed = false
+		bgOpts.Seed = false
+		bgOpts.Strict = false
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				fp := azimuth.ConfigFingerprint(watchDir)
+				if *intervalSec > 0 && !now.Before(nextPoll) {
+					if _, _, rerr := azimuth.RunCollector(bgOpts); rerr != nil {
+						fmt.Fprintf(os.Stderr, "azimuth serve: scheduled refresh failed: %v\n", rerr)
+					}
+					lastFP = azimuth.ConfigFingerprint(watchDir)
+					nextPoll = time.Now().Add(time.Duration(*intervalSec) * time.Second)
+				} else if fp != lastFP {
+					lastFP = fp
+					offline := bgOpts
+					offline.SkipNetwork = true
+					if _, _, rerr := azimuth.RunCollector(offline); rerr != nil {
+						fmt.Fprintf(os.Stderr, "azimuth serve: config reload failed: %v\n", rerr)
+					}
+				}
+			}
+		}
+	}()
+
+	displayHost := *bindAddr
+	if displayHost == "0.0.0.0" || displayHost == "" {
+		displayHost = "127.0.0.1"
+	}
+	urlStr := fmt.Sprintf("http://%s:%d", displayHost, *port)
+	fmt.Printf("azimuth: serving %s at %s (Ctrl+C to stop)\n", cfgDir, urlStr)
+
+	if *openBrowser {
+		openURL(urlStr)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		return 0
+	case err := <-errCh:
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "azimuth serve: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+}
+
+func cmdHealthcheck(args []string) int {
+	fsFlags := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	target := fsFlags.String("url", "http://127.0.0.1:8045/api/health.json", "Health endpoint URL to probe")
+	if err := fsFlags.Parse(args); err != nil {
+		return 2
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(*target)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth healthcheck: %v\n", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "azimuth healthcheck: HTTP %d\n", resp.StatusCode)
+		return 1
+	}
+	var payload azimuth.HealthPayload
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth healthcheck: invalid JSON: %v\n", err)
+		return 1
+	}
+	if payload.SchemaVersion != azimuth.SchemaVersion || payload.CollectorLastRun == "" {
+		fmt.Fprintln(os.Stderr, "azimuth healthcheck: unexpected payload (not a health response)")
+		return 1
+	}
+	if payload.ValidationError != nil {
+		fmt.Fprintf(os.Stderr, "azimuth healthcheck: degraded: %s\n", *payload.ValidationError)
+		return 1
+	}
+	return 0
+}
+
+func needsValue(flagArg string) bool {
+	if !strings.HasPrefix(flagArg, "-") || strings.Contains(flagArg, "=") {
+		return false
+	}
+	name := strings.TrimLeft(flagArg, "-")
+	switch name {
+	case "config-dir", "repo-root", "state", "out-dir", "bind", "port", "interval", "user-agent":
+		return true
+	default:
+		return false
+	}
+}
+
+func openURL(u string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", u)
+	case "linux":
+		cmd = exec.Command("xdg-open", u)
+	default:
+		return
+	}
+	_ = cmd.Start()
+}

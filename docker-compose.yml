@@ -1,49 +1,33 @@
 services:
-  collector:
+  azimuth:
     build:
       context: .
-      target: collector
     restart: unless-stopped
     environment:
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       AZIMUTH_SKIP_NETWORK: ${AZIMUTH_SKIP_NETWORK:-0}
     command:
-      - --repo-root
+      - serve
       - /config
-      - --config-dir
-      - /config
-      - --db
-      - /state/azimuth.db
-      - --out-dir
-      - /api
-      - --auto-seed
-      - --strict
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "8045"
+      - --state
+      - /state/azimuth-state.json
       - --interval
       - "${AZIMUTH_POLL_INTERVAL:-3600}"
+    ports:
+      - "${AZIMUTH_BIND:-127.0.0.1}:${AZIMUTH_PORT:-8045}:8045"
     healthcheck:
-      test: ["CMD", "python3", "-c", "import pathlib,sys; sys.exit(0 if (pathlib.Path('/api/tree.json').exists() and pathlib.Path('/api/health.json').exists()) else 1)"]
-      interval: 5s
+      test: ["CMD", "/usr/local/bin/azimuth", "healthcheck"]
+      interval: 15s
       timeout: 3s
-      retries: 20
-      start_period: 2s
+      retries: 5
+      start_period: 5s
     volumes:
       - ${AZIMUTH_CONFIG_DIR:-./examples}:/config:ro
-      - azimuth-state:/state
-      - azimuth-api:/api
-
-  web:
-    build:
-      context: .
-      target: web
-    restart: unless-stopped
-    depends_on:
-      collector:
-        condition: service_healthy
-    ports:
-      - "${AZIMUTH_BIND:-127.0.0.1}:${AZIMUTH_PORT:-8045}:8080"
-    volumes:
-      - azimuth-api:/data/web/api:ro
+      - azimuth-state-v2:/state
 
 volumes:
-  azimuth-state:
-  azimuth-api:
+  azimuth-state-v2:

@@ -65,7 +65,7 @@ Defines model families, their chronological evolution spines (`steps`), and reje
 - **`families[]`**:
   - `id` (unique string), `name`, `short_name`, `host_role` (`workstation` | `laptop`), `tier` *(optional: `active` | `standby`; defaults to first 2 workstation + laptop families as `active`)*, `desc`, `summary`
   - `model_id` *(optional)*: matches a `[section]` in `router_config` for automatic live drift detection
-  - `hf_repo` *(optional)*: Hugging Face repo ID (`owner/repo`). Azimuth fetches `/api/models/<repo>` and `README.md` (ETag-cached in SQLite), recursively walks `base_model` ancestry up to 4 hops, extracts weight formats/quant schemes/license/model-card summary, and flags `config_drift` if a derived `hf_repo` is still labeled with only its upstream root name.
+  - `hf_repo` *(optional)*: Hugging Face repo ID (`owner/repo`). Azimuth fetches `/api/models/<repo>` and `README.md` (ETag-cached in the local JSON state file), recursively walks `base_model` ancestry up to 4 hops, extracts weight formats/quant schemes/license/model-card summary, and flags `config_drift` if a derived `hf_repo` is still labeled with only its upstream root name.
   - `na` *(optional)*: list of inapplicable knob keys hidden for this architecture
   - `overview_keys` *(optional)*: up to 5 knob keys previewed on the `All` grid card
   - `base_config`: initial knob map for step 1
@@ -108,5 +108,5 @@ When `router_config` is configured and a family declares `model_id`, Azimuth par
 
 ## Validation & Failure Behavior
 
-- If `lineage.yaml` fails YAML parsing or schema validation (unknown knob, duplicate ID, dangling `parent` step ID, invalid state), Azimuth **preserves the last good `tree.json`** on disk, writes the exact error into `status.json` (`validation_error`) and `health.json`, and sets `overall: "degraded"`.
+- If `lineage.yaml` or `tuneables.yaml` fails YAML parsing or schema validation (unknown knob, duplicate ID, dangling `parent` step ID, invalid state), Azimuth **preserves the last good `tree.json`** (on disk in `compile` mode, in memory in `serve` mode), writes the exact error into `status.json` (`validation_error`) and `health.json`, and sets `overall: "degraded"`.
 - Pass `--strict` in CI or pre-deploy scripts to exit with code `2` on validation errors.
