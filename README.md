@@ -1,6 +1,7 @@
 # Azimuth
 
 [![CI](https://github.com/mattmartinez/azimuth/actions/workflows/ci.yml/badge.svg)](https://github.com/mattmartinez/azimuth/actions/workflows/ci.yml)
+[![Agent Security](https://github.com/mattmartinez/azimuth/actions/workflows/agent-security.yml/badge.svg)](https://github.com/mattmartinez/azimuth/actions/workflows/agent-security.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **Everything is a hypothesis.**
@@ -42,6 +43,8 @@ Clone https://github.com/mattmartinez/azimuth and set it up for my machine. Insp
 ```
 
 That's it. The repo includes [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md), and a zero-dependency hardware/engine detector (`python3 -m azimuth.bootstrap`), so your agent clones Azimuth to `~/azimuth`, detects your GPU/RAM and running models, launches it via Docker Compose on `http://127.0.0.1:8045` (with automatic restarts, hourly upstream refreshes, and live reload on config edits — falling back to a local `.venv` if Docker isn't running), opens your browser, and walks you through what to do next in plain English.
+
+> **Audit before running:** Your agent reads ~120 lines of plain markdown ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)) — no remote `curl | sh` scripts, no hidden/bidi Unicode, and continuously scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) + [scripts/check-unicode.py](scripts/check-unicode.py) in [Agent Security](https://github.com/mattmartinez/azimuth/actions/workflows/agent-security.yml).
 
 To let your agent maintain Azimuth across future sessions too (logging benchmarks, promoting winners, rejecting dead ends, and running a daily upstream scout), install the bundled skill once:
 

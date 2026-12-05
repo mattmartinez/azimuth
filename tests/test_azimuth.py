@@ -608,6 +608,17 @@ class TestBootstrapAndSkill(unittest.TestCase):
         self.assertIn("python3 -m azimuth.bootstrap", skill)
         self.assertIn("plain English", skill)
 
+    def test_zero_hidden_unicode_across_repo(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("check_unicode", REPO_ROOT / "scripts/check-unicode.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        checked, findings = mod.scan_repo(REPO_ROOT)
+        self.assertGreater(checked, 10)
+        self.assertEqual(findings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

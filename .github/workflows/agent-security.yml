@@ -1,0 +1,29 @@
+name: Agent Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly re-scan against updated Cisco AI Defense skill-scanner rules
+    - cron: "0 12 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agent-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check zero hidden / bidirectional Unicode across repo
+        run: python3 scripts/check-unicode.py
+      - name: Install Cisco AI Defense skill-scanner
+        run: pip install --no-cache-dir cisco-ai-skill-scanner
+      - name: Scan agent skills with Cisco AI Defense skill-scanner
+        run: skill-scanner scan-all ./skills --recursive --fail-on-findings
