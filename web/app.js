@@ -1198,6 +1198,17 @@
     const prevRailScroll = preserveScroll ? ($('.rail-scroll')?.scrollTop ?? 0) : 0;
     const prevLoadoutScroll = preserveScroll ? ($('.loadout-bar')?.scrollLeft ?? 0) : 0;
 
+    // Remember keyboard focus across full #app re-renders (e.g. toggling a subsystem filter via Space/Enter)
+    const activeEl = document.activeElement;
+    let focusSelector = null;
+    if (activeEl && activeEl.closest && activeEl.closest('#app') && activeEl.dataset?.action) {
+      const cssEsc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&'));
+      const parts = ['action', 'group', 'family', 'kind', 'id', 'step']
+        .filter((k) => activeEl.dataset[k] !== undefined)
+        .map((k) => `[data-${k}="${cssEsc(activeEl.dataset[k])}"]`);
+      if (parts.length) focusSelector = parts.join('');
+    }
+
     if (treeError || !DATA) {
       renderErrorScreen(treeError || 'No data returned from /api/tree.json');
       return;
@@ -1241,6 +1252,12 @@
       if (rs) rs.scrollTop = prevRailScroll;
       const lb = $('.loadout-bar');
       if (lb) lb.scrollLeft = prevLoadoutScroll;
+    }
+    if (focusSelector) {
+      const restored = $('#app').querySelector(focusSelector);
+      if (restored && typeof restored.focus === 'function') {
+        restored.focus({ preventScroll: true });
+      }
     }
     renderOverlay();
   }
