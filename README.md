@@ -14,7 +14,7 @@ Azimuth is an open-source local-LLM model lineage, configuration tree, and resea
 It is a read-only system for tracking how a local model family is assembled, tuned, measured, superseded, pruned, or placed on radar. Instead of flattening model history into a changelog, Azimuth shows the full active configuration, the exact knob diffs at every step, the measured evidence behind each decision, and the dead ends you already tested so you don't retry them blindly.
 
 <p align="center">
-  <img src="assets/azimuth-desktop-preview.png" alt="Azimuth UI preview" width="100%">
+  <img src="assets/azimuth-preview-desktop.png" alt="Azimuth UI preview" width="100%">
 </p>
 
 ## Why Azimuth
