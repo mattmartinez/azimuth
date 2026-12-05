@@ -4,6 +4,36 @@
   const EXPECTED_SCHEMA = 1;
   const ALLOWED_SCHEMES = new Set(['https:', 't3-thread:']);
 
+  // Plain-English explanations shown directly inside the Inspector and Full Spec modal.
+  const KNOB_HELP = {
+    base: 'The underlying model weights or fine-tune checkpoint loaded by the engine.',
+    quant: 'Weight compression format (e.g. Q4/Q5/Q8, IQ4_NL, PQ2_0). Higher bits = closer to full BF16 quality, larger VRAM/RAM footprint; lower bits = smaller & faster.',
+    format: 'On-disk artifact container (ninfer v3, GGUF, MLX). Native ninfer v3 skips GGUF translation and enables adaptive SM120a kernels.',
+    build: 'The inference server binary (ninfer-serve or llama.cpp) running the weights on your GPU. Newer builds bring faster kernels and better drafting without changing model weights.',
+    gpu: 'Target compute architecture or accelerator (e.g. SM120a CUDA, Apple Metal, ROCm).',
+    lora: 'Low-Rank Adapter weights merged on top of the base model at runtime (e.g. domain or uncensoring LoRA). Higher scale = stronger effect, too high can degrade coherence.',
+    vector: 'Activation steering / control vector nudging style or verbosity at runtime. Higher scale = stronger steer.',
+    adapter: 'Plug-in recurrent loop overlay (e.g. Looped-Qwen4) that runs middle layers multiple passes per token for deeper reasoning at the cost of slower decode.',
+    passes: 'How many times each token loops through the core layers. T=1 is standard base speed; T=2 or T=3 spends more compute per token for harder reasoning.',
+    omega: 'LoopCD-Hidden extrapolation weight on the final loop pass (0 = off). Nudges final hidden state further along the refinement direction.',
+    context: 'Maximum conversation + file context window in tokens. Larger context uses more KV cache memory.',
+    kv: 'KV cache compression format storing past tokens (e.g. rk8v4 = 8-bit keys / 4-bit values). Tighter compression fits longer context in VRAM/RAM with minimal quality loss.',
+    hostkv: 'Pinned system RAM reserved for offloaded KV cache pages so long contexts fit without squeezing GPU expert cache.',
+    vision: 'Multimodal image encoder. Turning Vision off on text-only coding models frees VRAM directly into the GPU expert cache.',
+    gdn: 'Gated DeltaNet recurrent state precision (FP16 vs default) for hybrid linear-attention architectures.',
+    residency: 'Where Mixture-of-Experts (MoE) weights live (GPU VRAM vs host RAM vs disk). Host residency lets large MoEs run on consumer GPUs.',
+    cache: 'VRAM budget reserved for caching hot MoE experts on the GPU. Larger GPU expert cache = fewer PCIe transfers and faster decode.',
+    adaptive: 'Dynamically swaps cold experts out of VRAM between calls so active experts stay on GPU — major decode speedup when VRAM is tight.',
+    ngram: 'N-gram / Engram lookup table storage (RAM vs NVMe disk). Disk residency saves host RAM with minimal decode penalty.',
+    draft: 'Speculative decoding helper (MTP, DFlash2, DSpark) that guesses upcoming tokens ahead for the main model to verify in one pass. Identical output text, faster decode.',
+    tokens: 'Number of tokens guessed per speculative verify round. Too few leaves speed unused; too many wastes compute when guesses miss.',
+    temp: 'Controls randomness of token choice. Lower (0.4–0.8) = stricter, fewer broken tool calls, but can loop; higher (1.0+) = more varied, noisier.',
+    topk: 'Limits sampling to the top K most likely next tokens at each step. Lower = tighter/safer; higher = wider vocabulary.',
+    topp: 'Nucleus sampling: keeps the smallest set of top tokens whose probabilities sum to P (e.g. 0.95).',
+    minp: 'Dynamic garbage-token cutoff relative to the top token (0.10 drops choices below 10% of the leader). Higher = cleaner output without stiff repetition; 0 = off.',
+    reason: 'Controls how thinking/reasoning blocks terminate (conclude = cleanly close reasoning before answering).',
+  };
+
   let DATA = null;
   let STATUS = null;
   let treeError = null;
@@ -14,8 +44,14 @@
   let selectedNode = null; // { kind: 'step'|'branch', id: string }
   let activeSubsystem = null; // optional group title filter in loadout bar
   let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' }
+  let drawerOpen = false; // slide-over inspector drawer on <=1120px viewports
+  let mobileMenuOpen = false; // collapsible model rail on <=820px viewports
 
   const $ = (sel) => document.querySelector(sel);
+
+  function isNarrowViewport() {
+    return window.matchMedia('(max-width: 1120px)').matches;
+  }
 
   function esc(val) {
     return String(val ?? '—').replace(/[&<>"']/g, (c) => ({
@@ -62,6 +98,10 @@
       }
     }
     return key;
+  }
+
+  function knobHelp(key) {
+    return KNOB_HELP[key] || '';
   }
 
   function groupForKnob(key) {
@@ -126,15 +166,66 @@
     return (STATUS?.sources || []).filter((s) => String(s.state || '').toLowerCase() === 'ok' && !s.last_error).length;
   }
 
-  function isReadyRadar(br) {
+  function isUntestedRunnable(br) {
     return br.state === 'radar' && br.idea_stage === 'runs_on_hardware' && !br.block;
   }
 
-  function totalRadarReady() {
+  function totalUntestedRunnable() {
     return (DATA?.families || []).reduce(
-      (acc, f) => acc + (f.branches || []).filter(isReadyRadar).length,
+      (acc, f) => acc + (f.branches || []).filter(isUntestedRunnable).length,
       0
     );
+  }
+
+  function totalBenchmarkedBranches() {
+    return (DATA?.families || []).reduce(
+      (acc, f) => acc + (f.branches || []).filter((b) => b.state === 'testing').length,
+      0
+    );
+  }
+
+  function branchStatusMeta(br) {
+    if (br.state === 'pruned') {
+      return {
+        tagCls: 'pruned',
+        tagText: '× REJECTED',
+        kicker: '× REJECTED EXPERIMENT',
+        explain: 'Tested on your hardware and rejected. Kept here as a receipt so you do not waste time re-testing it later.',
+        cta: 'VERDICT ›',
+      };
+    }
+    if (br.state === 'testing') {
+      return {
+        tagCls: 'benchmarked',
+        tagText: '● BENCHMARKED',
+        kicker: '● BENCHMARKED · DECIDE',
+        explain: 'Already measured on your rig. Compare the numbers below against your live setup to promote it to the next step or reject it.',
+        cta: 'RESULTS ›',
+      };
+    }
+    if (isUntestedRunnable(br)) {
+      return {
+        tagCls: 'untested',
+        tagText: '◇ UNTESTED',
+        kicker: '◇ UNTESTED IDEA · RUNNABLE',
+        explain: 'Exists upstream and runs on your hardware, but has not been benchmarked here yet.',
+        cta: 'DETAILS ›',
+      };
+    }
+    return {
+      tagCls: 'blocked',
+      tagText: '◇ BLOCKED',
+      kicker: '◇ ON RADAR · BLOCKED',
+      explain: 'Tracked upstream, but blocked on missing runtime or hardware support before it can be benchmarked.',
+      cta: 'DETAILS ›',
+    };
+  }
+
+  function stepStatusExplain(st) {
+    if (st === 'live') {
+      return 'Currently running on your rig. Every knob shown in the bar above inherits from steps 01 through this revision.';
+    }
+    return 'Earlier kept change in your active build chain. Select to see what changed at this step and why you kept it.';
   }
 
   function derivePayoff(item, state) {
@@ -149,7 +240,6 @@
       }
     }
     if (state === 'radar' && item?.block) return 'BLOCKED';
-    if (state === 'radar' && isReadyRadar(item)) return 'TESTABLE';
     return '';
   }
 
@@ -173,74 +263,82 @@
   function renderRail() {
     const actives = activeFamilies();
     const standbys = standbyFamilies();
-    const readyCount = totalRadarReady();
+    const untestedCount = totalUntestedRunnable();
+    const benchCount = totalBenchmarkedBranches();
     const hLvl = healthLevel();
     const okCnt = okSourceCount();
     const totSrc = (STATUS?.sources || []).length;
     const hText = statusError ? 'STATUS ERR' : `SOURCES ${okCnt}/${totSrc}`;
     const standbyOpen = viewMode === 'family' && standbys.some((f) => f.id === focusId);
+    const curFam = currentFamily();
+    const activeLabel = viewMode === 'overview' ? 'Overview & Queue' : (curFam?.name || 'Models');
 
     return `
-      <aside class="rail" aria-label="Models and navigation">
+      <aside class="rail ${mobileMenuOpen ? 'mobile-open' : ''}" aria-label="Models and navigation">
         <div class="brand">
           <img class="brand-mark" src="azimuth-mark.svg" alt="Azimuth">
-          <div>
+          <div class="brand-text">
             <strong>Azimuth</strong>
             <small>Model lineage</small>
           </div>
-        </div>
-        <div class="rail-scroll">
-          <p class="rail-label">Command</p>
-          <nav aria-label="Overview">
-            <button type="button" class="rail-btn" data-action="overview" aria-pressed="${viewMode === 'overview'}">
-              <span class="digit">0</span>
-              <span class="nav-name">Overview &amp; Queue</span>
-              <span class="nav-meta">${readyCount > 0 ? `${readyCount} RDY` : `${DATA.counts?.on_radar || 0} ◇`}</span>
-            </button>
-          </nav>
-
-          <p class="rail-label">Active rig (${actives.length})</p>
-          <nav aria-label="Active models">
-            ${actives.map((f, idx) => {
-              const rCount = (f.branches || []).filter((b) => b.state === 'radar').length;
-              const meta = f.hero && f.hero !== '—'
-                ? `${f.hero}s`
-                : rCount > 0
-                  ? `${rCount} ◇`
-                  : f.host_role === 'laptop' ? 'LAPTOP' : 'LIVE';
-              return `
-                <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
-                  <span class="digit">${idx + 1}</span>
-                  <span class="nav-name">${esc(f.name)}</span>
-                  <span class="nav-meta">${esc(meta)}</span>
-                </button>
-              `;
-            }).join('')}
-          </nav>
-
-          ${standbys.length ? `
-            <details class="rail-standby" ${standbyOpen ? 'open' : ''}>
-              <summary>
-                <span>Standby</span>
-                <span class="rail-standby-count">${standbys.length}</span>
-              </summary>
-              <nav aria-label="Standby models">
-                ${standbys.map((f) => `
-                  <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
-                    <span class="digit">·</span>
-                    <span class="nav-name">${esc(f.name)}</span>
-                    <span class="nav-meta">${f.hero && f.hero !== '—' ? `${esc(f.hero)}s` : 'STBY'}</span>
-                  </button>
-                `).join('')}
-              </nav>
-            </details>
-          ` : ''}
-        </div>
-        <div class="rail-foot">
-          <button type="button" class="rail-health ${hLvl !== 'ok' ? hLvl : ''}" data-action="open-health">
-            <span>${hLvl === 'ok' ? '●' : '▲'} ${esc(hText)}</span>
-            <span>↗</span>
+          <button type="button" class="btn mobile-menu-btn" data-action="toggle-mobile-menu" aria-expanded="${mobileMenuOpen}">
+            ${mobileMenuOpen ? 'Close ×' : `${esc(activeLabel)} ▾`}
           </button>
+        </div>
+        <div class="rail-body">
+          <div class="rail-scroll">
+            <p class="rail-label">Command</p>
+            <nav aria-label="Overview">
+              <button type="button" class="rail-btn" data-action="overview" aria-pressed="${viewMode === 'overview'}">
+                <span class="digit">0</span>
+                <span class="nav-name">Overview &amp; Queue</span>
+                <span class="nav-meta">${benchCount > 0 ? `${benchCount} DEC` : untestedCount > 0 ? `${untestedCount} NEW` : `${DATA.counts?.on_radar || 0} ◇`}</span>
+              </button>
+            </nav>
+
+            <p class="rail-label">Active rig (${actives.length})</p>
+            <nav aria-label="Active models">
+              ${actives.map((f, idx) => {
+                const bCount = (f.branches || []).filter((b) => b.state === 'testing' || b.state === 'radar').length;
+                const meta = f.hero && f.hero !== '—'
+                  ? `${f.hero}s`
+                  : bCount > 0
+                    ? `${bCount} ◇`
+                    : f.host_role === 'laptop' ? 'LAPTOP' : 'LIVE';
+                return `
+                  <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
+                    <span class="digit">${idx + 1}</span>
+                    <span class="nav-name">${esc(f.name)}</span>
+                    <span class="nav-meta">${esc(meta)}</span>
+                  </button>
+                `;
+              }).join('')}
+            </nav>
+
+            ${standbys.length ? `
+              <details class="rail-standby" ${standbyOpen ? 'open' : ''}>
+                <summary>
+                  <span>Standby</span>
+                  <span class="rail-standby-count">${standbys.length}</span>
+                </summary>
+                <nav aria-label="Standby models">
+                  ${standbys.map((f) => `
+                    <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
+                      <span class="digit">·</span>
+                      <span class="nav-name">${esc(f.name)}</span>
+                      <span class="nav-meta">${f.hero && f.hero !== '—' ? `${esc(f.hero)}s` : 'STBY'}</span>
+                    </button>
+                  `).join('')}
+                </nav>
+              </details>
+            ` : ''}
+          </div>
+          <div class="rail-foot">
+            <button type="button" class="rail-health ${hLvl !== 'ok' ? hLvl : ''}" data-action="open-health">
+              <span>${hLvl === 'ok' ? '●' : '▲'} ${esc(hText)}</span>
+              <span>↗</span>
+            </button>
+          </div>
         </div>
       </aside>
     `;
@@ -294,11 +392,13 @@
         group: 'Model & weights',
         val: hfLeaf ? hfLeaf.repo_id : (vals.base || '—'),
         sub: modelSub,
+        tip: 'Weights & quantization currently running. Click to highlight Model steps.',
       },
       {
         group: 'Engine',
         val: (vals.build || '—').replace('ninfer-serve ', 'ninfer '),
         sub: vals.gpu || '',
+        tip: 'Inference server binary & GPU target. Click to highlight Engine upgrades.',
       },
       {
         group: 'Context & modalities',
@@ -308,6 +408,7 @@
           vals.hostkv && vals.hostkv !== '0 MiB' ? `host ${vals.hostkv}` : null,
           !na.has('gdn') && vals.gdn ? `gdn ${vals.gdn}` : null,
         ].filter(Boolean).join(' · '),
+        tip: 'Context window length, KV cache compression, and Vision toggle. Click to filter.',
       },
       {
         group: 'Cache & offload',
@@ -316,6 +417,7 @@
           !na.has('adaptive') && vals.adaptive ? `adapt ${vals.adaptive}` : null,
           !na.has('ngram') && vals.ngram ? `disk ngram` : null,
         ].filter(Boolean).join(' · '),
+        tip: 'MoE expert cache in VRAM & disk n-gram offload. Click to filter.',
         hide: na.has('residency') && na.has('cache') && na.has('adaptive') && na.has('ngram'),
       },
       {
@@ -324,17 +426,20 @@
           ? `${vals.draft}${vals.tokens && vals.tokens !== '0' && vals.tokens !== 'default' ? ` · ${vals.tokens} tok` : ''}`
           : 'none',
         sub: 'speculative decode',
+        tip: 'Speculative drafter guessing multiple tokens per step (same output, faster speed). Click to filter.',
         hide: na.has('draft') && na.has('tokens'),
       },
       {
         group: 'Sampling',
         val: `t=${vals.temp ?? '—'} · min_p=${vals.minp ?? '—'}`,
         sub: `k=${vals.topk ?? '—'} · p=${vals.topp ?? '—'} · ${vals.reason ?? '—'}`,
+        tip: 'Randomness (temperature) and low-probability cutoff (min_p). Click to filter.',
       },
       {
         group: 'Adapters & loops',
         val: [vals.lora, vals.vector, vals.adapter].filter((x) => x && x !== 'none').join(' + ') || 'none',
         sub: !na.has('passes') && vals.passes && vals.passes !== '1' ? `passes ${vals.passes}` : 'frozen base',
+        tip: 'Optional LoRAs, steering vectors, or recurrent loop overlays. Click to filter.',
         hide: na.has('lora') && na.has('vector') && na.has('adapter'),
       },
     ].filter((s) => !s.hide);
@@ -343,13 +448,13 @@
       <section class="loadout-bar" aria-label="Active subsystem configuration — click to filter lineage tree">
         ${slotDefs.map((slot) => {
           const stepHits = (fam.steps || []).filter((s) => (s.subsystems || []).includes(slot.group)).length;
-          const radarHits = (fam.branches || []).filter(
-            (b) => b.state === 'radar' && (b.subsystems || [groupForKnob(b.key)]).includes(slot.group)
+          const expHits = (fam.branches || []).filter(
+            (b) => (b.state === 'radar' || b.state === 'testing') && (b.subsystems || [groupForKnob(b.key)]).includes(slot.group)
           ).length;
-          const badge = radarHits > 0 ? `◇${radarHits}` : stepHits > 0 ? `×${stepHits}` : '';
+          const badge = expHits > 0 ? `◇${expHits}` : stepHits > 0 ? `×${stepHits}` : '';
           const pressed = activeSubsystem === slot.group;
           return `
-            <button type="button" class="loadout-slot" data-action="filter-sub" data-group="${esc(slot.group)}" aria-pressed="${pressed}" title="Click to highlight ${esc(slot.group)} revisions in the lineage tree">
+            <button type="button" class="loadout-slot" data-action="filter-sub" data-group="${esc(slot.group)}" aria-pressed="${pressed}" title="${esc(slot.tip)}">
               <div class="loadout-slot-head">
                 <span>${esc(shortGroup(slot.group))}</span>
                 ${badge ? `<span class="loadout-slot-badge">${esc(badge)}</span>` : ''}
@@ -365,85 +470,60 @@
 
   function renderMainNode(fam, step, idx, isSelected) {
     const changes = Object.entries(step.changes || {});
-    const subs = (step.subsystems || ['Model & weights']).map(shortGroup).join(' · ');
     const payoff = derivePayoff(step, step.state);
     const isMatch = !activeSubsystem || (step.subsystems || []).includes(activeSubsystem);
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
 
-    // Show knob changes inside the revision node; compact 2-column grid when >4 changes
-    const compactCls = changes.length > 4 ? 'compact-grid' : '';
-    let diffLines = '';
+    let chipsHtml = '';
     if (changes.length) {
-      diffLines = changes.map(([k, [oldV, newV]]) => `
-        <div class="tnode-diff-line">
-          <span class="tnode-knob">${esc(knobLabel(k))}</span>
-          <span class="tnode-val" title="${esc(oldV)} → ${esc(newV)}">${changes.length > 4 ? esc(newV) : `<span class="old">${esc(oldV)}</span> <span class="arr">→</span> ${esc(newV)}`}</span>
-        </div>
-      `).join('');
+      chipsHtml = changes.map(([k, [oldV, newV]]) => {
+        const showPair = changes.length <= 2;
+        const val = showPair
+          ? `<span class="old">${esc(oldV)}</span> <span class="arr">→</span> ${esc(newV)}`
+          : esc(newV);
+        return `<span class="tchip" title="${esc(knobLabel(k))}: ${esc(oldV)} → ${esc(newV)}"><span class="tchip-k">${esc(knobLabel(k))}</span> ${val}</span>`;
+      }).join('');
     } else {
       const eff = step.effective_config || {};
       const baseKeys = ['base', 'quant', 'build', 'context'].filter((k) => eff[k] && !(fam.na || []).includes(k));
-      diffLines = baseKeys.map((k) => `
-        <div class="tnode-diff-line">
-          <span class="tnode-knob">${esc(knobLabel(k))}</span>
-          <span class="tnode-val">${esc(eff[k])}</span>
-        </div>
-      `).join('');
+      chipsHtml = baseKeys.map((k) => `<span class="tchip"><span class="tchip-k">${esc(knobLabel(k))}</span> ${esc(eff[k])}</span>`).join('');
     }
 
     return `
-      <button type="button" class="tnode ${esc(step.state)} ${matchCls}" data-action="select-node" data-kind="step" data-id="${esc(step.id)}" aria-pressed="${isSelected}">
-        <div class="tnode-head">
-          <span>R${String(idx + 1).padStart(2, '0')} · ${esc(subs)}</span>
-          <span class="tnode-tag ${step.state === 'live' ? 'live' : ''}">${step.state === 'live' ? 'LIVE ◆' : 'STEP'}</span>
-        </div>
-        <div class="tnode-body">
-          <div class="tnode-title-row">
-            <span class="tnode-title">${esc(step.title)}</span>
+      <button type="button" class="tnode compact ${esc(step.state)} ${matchCls}" data-action="select-node" data-kind="step" data-id="${esc(step.id)}" aria-pressed="${isSelected}">
+        <div class="tnode-top">
+          <span class="tnode-title">${esc(step.title)}</span>
+          <span class="tnode-right">
             ${payoff ? `<span class="tnode-payoff">${esc(payoff)}</span>` : ''}
-          </div>
-          <div class="tnode-diffs ${compactCls}">${diffLines}</div>
+            <span class="tnode-tag ${step.state === 'live' ? 'live' : ''}">${step.state === 'live' ? 'LIVE ◆' : 'KEPT'}</span>
+          </span>
         </div>
-        <div class="tnode-foot">
-          <span>${esc(step.date || '—')}</span>
-          <span class="tnode-cta">${isSelected ? 'SELECTED ●' : 'INSPECT ›'}</span>
-        </div>
+        <div class="tnode-chips">${chipsHtml}</div>
       </button>
     `;
   }
 
   function renderBranchNode(br, isSelected, hasNext) {
     const grp = (br.subsystems && br.subsystems[0]) || groupForKnob(br.key);
-    const ready = isReadyRadar(br);
+    const meta = branchStatusMeta(br);
     const payoff = derivePayoff(br, br.state);
     const isMatch = !activeSubsystem || grp === activeSubsystem;
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
-    const tagCls = br.state === 'pruned' ? 'pruned' : ready ? 'ready' : 'blocked';
-    const tagText = br.state === 'pruned' ? '× PRUNED' : ready ? '◇ READY' : br.state === 'radar' ? '◇ BLOCKED' : '◐ TEST';
 
     return `
       <div class="branch-item ${esc(br.state)} ${hasNext ? 'has-next' : ''}">
         <div class="branch-rail" aria-hidden="true"></div>
-        <button type="button" class="tnode ${esc(br.state)} ${ready ? 'ready' : ''} ${matchCls}" data-action="select-node" data-kind="branch" data-id="${esc(br.id)}" aria-pressed="${isSelected}">
-          <div class="tnode-head">
-            <span>${esc(shortGroup(grp))}</span>
-            <span class="tnode-tag ${tagCls}">${tagText}</span>
-          </div>
-          <div class="tnode-body">
-            <div class="tnode-title-row">
-              <span class="tnode-title">${esc(br.title)}</span>
+        <button type="button" class="tnode compact ${esc(br.state)} ${meta.tagCls} ${matchCls}" data-action="select-node" data-kind="branch" data-id="${esc(br.id)}" aria-pressed="${isSelected}">
+          <div class="tnode-top">
+            <span class="tnode-title">${esc(br.title)}</span>
+            <span class="tnode-right">
               ${payoff ? `<span class="tnode-payoff">${esc(payoff)}</span>` : ''}
-            </div>
-            <div class="tnode-diffs">
-              <div class="tnode-diff-line">
-                <span class="tnode-knob">${esc(knobLabel(br.key))}</span>
-                <span class="tnode-val"><span class="old">${esc(br.old || '—')}</span> <span class="arr">→</span> ${esc(br.new || '—')}</span>
-              </div>
-            </div>
+              <span class="tnode-tag ${meta.tagCls}">${meta.tagText}</span>
+            </span>
           </div>
-          <div class="tnode-foot">
-            <span>${esc(br.block ? `Blocked: ${br.block.slice(0, 28)}` : br.date || '—')}</span>
-            <span class="tnode-cta">${isSelected ? 'SELECTED ●' : br.state === 'pruned' ? 'VERDICT ›' : 'DETAILS ›'}</span>
+          <div class="tnode-chips">
+            <span class="tchip" title="${esc(knobLabel(br.key))}: ${esc(br.old || '—')} → ${esc(br.new || '—')}"><span class="tchip-k">${esc(shortGroup(grp))}</span> ${esc(br.new || '—')}</span>
+            ${br.block ? `<span class="tchip tchip-block">Blocked: ${esc(br.block.slice(0, 32))}</span>` : ''}
           </div>
         </button>
       </div>
@@ -477,14 +557,16 @@
                     : 'sup';
             const pressed = interactiveMode === 'family' && selectedNode && selectedNode.id === r.id && selectedNode.kind === r.kind;
             const subTag = r.state === 'pruned'
-              ? 'PRUNED'
+              ? 'REJECTED'
               : isPartialPass
                 ? `${r.pass_rate}`
                 : r.state === 'live'
                   ? 'LIVE'
-                  : Number(r.wall_s) === minWall
-                    ? 'RECORD'
-                    : '';
+                  : r.state === 'testing'
+                    ? 'BENCHMARKED'
+                    : Number(r.wall_s) === minWall
+                      ? 'RECORD'
+                      : '';
             const label = interactiveMode === 'overview'
               ? `${r.family_name} · ${r.title}`
               : r.title;
@@ -515,7 +597,6 @@
     const liveStep = liveStepOf(fam);
     const sel = ensureSelection(fam);
 
-    // Attach branches to their declared parent step (or default to the live head step)
     const byParent = new Map();
     for (const s of steps) byParent.set(s.id, []);
     for (const b of branches) {
@@ -524,34 +605,49 @@
     }
 
     const prunedCount = branches.filter((b) => b.state === 'pruned').length;
-    const radarCount = branches.filter((b) => b.state === 'radar').length;
+    const benchCount = branches.filter((b) => b.state === 'testing').length;
+    const untestedCount = branches.filter((b) => b.state === 'radar').length;
     const hasAnyBranches = branches.length > 0;
     const famBench = [...(fam.benchmarks || [])].sort((a, b) => a.wall_s - b.wall_s);
+
+    const summaryParts = [
+      `${steps.length} kept step${steps.length === 1 ? '' : 's'}`,
+      benchCount ? `${benchCount} benchmarked` : null,
+      untestedCount ? `${untestedCount} untested` : null,
+      prunedCount ? `${prunedCount} rejected` : null,
+    ].filter(Boolean).join(' · ');
 
     return `
       <section class="tree-pane" aria-label="Model lineage tree">
         <div class="pane-head">
-          <div class="pane-title">
-            Lineage Tree · ${steps.length} step${steps.length === 1 ? '' : 's'} · ${prunedCount} pruned · ${radarCount} on radar
-          </div>
+          <div class="pane-title">Lineage Tree · ${esc(summaryParts)}</div>
           <div class="pane-legend">
-            <span class="leg-live">■ LIVE</span>
-            <span class="leg-sup">□ STEP</span>
-            <span class="leg-pruned">× PRUNED</span>
-            <span class="leg-radar">◇ RADAR</span>
+            <span class="leg-live" title="Currently running on your rig">■ LIVE</span>
+            <span class="leg-sup" title="Earlier kept step in your chain">□ KEPT</span>
+            <span class="leg-bench" title="Benchmarked — compare numbers to promote or reject">● BENCHMARKED</span>
+            <span class="leg-radar" title="Available idea — not benchmarked yet">◇ UNTESTED</span>
+            <span class="leg-pruned" title="Tested and rejected">× REJECTED</span>
             ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} ×</button>` : ''}
           </div>
         </div>
+
+        ${hasAnyBranches ? `
+          <div class="tree-col-guide" aria-hidden="true">
+            <span></span>
+            <span>KEPT HISTORY (HOW THIS BUILD EVOLVED)</span>
+            <span>EXPERIMENTS &amp; NEXT IDEAS</span>
+          </div>
+        ` : ''}
 
         <div class="lineage-tree">
           ${steps.map((s, idx) => {
             const attached = byParent.get(s.id) || [];
             const isSel = sel && sel.kind === 'step' && sel.id === s.id;
             return `
-              <div class="tier-row ${hasAnyBranches ? '' : 'no-branches'}">
+              <div class="tier-row ${hasAnyBranches ? '' : 'no-branches'}" data-step-id="${esc(s.id)}">
                 <div class="tier-rail">
                   <div class="tier-wire-top"></div>
-                  <div class="tier-socket ${s.state === 'live' ? 'live' : ''} ${isSel ? 'selected' : ''}">${String(idx + 1).padStart(2, '0')}</div>
+                  <div class="tier-socket ${s.state === 'live' ? 'live' : ''} ${isSel ? 'selected' : ''}" data-socket-step="${esc(s.id)}">${String(idx + 1).padStart(2, '0')}</div>
                   <div class="tier-wire-bot"></div>
                 </div>
                 <div class="tier-main">
@@ -629,121 +725,196 @@
     `;
   }
 
-  function renderInspector(fam) {
+  function renderKnobDiffTable(diffItems) {
+    return `
+      <table class="mtable knob-table">
+        <thead><tr><th>Knob</th><th>Before</th><th>After</th></tr></thead>
+        <tbody>
+          ${diffItems.map(({ key, label, oldV, newV }) => {
+            const help = knobHelp(key);
+            return `
+              <tr class="knob-row-main">
+                <td><strong>${esc(label)}</strong></td>
+                <td>${esc(oldV)}</td>
+                <td>${esc(newV)}</td>
+              </tr>
+              ${help ? `
+                <tr class="knob-row-help">
+                  <td colspan="3">${esc(help)}</td>
+                </tr>
+              ` : ''}
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function renderInspectorInner(fam) {
     const sel = ensureSelection(fam);
     if (!sel) {
-      return `<aside class="inspector"><div class="insp-head"><h2>Select a revision</h2></div></aside>`;
+      return `<div class="insp-head"><h2>Select a revision</h2></div>`;
     }
 
     const isBranch = sel.kind === 'branch';
     const item = isBranch
       ? (fam.branches || []).find((b) => b.id === sel.id)
       : (fam.steps || []).find((s) => s.id === sel.id);
-    if (!item) return `<aside class="inspector"></aside>`;
+    if (!item) return '';
 
     const st = item.state || 'sup';
-    const kickerMap = {
-      live: '■ LIVE REVISION',
-      sup: '□ RECORDED REVISION',
-      pruned: '× PRUNED DEAD END',
-      radar: isReadyRadar(item) ? '◇ ON RADAR · TESTABLE NOW' : '◇ ON RADAR · BLOCKED',
-      testing: '◐ IN TESTING',
-    };
+    const bMeta = isBranch ? branchStatusMeta(item) : null;
+    const kickerText = isBranch
+      ? bMeta.kicker
+      : st === 'live'
+        ? '■ LIVE REVISION'
+        : '□ KEPT REVISION';
+    const statusExplain = isBranch ? bMeta.explain : stepStatusExplain(st);
     const callout = deriveCallout(item, st);
-    const diffRows = isBranch
-      ? [[knobLabel(item.key), item.old || '—', item.new || '—']]
-      : Object.entries(item.changes || {}).map(([k, [o, n]]) => [knobLabel(k), o, n]);
+    const diffItems = isBranch
+      ? [{ key: item.key, label: knobLabel(item.key), oldV: item.old || '—', newV: item.new || '—' }]
+      : Object.entries(item.changes || {}).map(([k, [o, n]]) => ({ key: k, label: knobLabel(k), oldV: o, newV: n }));
     const metrics = item.metrics || [];
     const evidence = item.evidence || [];
     const threadHref = safeUrl(item.thread_url);
     const stepIdx = !isBranch ? (fam.steps || []).indexOf(item) : -1;
-
-    // Show family-level measured live stats ONLY when inspecting the LIVE step and there are real stats
     const showLiveStats = !isBranch && st === 'live' && (fam.stats || []).length > 0;
 
     return `
-      <aside class="inspector" aria-label="Selected revision inspector">
-        <div class="insp-head">
-          <div class="insp-kicker ${esc(st)}">
-            <span>${esc(kickerMap[st] || st.toUpperCase())}</span>
+      <div class="insp-head">
+        <div class="insp-kicker ${esc(isBranch ? bMeta.tagCls : st)}">
+          <span>${esc(kickerText)}</span>
+          <span class="insp-head-right">
             <span>${esc(item.date || '—')}</span>
-          </div>
-          <h2>${esc(item.title)}</h2>
-          <div class="insp-meta">${esc(fam.name)} · ${isBranch ? `Target: ${esc(knobLabel(item.key))}` : `Revision R${String(stepIdx + 1).padStart(2, '0')}`}</div>
+            <button type="button" class="btn insp-close-btn" data-action="close-drawer">Close ×</button>
+          </span>
         </div>
+        <h2>${esc(item.title)}</h2>
+        <div class="insp-meta">${esc(fam.name)} · ${isBranch ? `Target knob: ${esc(knobLabel(item.key))}` : `Revision R${String(stepIdx + 1).padStart(2, '0')}`}</div>
+        <div class="insp-status-note ${esc(isBranch ? bMeta.tagCls : st)}">${esc(statusExplain)}</div>
+      </div>
 
-        ${callout ? `
-          <div class="insp-callout ${esc(st)}">
-            <strong>${esc(callout[0])}</strong>
-            <span>${esc(callout[1])}</span>
-          </div>
-        ` : ''}
+      ${callout ? `
+        <div class="insp-callout ${esc(st)}">
+          <strong>${esc(callout[0])}</strong>
+          <span>${esc(callout[1])}</span>
+        </div>
+      ` : ''}
 
-        ${isBranch && item.block ? `
-          <div class="insp-sec">
-            <div class="insp-block-alert">BLOCKED ON: ${esc(item.block)}</div>
-          </div>
-        ` : ''}
-
+      ${isBranch && item.block ? `
         <div class="insp-sec">
-          <h3>${isBranch ? 'Tested / Candidate Change' : 'Config Changes at This Revision'}</h3>
-          ${diffRows.length
-            ? renderTable(diffRows, ['Knob', 'Before', 'After'])
-            : '<p class="insp-prose">Foundation baseline — no prior diff. Open full snapshot below for complete config.</p>'}
+          <div class="insp-block-alert">BLOCKED ON: ${esc(item.block)}</div>
         </div>
+      ` : ''}
 
-        ${renderHfProvenance(item)}
+      <div class="insp-sec">
+        <h3>${isBranch ? 'What This Experiment Changes' : 'Config Changes at This Revision'}</h3>
+        ${diffItems.length
+          ? renderKnobDiffTable(diffItems)
+          : '<p class="insp-prose">Foundation baseline — starting point for this model family. Open Full Snapshot below to inspect every knob and what it controls.</p>'}
+      </div>
 
-        ${metrics.length ? `
-          <div class="insp-sec">
-            <h3>Measured Results</h3>
-            ${renderTable(metrics, ['Metric', 'Before', 'After'])}
-          </div>
-        ` : ''}
+      ${renderHfProvenance(item)}
 
-        ${showLiveStats ? `
-          <div class="insp-sec">
-            <h3>Live Build Telemetry</h3>
-            ${renderTable(fam.stats.map(([k, v]) => [k, v]), ['Metric', 'Measured'])}
-          </div>
-        ` : ''}
-
+      ${metrics.length ? `
         <div class="insp-sec">
-          <h3>${st === 'pruned' ? 'Verdict' : st === 'radar' ? 'Hypothesis & Context' : 'Why This Change Was Made'}</h3>
-          <p class="insp-prose">${esc(item.why || '—')}</p>
+          <h3>Measured Results</h3>
+          ${renderTable(metrics, ['Metric', 'Before', 'After'])}
         </div>
+      ` : ''}
 
-        ${evidence.length ? `
-          <div class="insp-sec">
-            <h3>Verified Evidence</h3>
-            <ul class="evidence-list">
-              ${evidence.map((ev) => {
-                const href = safeUrl(ev.url);
-                const link = href
-                  ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(ev.url)} ↗</a>`
-                  : `<span>${esc(ev.url)}</span>`;
-                return `<li>${link}${ev.note ? `<br>${esc(ev.note)}` : ''}</li>`;
-              }).join('')}
-            </ul>
-          </div>
+      ${showLiveStats ? `
+        <div class="insp-sec">
+          <h3>Live Build Telemetry</h3>
+          ${renderTable(fam.stats.map(([k, v]) => [k, v]), ['Metric', 'Measured'])}
+        </div>
+      ` : ''}
+
+      <div class="insp-sec">
+        <h3>${st === 'pruned' ? 'Why It Was Rejected' : st === 'radar' ? 'What It Is & Why Watch It' : st === 'testing' ? 'Benchmark Takeaways' : 'Why This Change Was Kept'}</h3>
+        <p class="insp-prose">${esc(item.why || '—')}</p>
+      </div>
+
+      ${evidence.length ? `
+        <div class="insp-sec">
+          <h3>Verified Evidence</h3>
+          <ul class="evidence-list">
+            ${evidence.map((ev) => {
+              const href = safeUrl(ev.url);
+              const link = href
+                ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(ev.url)} ↗</a>`
+                : `<span>${esc(ev.url)}</span>`;
+              return `<li>${link}${ev.note ? `<br>${esc(ev.note)}` : ''}</li>`;
+            }).join('')}
+          </ul>
+        </div>
+      ` : ''}
+
+      <div class="insp-actions">
+        ${!isBranch ? `
+          <button type="button" class="btn primary" data-action="open-spec" data-step="${esc(item.id)}">
+            <span>Inspect Full Snapshot @ R${String(stepIdx + 1).padStart(2, '0')}</span>
+            <span>↗</span>
+          </button>
         ` : ''}
+        ${threadHref ? `
+          <a class="btn" href="${esc(threadHref)}" target="_blank" rel="noopener noreferrer">
+            <span>${threadHref.startsWith('t3-thread:') ? 'Discussed in T3' : 'Discussion Thread'}</span>
+            <span>↗</span>
+          </a>
+        ` : ''}
+      </div>
+    `;
+  }
 
-        <div class="insp-actions">
-          ${!isBranch ? `
-            <button type="button" class="btn primary" data-action="open-spec" data-step="${esc(item.id)}">
-              <span>Inspect Full Snapshot @ R${String(stepIdx + 1).padStart(2, '0')}</span>
-              <span>↗</span>
-            </button>
-          ` : ''}
-          ${threadHref ? `
-            <a class="btn" href="${esc(threadHref)}" target="_blank" rel="noopener noreferrer">
-              <span>${threadHref.startsWith('t3-thread:') ? 'Discussed in T3' : 'Discussion Thread'}</span>
-              <span>↗</span>
-            </a>
-          ` : ''}
-        </div>
+  function renderInspector(fam) {
+    return `
+      <div class="drawer-backdrop ${drawerOpen ? 'open' : ''}" data-action="close-drawer"></div>
+      <aside class="inspector ${drawerOpen ? 'open' : ''}" id="inspector-pane" aria-label="Selected revision inspector">
+        ${renderInspectorInner(fam)}
       </aside>
     `;
+  }
+
+  function updateSelectionInPlace() {
+    const fam = currentFamily();
+    if (!fam || viewMode !== 'family') {
+      render();
+      return;
+    }
+    const sel = ensureSelection(fam);
+    if (!sel) return;
+
+    // Update pressed state on every tree node and benchmark bar WITHOUT rebuilding .tree-pane (zero scroll jump!)
+    document.querySelectorAll('.tree-pane [data-action="select-node"]').forEach((el) => {
+      const match = el.dataset.kind === sel.kind && el.dataset.id === sel.id;
+      el.setAttribute('aria-pressed', String(match));
+      const cta = el.querySelector('.tnode-cta');
+      if (cta) {
+        if (match) {
+          cta.textContent = 'SELECTED ●';
+        } else if (el.dataset.kind === 'step') {
+          cta.textContent = 'INSPECT ›';
+        } else {
+          const br = (fam.branches || []).find((b) => b.id === el.dataset.id);
+          cta.textContent = br ? branchStatusMeta(br).cta : 'DETAILS ›';
+        }
+      }
+    });
+
+    document.querySelectorAll('.tier-socket[data-socket-step]').forEach((sock) => {
+      const match = sel.kind === 'step' && sock.dataset.socketStep === sel.id;
+      sock.classList.toggle('selected', match);
+    });
+
+    const insp = $('#inspector-pane');
+    if (insp) {
+      insp.innerHTML = renderInspectorInner(fam);
+      insp.scrollTop = 0;
+      insp.classList.toggle('open', drawerOpen);
+    }
+    const bd = $('.drawer-backdrop');
+    if (bd) bd.classList.toggle('open', drawerOpen);
   }
 
   function renderOverview() {
@@ -754,13 +925,14 @@
     const okCnt = okSourceCount();
     const totSrc = (STATUS?.sources || []).length;
 
-    const allRadars = [];
+    const allCandidates = [];
     for (const f of DATA.families || []) {
       for (const b of f.branches || []) {
-        if (b.state === 'radar') allRadars.push({ fam: f, br: b });
+        if (b.state === 'testing' || b.state === 'radar') allCandidates.push({ fam: f, br: b });
       }
     }
-    allRadars.sort((a, b) => Number(isReadyRadar(b.br)) - Number(isReadyRadar(a.br)));
+    const rank = (b) => (b.state === 'testing' ? 2 : isUntestedRunnable(b) ? 1 : 0);
+    allCandidates.sort((a, b) => rank(b.br) - rank(a.br));
 
     return `
       <div class="overview-page">
@@ -771,19 +943,19 @@
             <span class="kpi-note">${standbys.length} standby tucked in rail</span>
           </div>
           <div class="kpi-tile">
-            <span class="kpi-lbl">Testable now</span>
-            <span class="kpi-val green">${totalRadarReady()}</span>
-            <span class="kpi-note">${allRadars.length} total on radar</span>
+            <span class="kpi-lbl">Benchmarked</span>
+            <span class="kpi-val warn">${totalBenchmarkedBranches()}</span>
+            <span class="kpi-note">Measured · awaiting promote/reject</span>
           </div>
           <div class="kpi-tile">
-            <span class="kpi-lbl">Pruned dead ends</span>
+            <span class="kpi-lbl">Untested ideas</span>
+            <span class="kpi-val green">${totalUntestedRunnable()}</span>
+            <span class="kpi-note">${DATA.counts?.on_radar || 0} total on radar</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-lbl">Rejected</span>
             <span class="kpi-val danger">${DATA.counts?.pruned || 0}</span>
             <span class="kpi-note">Kept as taste memory</span>
-          </div>
-          <div class="kpi-tile">
-            <span class="kpi-lbl">Router drift</span>
-            <span class="kpi-val ${(DATA.counts?.config_drifts || 0) > 0 ? 'warn' : 'green'}">${DATA.counts?.config_drifts || 0}</span>
-            <span class="kpi-note">Checked vs profile-router</span>
           </div>
           <div class="kpi-tile">
             <span class="kpi-lbl">Watchlist sources</span>
@@ -808,6 +980,7 @@
               ${actives.map((f) => {
                 const previewKeys = (f.overview_keys || ['base', 'quant', 'build', 'context']).slice(0, 4);
                 const rCnt = (f.branches || []).filter((b) => b.state === 'radar').length;
+                const tCnt = (f.branches || []).filter((b) => b.state === 'testing').length;
                 const pCnt = (f.branches || []).filter((b) => b.state === 'pruned').length;
                 return `
                   <button type="button" class="active-card" data-action="choose" data-id="${esc(f.id)}">
@@ -825,7 +998,7 @@
                       `).join('')}
                     </div>
                     <div class="active-card-foot">
-                      <span>${(f.steps || []).length} step${(f.steps || []).length === 1 ? '' : 's'} · ${pCnt} pruned · ${rCnt} radar</span>
+                      <span>${(f.steps || []).length} kept · ${tCnt} benchmarked · ${rCnt} untested · ${pCnt} rejected</span>
                       <span class="cta">OPEN LINEAGE →</span>
                     </div>
                   </button>
@@ -836,27 +1009,27 @@
 
           <section class="ov-col">
             <div class="pane-head">
-              <span class="pane-title">Radar Queue (${allRadars.length})</span>
-              <span class="pane-legend">READY TO TEST FIRST</span>
+              <span class="pane-title">Decision &amp; Idea Queue (${allCandidates.length})</span>
+              <span class="pane-legend">BENCHMARKED FIRST</span>
             </div>
             <div class="queue-list">
-              ${allRadars.length ? allRadars.map(({ fam, br }) => {
-                const ready = isReadyRadar(br);
+              ${allCandidates.length ? allCandidates.map(({ fam, br }) => {
+                const meta = branchStatusMeta(br);
                 return `
-                  <button type="button" class="queue-card ${ready ? '' : 'blocked'}" data-action="jump-node" data-family="${esc(fam.id)}" data-kind="branch" data-id="${esc(br.id)}">
+                  <button type="button" class="queue-card ${meta.tagCls}" data-action="jump-node" data-family="${esc(fam.id)}" data-kind="branch" data-id="${esc(br.id)}">
                     <div class="queue-card-top">
                       <span>${esc(fam.name)} · ${esc(knobLabel(br.key))}</span>
-                      <span class="tnode-tag ${ready ? 'ready' : 'blocked'}">${ready ? '◇ READY TO TEST' : '◇ BLOCKED'}</span>
+                      <span class="tnode-tag ${meta.tagCls}">${meta.tagText}</span>
                     </div>
                     <div class="queue-card-title">${esc(br.title)}</div>
                     <div class="queue-card-meta">${esc(br.old || '—')} → ${esc(br.new || '—')}</div>
                     <div class="active-card-foot">
-                      <span>${esc(br.block ? `Blocked: ${br.block}` : br.stage || 'Ready')}</span>
+                      <span>${esc(br.block ? `Blocked: ${br.block}` : br.wall_s != null ? `Measured: ${br.wall_s} s` : br.stage || 'Not benchmarked yet')}</span>
                       <span class="cta">INSPECT →</span>
                     </div>
                   </button>
                 `;
-              }).join('') : '<p class="insp-prose">No candidates currently on radar.</p>'}
+              }).join('') : '<p class="insp-prose">No experiments or ideas in queue.</p>'}
             </div>
           </section>
         </div>
@@ -879,7 +1052,7 @@
             <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
           <div class="modal-sub">
-            Complete inherited configuration snapshot · Orange rows changed at this revision · ${na.size} inapplicable knobs omitted.
+            Complete inherited configuration snapshot · Orange rows changed at this revision · Plain-English guide included under every knob · ${na.size} inapplicable knobs omitted.
           </div>
           <div class="modal-body">
             <div class="spec-grid">
@@ -889,12 +1062,18 @@
                 return `
                   <div class="spec-group">
                     <h3>${esc(gtitle)}</h3>
-                    ${visible.map(([k, lbl]) => `
-                      <div class="spec-row ${changedKeys.has(k) ? 'changed' : ''}">
-                        <span>${esc(lbl)}</span>
-                        <span>${esc(cfg[k] ?? '—')}</span>
-                      </div>
-                    `).join('')}
+                    ${visible.map(([k, lbl]) => {
+                      const help = knobHelp(k);
+                      return `
+                        <div class="spec-row ${changedKeys.has(k) ? 'changed' : ''}">
+                          <div class="spec-row-top">
+                            <span>${esc(lbl)}</span>
+                            <span>${esc(cfg[k] ?? '—')}</span>
+                          </div>
+                          ${help ? `<div class="spec-row-help">${esc(help)}</div>` : ''}
+                        </div>
+                      `;
+                    }).join('')}
                   </div>
                 `;
               }).join('')}
@@ -924,7 +1103,7 @@
               <div class="score-box"><strong>${esc(sc.pitches_made ?? 0)}</strong><span>Pitches</span></div>
               <div class="score-box"><strong>${esc(sc.pitches_accepted ?? 0)}</strong><span>Accepted</span></div>
               <div class="score-box"><strong>${esc(sc.shipped_live ?? 0)}</strong><span>Shipped live</span></div>
-              <div class="score-box"><strong>${esc(sc.pruned_after_test ?? 0)}</strong><span>Pruned</span></div>
+              <div class="score-box"><strong>${esc(sc.pruned_after_test ?? 0)}</strong><span>Rejected</span></div>
             </div>
             <div class="health-grid">
               ${sources.map((s) => {
@@ -957,11 +1136,11 @@
       <footer class="status" role="status">
         <span>■ AZIMUTH</span>
         <span class="sep">│</span>
-        <span>${esc(prov)}</span>
-        <span class="sep">│</span>
-        <span>${DATA.counts?.live || 0} LIVE · ${DATA.counts?.on_radar || 0} RADAR · ${DATA.counts?.config_drifts || 0} DRIFT</span>
+        <span class="status-prov">${esc(prov)}</span>
+        <span class="sep status-prov">│</span>
+        <span>${DATA.counts?.live || 0} LIVE · ${totalBenchmarkedBranches()} BENCHMARKED · ${DATA.counts?.on_radar || 0} UNTESTED · ${DATA.counts?.config_drifts || 0} DRIFT</span>
         <span class="status-right">
-          <span>EVERYTHING IS A HYPOTHESIS.</span>
+          <span class="status-motto">EVERYTHING IS A HYPOTHESIS.</span>
           <button type="button" class="status-btn" data-action="open-health">HEALTH ↗</button>
         </span>
       </footer>
@@ -996,7 +1175,12 @@
     $('#overlay').innerHTML = '';
   }
 
-  function render() {
+  function render(opts = {}) {
+    const preserveScroll = Boolean(opts.preserveScroll);
+    const prevTreeScroll = preserveScroll ? ($('.tree-pane')?.scrollTop ?? 0) : 0;
+    const prevRailScroll = preserveScroll ? ($('.rail-scroll')?.scrollTop ?? 0) : 0;
+    const prevLoadoutScroll = preserveScroll ? ($('.loadout-bar')?.scrollLeft ?? 0) : 0;
+
     if (treeError || !DATA) {
       renderErrorScreen(treeError || 'No data returned from /api/tree.json');
       return;
@@ -1032,6 +1216,15 @@
         ${renderStatusBar()}
       </div>
     `;
+
+    if (preserveScroll) {
+      const tp = $('.tree-pane');
+      if (tp) tp.scrollTop = prevTreeScroll;
+      const rs = $('.rail-scroll');
+      if (rs) rs.scrollTop = prevRailScroll;
+      const lb = $('.loadout-bar');
+      if (lb) lb.scrollLeft = prevLoadoutScroll;
+    }
     renderOverlay();
   }
 
@@ -1100,6 +1293,8 @@
       viewMode = 'overview';
       activeSubsystem = null;
       openModal = null;
+      drawerOpen = false;
+      mobileMenuOpen = false;
       render();
     } else if (action === 'choose') {
       viewMode = 'family';
@@ -1107,24 +1302,46 @@
       selectedNode = null;
       activeSubsystem = null;
       openModal = null;
+      drawerOpen = false;
+      mobileMenuOpen = false;
       render();
     } else if (action === 'select-node') {
       selectedNode = { kind: btn.dataset.kind, id: btn.dataset.id };
-      render();
+      if (isNarrowViewport()) drawerOpen = true;
+      updateSelectionInPlace();
     } else if (action === 'jump-node') {
       viewMode = 'family';
       focusId = btn.dataset.family;
       selectedNode = { kind: btn.dataset.kind, id: btn.dataset.id };
       activeSubsystem = null;
       openModal = null;
+      mobileMenuOpen = false;
+      drawerOpen = isNarrowViewport();
       render();
     } else if (action === 'filter-sub') {
       const grp = btn.dataset.group;
       activeSubsystem = activeSubsystem === grp ? null : grp;
-      render();
+      render({ preserveScroll: true });
     } else if (action === 'clear-filter') {
       activeSubsystem = null;
-      render();
+      render({ preserveScroll: true });
+    } else if (action === 'close-drawer') {
+      drawerOpen = false;
+      const insp = $('#inspector-pane');
+      if (insp) insp.classList.remove('open');
+      const bd = $('.drawer-backdrop');
+      if (bd) bd.classList.remove('open');
+    } else if (action === 'toggle-mobile-menu') {
+      mobileMenuOpen = !mobileMenuOpen;
+      const rail = $('.rail');
+      if (rail) rail.classList.toggle('mobile-open', mobileMenuOpen);
+      const toggle = $('.mobile-menu-btn');
+      if (toggle) {
+        const curFam = currentFamily();
+        const activeLabel = viewMode === 'overview' ? 'Overview & Queue' : (curFam?.name || 'Models');
+        toggle.textContent = mobileMenuOpen ? 'Close ×' : `${activeLabel} ▾`;
+        toggle.setAttribute('aria-expanded', String(mobileMenuOpen));
+      }
     } else if (action === 'open-spec') {
       openModal = { kind: 'spec', stepId: btn.dataset.step || null };
       renderOverlay();
@@ -1139,15 +1356,26 @@
 
   document.addEventListener('keydown', (ev) => {
     if (ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
-    if (ev.key === 'Escape' && openModal) {
-      openModal = null;
-      renderOverlay();
-      return;
+    if (ev.key === 'Escape') {
+      if (openModal) {
+        openModal = null;
+        renderOverlay();
+        return;
+      }
+      if (drawerOpen) {
+        drawerOpen = false;
+        const insp = $('#inspector-pane');
+        if (insp) insp.classList.remove('open');
+        const bd = $('.drawer-backdrop');
+        if (bd) bd.classList.remove('open');
+        return;
+      }
     }
     if (openModal || !DATA) return;
     if (ev.key === '0') {
       viewMode = 'overview';
       activeSubsystem = null;
+      drawerOpen = false;
       render();
     } else if (/^[1-9]$/.test(ev.key)) {
       const idx = Number(ev.key) - 1;
@@ -1157,6 +1385,7 @@
         focusId = actives[idx].id;
         selectedNode = null;
         activeSubsystem = null;
+        drawerOpen = false;
         render();
       }
     } else if (ev.key === 'f' && viewMode === 'family') {
