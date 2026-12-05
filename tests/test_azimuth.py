@@ -364,6 +364,90 @@ class TestLineageCompiler(unittest.TestCase):
             prio = [i for i in intake["items"] if i["priority"]][0]
             self.assertEqual(sorted(prio["priority_hits"]), ["dflash2", "qwen4"])
 
+    def test_hf_lineage_walk_quant_and_drift_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db = root / "state.db"
+            conn = collector.init_db(db)
+
+            fake_api = {
+                "Org/Derived-35B": {
+                    "id": "Org/Derived-35B",
+                    "cardData": {
+                        "base_model": ["Upstream/Base-35B"],
+                        "base_model_relation": "finetune",
+                        "license": "apache-2.0",
+                        "tags": ["derisked", "bf16", "dwm"],
+                    },
+                    "tags": ["base_model:finetune:Upstream/Base-35B", "derisked", "dwm"],
+                    "siblings": [{"rfilename": "model-00001-of-00002.safetensors"}, {"rfilename": "model-00002-of-00002.safetensors"}],
+                },
+                "Upstream/Base-35B": {
+                    "id": "Upstream/Base-35B",
+                    "cardData": {"license": "apache-2.0", "tags": ["bf16"]},
+                    "tags": ["license:apache-2.0"],
+                    "siblings": [{"rfilename": "model-00001-of-00004.safetensors"}],
+                },
+            }
+            fake_readmes = {
+                "Org/Derived-35B": "---\nlicense: apache-2.0\n---\n# Derived-35B\n**Domain weight modified derivative of Upstream/Base-35B with refusals removed.**\n",
+                "Upstream/Base-35B": "# Base-35B\nBase open-weights 35B MoE model checkpoint for coding and reasoning.\n",
+            }
+
+            def fake_get_json(url, etag=None, headers=None, user_agent=""):
+                for rid, payload in fake_api.items():
+                    if url.endswith(rid):
+                        return 200, payload, '"e1"'
+                raise RuntimeError("HTTP 404")
+
+            def fake_get_text(url, user_agent="", max_bytes=12288):
+                for rid, txt in fake_readmes.items():
+                    if rid in url:
+                        return txt
+                return None
+
+            lineage = {
+                "version": 1,
+                "families": [
+                    {
+                        "id": "f1",
+                        "name": "Derived 35B",
+                        "desc": "Test",
+                        "base_config": {"base": "Base-35B"},
+                        "steps": [
+                            {"id": "s1", "title": "Upstream", "state": "sup", "hf_repo": "Upstream/Base-35B"},
+                            {"id": "s2", "title": "Derived", "state": "live", "hf_repo": "Org/Derived-35B"},
+                        ],
+                    }
+                ],
+            }
+
+            with mock.patch.object(collector, "http_get_json", side_effect=fake_get_json), \
+                 mock.patch.object(collector, "http_get_text", side_effect=fake_get_text):
+                hf_map = collector.resolve_hf_lineage_map(conn, lineage, skip_network=False)
+
+            # Cached offline resolution (--skip-network) should return the exact same chain!
+            hf_map_cached = collector.resolve_hf_lineage_map(conn, lineage, skip_network=True)
+            conn.close()
+
+            self.assertEqual(hf_map, hf_map_cached)
+            chain = hf_map["Org/Derived-35B"]
+            self.assertEqual([h["repo_id"] for h in chain], ["Upstream/Base-35B", "Org/Derived-35B"])
+            self.assertEqual(chain[0]["relation"], "root")
+            self.assertEqual(chain[1]["relation"], "finetune")
+            self.assertIn("refusals removed", chain[1]["summary"])
+            self.assertEqual(chain[1]["quant"]["formats"], ["safetensors"])
+            self.assertEqual(chain[1]["quant"]["weight_files"], 2)
+
+            # Because base_config.base still says "Base-35B" instead of "Derived-35B", drift should trigger!
+            tree_drift = collector.build_tree_json(root, root, {"rig": {}}, lineage, hf_lineage_map=hf_map)
+            self.assertTrue(any("HF lineage mismatch" in d for d in tree_drift["families"][0]["config_drift"]))
+
+            # Once s2 updates base to "Derived-35B", drift clears cleanly!
+            lineage["families"][0]["steps"][1]["set"] = {"base": "Derived-35B"}
+            tree_clean = collector.build_tree_json(root, root, {"rig": {}}, lineage, hf_lineage_map=hf_map)
+            self.assertEqual(tree_clean["families"][0]["config_drift"], [])
+
     def test_examples_compile_strictly(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "out"

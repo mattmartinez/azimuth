@@ -64,12 +64,14 @@ families:
         title: "Stock Q4"
         state: sup
         date: "2026-12-03"
+        hf_repo: "unsloth/Qwen4-35B-A3B-GGUF"
         workbench_id: "qwen4-35b-stock-q4km"
         why: "Baseline run on stock GGUF Q4_K_M established pass accuracy before engine and cache tuning."
       - id: s2
         title: "Native engine"
         state: sup
         date: "2026-12-04"
+        hf_repo: "WaveCut/Qwen4-35B-A3B-UD-Q4_K_M-NInfer-v3"
         set:
           quant: "Q4Q5 + Q8"
           format: "ninfer v3"
@@ -192,6 +194,7 @@ families:
         title: "Baseline 256K"
         state: live
         date: "2026-12-01"
+        hf_repo: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF"
         why: "Dense 27B ternary weights plus 256K rk8v4 KV cache fit entirely inside 16 GB VRAM."
 
   - id: laptop-mlx

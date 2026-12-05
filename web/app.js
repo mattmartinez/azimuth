@@ -282,11 +282,18 @@
     const vals = fam.values || {};
     const na = new Set(fam.na || []);
 
+    const hfChain = fam.hf_lineage || [];
+    const hfLeaf = hfChain.length ? hfChain[hfChain.length - 1] : null;
+    const hfRoot = hfChain.length > 1 ? hfChain[0] : null;
+    const modelSub = hfRoot
+      ? `from ${hfRoot.repo_id.split('/').pop()} · ${[vals.quant, vals.format].filter((x) => x && x !== 'none').join(' ')}`
+      : [vals.quant, vals.format].filter((x) => x && x !== 'none').join(' · ');
+
     const slotDefs = [
       {
         group: 'Model & weights',
-        val: vals.base || '—',
-        sub: [vals.quant, vals.format].filter((x) => x && x !== 'none').join(' · '),
+        val: hfLeaf ? hfLeaf.repo_id : (vals.base || '—'),
+        sub: modelSub,
       },
       {
         group: 'Engine',
@@ -565,6 +572,52 @@
     `;
   }
 
+  function renderHfProvenance(item) {
+    const chain = item?.hf_lineage || [];
+    const repo = item?.hf_repo;
+    if (!chain.length && !repo) return '';
+
+    const leaf = chain.length ? chain[chain.length - 1] : null;
+    const hopsHtml = chain.length
+      ? chain.map((hop) => {
+          const href = safeUrl(hop.url);
+          const q = hop.quant || {};
+          const metaParts = [];
+          if ((q.schemes || []).length) metaParts.push(q.schemes.slice(0, 4).join('/'));
+          if ((q.formats || []).length) metaParts.push(q.formats.join('+'));
+          if (q.weight_files) metaParts.push(`${q.weight_files} files`);
+          if (hop.license) metaParts.push(hop.license);
+          if ((hop.tags || []).length) metaParts.push(hop.tags.slice(0, 4).join(' · '));
+          const link = href
+            ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(hop.repo_id)} ↗</a>`
+            : `<span>${esc(hop.repo_id)}</span>`;
+          return `
+            <div class="hf-hop">
+              <div class="hf-hop-rail" aria-hidden="true">
+                <span class="hf-hop-dot"></span>
+                <span class="hf-hop-line"></span>
+              </div>
+              <div class="hf-hop-body">
+                <div class="hf-hop-top">
+                  ${link}
+                  <span class="hf-hop-rel">${esc(hop.relation || 'model')}</span>
+                </div>
+                ${metaParts.length ? `<div class="hf-hop-meta">${esc(metaParts.join(' · '))}</div>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')
+      : `<div class="hf-hop-top"><a href="${esc(safeUrl(`https://huggingface.co/${repo}`) || '#')}" target="_blank" rel="noopener noreferrer">${esc(repo)} ↗</a><span class="hf-hop-rel">hf repo</span></div>`;
+
+    return `
+      <div class="insp-sec">
+        <h3>Hugging Face Lineage &amp; Quant</h3>
+        <div class="hf-chain">${hopsHtml}</div>
+        ${leaf?.summary ? `<div class="hf-summary">${esc(leaf.summary)}</div>` : ''}
+      </div>
+    `;
+  }
+
   function renderTable(rows, headers) {
     return `
       <table class="mtable">
@@ -638,6 +691,8 @@
             ? renderTable(diffRows, ['Knob', 'Before', 'After'])
             : '<p class="insp-prose">Foundation baseline — no prior diff. Open full snapshot below for complete config.</p>'}
         </div>
+
+        ${renderHfProvenance(item)}
 
         ${metrics.length ? `
           <div class="insp-sec">
@@ -760,6 +815,9 @@
                       <h3>${esc(f.name)}</h3>
                       <span class="active-card-role">${f.host_role === 'laptop' ? 'COMPANION' : 'WORKSTATION'}</span>
                     </div>
+                    ${(f.hf_lineage || []).length ? `
+                      <div class="ov-hf-chain">HF: ${f.hf_lineage.map((h) => esc(h.repo_id)).join(' <span>→</span> ')}</div>
+                    ` : ''}
                     <div class="active-card-summary">${esc(f.summary)}</div>
                     <div class="active-card-specs">
                       ${previewKeys.map((k) => `

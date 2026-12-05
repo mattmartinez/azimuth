@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -162,6 +163,18 @@ def init_db(db_path: Path) -> sqlite3.Connection:
         );
         CREATE INDEX IF NOT EXISTS idx_items_triaged ON items(triaged, first_seen);
         CREATE INDEX IF NOT EXISTS idx_items_source ON items(source_id, first_seen);
+        CREATE TABLE IF NOT EXISTS hf_models (
+            repo_id TEXT PRIMARY KEY,
+            etag TEXT,
+            fetched_at TEXT NOT NULL,
+            base_models_json TEXT NOT NULL DEFAULT '[]',
+            relation TEXT,
+            license TEXT,
+            pipeline_tag TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            quant_info_json TEXT NOT NULL DEFAULT '{}',
+            summary TEXT
+        );
         """
     )
     conn.commit()
@@ -334,6 +347,386 @@ def fetch_hf_org(
             }
         )
     return status, out, new_etag
+
+
+HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+HF_URL_RE = re.compile(r"^https?://huggingface\.co/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(?:/|$|\?)")
+QUANT_SCHEME_RE = re.compile(
+    r"\b(UD-[A-Z0-9_]+|IQ\d_[A-Z0-9]+|Q\d_[A-Z0-9_]+|PQ\d_\d|PTQ\d_\d|NVFP4|MXFP8|FP8|BF16|FP16|EXL3|AWQ|GPTQ)\b",
+    re.IGNORECASE,
+)
+SIGNAL_TAGS = {
+    "abliterated",
+    "uncensored",
+    "derisked",
+    "dwm",
+    "baked-weights",
+    "lora",
+    "adapter",
+    "ternary",
+    "2-bit",
+    "4-bit",
+    "mtp",
+    "dspark",
+    "loop-transformer",
+    "exl3",
+    "mlx",
+    "gguf",
+    "ninfer",
+}
+
+
+def http_get_text(
+    url: str,
+    user_agent: str = DEFAULT_USER_AGENT,
+    max_bytes: int = 12288,
+) -> str | None:
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            return resp.read(max_bytes).decode("utf-8", errors="replace")
+    except Exception:
+        return None
+
+
+def extract_readme_summary(readme: str | None) -> str:
+    """Extract the first clean descriptive paragraph from a Hugging Face README.md."""
+    if not readme:
+        return ""
+    text = readme.strip()
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) == 3:
+            text = parts[2]
+    # Remove noisy HTML containers (tables, badges, sub-banners, headings, nav <p>)
+    text = re.sub(r"<(table|script|style|sub|h[1-6])[\s\S]*?</\1>", "\n\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text).replace("\u00a0", " ")
+
+    # Group into markdown paragraphs so soft-wrapped sentences stay intact
+    blocks = re.split(r"\n\s*\n", text)
+    for blk in blocks:
+        kept_lines = []
+        for raw_line in blk.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith(("#", "```", "|", "![", "[![", "---", "***", ">")):
+                continue
+            kept_lines.append(line)
+        if not kept_lines:
+            continue
+        clean = " ".join(kept_lines)
+        clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", clean)
+        clean = re.sub(r"[*_`]+", "", clean)
+        clean = re.sub(r"\s+", " ", clean).strip()
+        if len(clean) < 40:
+            continue
+        # Skip link navigation strips ("Demo | Examples | Docs" or "A · B · C · D")
+        if clean.count(" | ") >= 2 or (clean.count(" · ") >= 3 and len(clean) < 160):
+            continue
+        # Skip ALL-CAPS decorative banners
+        letters = [c for c in clean if c.isalpha()]
+        if letters and sum(1 for c in letters if c.isupper()) / len(letters) > 0.78:
+            continue
+        return clean[:320].rstrip()
+    return ""
+
+
+def extract_hf_quant_info(meta: dict[str, Any]) -> dict[str, Any]:
+    """Derive weight formats, quant schemes, file counts, and key tags from HF model metadata."""
+    siblings = meta.get("siblings") or []
+    card = meta.get("cardData") or {}
+    all_tags = list(meta.get("tags") or []) + list(card.get("tags") or [])
+    repo_id = str(meta.get("id") or meta.get("modelId") or "")
+
+    formats: list[str] = []
+    schemes: list[str] = []
+    weight_files = 0
+    sample_files: list[str] = []
+
+    def add_unique(lst: list[str], val: str) -> None:
+        if val not in lst:
+            lst.append(val)
+
+    for s in siblings:
+        fn = str(s.get("rfilename") or "")
+        low = fn.lower()
+        if low.endswith(".gguf"):
+            add_unique(formats, "GGUF")
+            weight_files += 1
+            if len(sample_files) < 6:
+                sample_files.append(fn)
+        elif low.endswith(".ninfer"):
+            add_unique(formats, "NInfer")
+            weight_files += 1
+            if len(sample_files) < 6:
+                sample_files.append(fn)
+        elif low.endswith(".safetensors"):
+            add_unique(formats, "safetensors")
+            weight_files += 1
+        for m in QUANT_SCHEME_RE.findall(fn):
+            add_unique(schemes, m.upper() if len(m) <= 6 else m)
+
+    tag_blob = " ".join([repo_id] + [str(t) for t in all_tags])
+    for m in QUANT_SCHEME_RE.findall(tag_blob):
+        add_unique(schemes, m.upper() if len(m) <= 6 else m)
+
+    low_tags = {str(t).lower() for t in all_tags}
+    if "exl3" in low_tags or "exl3" in repo_id.lower():
+        add_unique(formats, "EXL3")
+    if "mlx" in low_tags or "mlx" in repo_id.lower():
+        add_unique(formats, "MLX")
+    if "gguf" in low_tags:
+        add_unique(formats, "GGUF")
+    if "ninfer" in low_tags:
+        add_unique(formats, "NInfer")
+
+    key_tags = sorted(t for t in low_tags if t in SIGNAL_TAGS)
+    return {
+        "formats": formats[:6],
+        "schemes": schemes[:10],
+        "weight_files": weight_files,
+        "sample_files": sample_files,
+        "key_tags": key_tags,
+    }
+
+
+def _parse_hf_base_models(meta: dict[str, Any]) -> tuple[list[str], str | None]:
+    """Return ordered direct parent repo IDs and base_model_relation from HF API payload."""
+    card = meta.get("cardData") or {}
+    raw_bm = card.get("base_model")
+    parents: list[str] = []
+    if isinstance(raw_bm, str) and HF_REPO_RE.match(raw_bm.strip()):
+        parents.append(raw_bm.strip())
+    elif isinstance(raw_bm, list):
+        for item in raw_bm:
+            if isinstance(item, str) and HF_REPO_RE.match(item.strip()):
+                p = item.strip()
+                if p not in parents:
+                    parents.append(p)
+
+    relation = card.get("base_model_relation")
+    if isinstance(relation, str):
+        relation = relation.strip().lower() or None
+    else:
+        relation = None
+
+    for tag in meta.get("tags") or []:
+        t = str(tag)
+        if t.startswith("base_model:"):
+            parts = t.split(":")
+            if len(parts) == 3:
+                rel_tag, parent_id = parts[1].strip().lower(), parts[2].strip()
+                if HF_REPO_RE.match(parent_id) and parent_id not in parents:
+                    parents.append(parent_id)
+                if not relation and rel_tag:
+                    relation = rel_tag
+            elif len(parts) == 2:
+                parent_id = parts[1].strip()
+                if HF_REPO_RE.match(parent_id) and parent_id not in parents:
+                    parents.append(parent_id)
+    return parents, relation
+
+
+def fetch_hf_model_record(
+    conn: sqlite3.Connection,
+    repo_id: str,
+    skip_network: bool,
+    user_agent: str = DEFAULT_USER_AGENT,
+) -> dict[str, Any] | None:
+    """Fetch and cache a single Hugging Face model card + quant metadata in SQLite."""
+    row = conn.execute("SELECT * FROM hf_models WHERE repo_id = ?", (repo_id,)).fetchone()
+    if skip_network:
+        if not row:
+            return None
+        return {
+            "repo_id": row["repo_id"],
+            "url": f"https://huggingface.co/{row['repo_id']}",
+            "base_models": json.loads(row["base_models_json"] or "[]"),
+            "relation": row["relation"],
+            "license": row["license"],
+            "pipeline_tag": row["pipeline_tag"],
+            "tags": json.loads(row["tags_json"] or "[]"),
+            "quant": json.loads(row["quant_info_json"] or "{}"),
+            "summary": row["summary"] or "",
+        }
+
+    etag = row["etag"] if row else None
+    api_url = f"https://huggingface.co/api/models/{urllib.parse.quote(repo_id, safe='/')}"
+    try:
+        status, meta, new_etag = http_get_json(api_url, etag=etag, user_agent=user_agent)
+        if status == 304 and row:
+            return {
+                "repo_id": row["repo_id"],
+                "url": f"https://huggingface.co/{row['repo_id']}",
+                "base_models": json.loads(row["base_models_json"] or "[]"),
+                "relation": row["relation"],
+                "license": row["license"],
+                "pipeline_tag": row["pipeline_tag"],
+                "tags": json.loads(row["tags_json"] or "[]"),
+                "quant": json.loads(row["quant_info_json"] or "{}"),
+                "summary": row["summary"] or "",
+            }
+        if not isinstance(meta, dict):
+            return None
+
+        parents, relation = _parse_hf_base_models(meta)
+        card = meta.get("cardData") or {}
+        lic = card.get("license")
+        if isinstance(lic, list):
+            lic = ", ".join(str(x) for x in lic if x)
+        lic_str = str(lic) if lic else None
+        pipeline_tag = meta.get("pipeline_tag") or card.get("pipeline_tag")
+        quant_info = extract_hf_quant_info(meta)
+
+        readme_url = f"https://huggingface.co/{urllib.parse.quote(repo_id, safe='/')}/raw/main/README.md"
+        summary = extract_readme_summary(http_get_text(readme_url, user_agent=user_agent))
+        if not summary and row and row["summary"]:
+            summary = row["summary"]
+
+        now = iso_now()
+        conn.execute(
+            """
+            INSERT INTO hf_models(repo_id, etag, fetched_at, base_models_json, relation,
+                                  license, pipeline_tag, tags_json, quant_info_json, summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(repo_id) DO UPDATE SET
+                etag=excluded.etag, fetched_at=excluded.fetched_at,
+                base_models_json=excluded.base_models_json, relation=excluded.relation,
+                license=excluded.license, pipeline_tag=excluded.pipeline_tag,
+                tags_json=excluded.tags_json, quant_info_json=excluded.quant_info_json,
+                summary=excluded.summary
+            """,
+            (
+                repo_id,
+                new_etag,
+                now,
+                json.dumps(parents),
+                relation,
+                lic_str,
+                str(pipeline_tag) if pipeline_tag else None,
+                json.dumps(quant_info.get("key_tags") or []),
+                json.dumps(quant_info),
+                summary,
+            ),
+        )
+        conn.commit()
+        return {
+            "repo_id": repo_id,
+            "url": f"https://huggingface.co/{repo_id}",
+            "base_models": parents,
+            "relation": relation,
+            "license": lic_str,
+            "pipeline_tag": str(pipeline_tag) if pipeline_tag else None,
+            "tags": quant_info.get("key_tags") or [],
+            "quant": quant_info,
+            "summary": summary,
+        }
+    except Exception:
+        if row:
+            return {
+                "repo_id": row["repo_id"],
+                "url": f"https://huggingface.co/{row['repo_id']}",
+                "base_models": json.loads(row["base_models_json"] or "[]"),
+                "relation": row["relation"],
+                "license": row["license"],
+                "pipeline_tag": row["pipeline_tag"],
+                "tags": json.loads(row["tags_json"] or "[]"),
+                "quant": json.loads(row["quant_info_json"] or "{}"),
+                "summary": row["summary"] or "",
+            }
+        return None
+
+
+def resolve_hf_lineage_map(
+    conn: sqlite3.Connection,
+    lineage: dict[str, Any],
+    skip_network: bool,
+    user_agent: str = DEFAULT_USER_AGENT,
+    max_depth: int = 4,
+) -> dict[str, list[dict[str, Any]]]:
+    """
+    Collect all hf_repo references from lineage.yaml and walk base_model
+    recursively on Hugging Face (cached in SQLite) to build root->leaf chains.
+    """
+    seed_repos: set[str] = set()
+    for fam in lineage.get("families") or []:
+        if fam.get("hf_repo"):
+            seed_repos.add(str(fam["hf_repo"]).strip())
+        for step in fam.get("steps") or []:
+            if step.get("hf_repo"):
+                seed_repos.add(str(step["hf_repo"]).strip())
+        for br in fam.get("branches") or []:
+            if br.get("hf_repo"):
+                seed_repos.add(str(br["hf_repo"]).strip())
+            else:
+                for ev in br.get("evidence") or []:
+                    if isinstance(ev, dict) and ev.get("url"):
+                        m = HF_URL_RE.match(str(ev["url"]).strip())
+                        if m:
+                            seed_repos.add(m.group(1))
+
+    records: dict[str, dict[str, Any]] = {}
+    queue: list[tuple[str, int]] = [(r, 0) for r in sorted(seed_repos)]
+    seen: set[str] = set()
+    while queue:
+        rid, depth = queue.pop(0)
+        if rid in seen or depth > max_depth:
+            continue
+        seen.add(rid)
+        rec = fetch_hf_model_record(conn, rid, skip_network=skip_network, user_agent=user_agent)
+        if not rec:
+            continue
+        records[rid] = rec
+        if depth < max_depth:
+            for parent in rec.get("base_models") or []:
+                if parent not in seen:
+                    queue.append((parent, depth + 1))
+
+    chains: dict[str, list[dict[str, Any]]] = {}
+    for rid in seed_repos:
+        if rid not in records:
+            continue
+        chain: list[dict[str, Any]] = []
+        visited_local: set[str] = set()
+        cur: str | None = rid
+        depth = 0
+        while cur and cur not in visited_local and depth <= max_depth:
+            visited_local.add(cur)
+            rec = records.get(cur)
+            if not rec:
+                chain.append(
+                    {
+                        "repo_id": cur,
+                        "url": f"https://huggingface.co/{cur}",
+                        "relation": "root",
+                        "license": None,
+                        "tags": [],
+                        "quant": {},
+                        "summary": "",
+                    }
+                )
+                break
+            parents = rec.get("base_models") or []
+            chain.append(
+                {
+                    "repo_id": rec["repo_id"],
+                    "url": rec["url"],
+                    "relation": rec.get("relation") or ("derived" if parents else "root"),
+                    "license": rec.get("license"),
+                    "tags": rec.get("tags") or [],
+                    "quant": rec.get("quant") or {},
+                    "summary": rec.get("summary") or "",
+                }
+            )
+            cur = parents[0] if parents else None
+            depth += 1
+        chain.reverse()
+        if chain:
+            chain[0]["relation"] = "root"
+        chains[rid] = chain
+    return chains
 
 
 def poll_sources(
@@ -812,6 +1205,10 @@ def validate_lineage(lineage: Any) -> tuple[list[list[Any]], set[str]]:
         if tier is not None and tier not in VALID_TIERS:
             raise ValidationError(f"Family '{fid}' invalid tier '{tier}' (expected active|standby)")
 
+        fam_hf = fam.get("hf_repo")
+        if fam_hf is not None and (not isinstance(fam_hf, str) or not HF_REPO_RE.match(fam_hf.strip())):
+            raise ValidationError(f"Family '{fid}' invalid hf_repo '{fam_hf}' (expected owner/repo)")
+
         na_list = fam.get("na") or []
         if not isinstance(na_list, list):
             raise ValidationError(f"Family '{fid}' field 'na' must be a list")
@@ -854,6 +1251,10 @@ def validate_lineage(lineage: Any) -> tuple[list[list[Any]], set[str]]:
             st = step.get("state", "sup")
             if st not in VALID_STEP_STATES:
                 raise ValidationError(f"Family '{fid}' step '{sid}' invalid state '{st}'")
+
+            step_hf = step.get("hf_repo")
+            if step_hf is not None and (not isinstance(step_hf, str) or not HF_REPO_RE.match(step_hf.strip())):
+                raise ValidationError(f"Family '{fid}' step '{sid}' invalid hf_repo '{step_hf}'")
 
             set_map = step.get("set") or {}
             if not isinstance(set_map, dict):
@@ -905,6 +1306,10 @@ def validate_lineage(lineage: Any) -> tuple[list[list[Any]], set[str]]:
             bst = br.get("state")
             if bst not in VALID_BRANCH_STATES:
                 raise ValidationError(f"Family '{fid}' branch '{bid}' invalid state '{bst}'")
+
+            br_hf = br.get("hf_repo")
+            if br_hf is not None and (not isinstance(br_hf, str) or not HF_REPO_RE.match(br_hf.strip())):
+                raise ValidationError(f"Family '{fid}' branch '{bid}' invalid hf_repo '{br_hf}'")
 
             parent = br.get("parent")
             if parent is not None and parent not in seen_step_ids:
@@ -1002,18 +1407,25 @@ def compile_family(
     router_by_id: dict[str, dict[str, str]],
     key_to_group: dict[str, str],
     default_tier: str,
+    hf_lineage_map: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Resolve parent-inherited step snapshots, diffs, workbench hydration, and router drift."""
+    """Resolve parent-inherited step snapshots, diffs, workbench hydration, HF lineage, and router drift."""
+    hf_map = hf_lineage_map or {}
     na_list = list(fam.get("na") or [])
     na_set = set(na_list)
 
     current: dict[str, str] = {k: str(v) for k, v in (fam.get("base_config") or {}).items()}
+    current_hf_repo: str | None = str(fam["hf_repo"]).strip() if fam.get("hf_repo") else None
     compiled_steps: list[dict[str, Any]] = []
     prev_wb: dict[str, Any] | None = None
     step_wb_by_id: dict[str, dict[str, Any]] = {}
     family_benchmarks: list[dict[str, Any]] = []
 
     for idx, step in enumerate(fam.get("steps") or []):
+        if step.get("hf_repo"):
+            current_hf_repo = str(step["hf_repo"]).strip()
+        step_hf_lineage = hf_map.get(current_hf_repo, []) if current_hf_repo else []
+
         changes: dict[str, list[str]] = {}
 
         # Apply explicit changes first if declared
@@ -1082,6 +1494,8 @@ def compile_family(
                 "title": step["title"],
                 "state": step.get("state", "sup"),
                 "date": step.get("date"),
+                "hf_repo": current_hf_repo,
+                "hf_lineage": step_hf_lineage,
                 "subsystems": subsystems,
                 "changes": changes,
                 "effective_config": dict(current),
@@ -1128,6 +1542,15 @@ def compile_family(
             if isinstance(ev, dict) and ev.get("url")
         ]
 
+        br_hf_repo: str | None = str(br["hf_repo"]).strip() if br.get("hf_repo") else None
+        if not br_hf_repo:
+            for ev in evidence:
+                m = HF_URL_RE.match(ev["url"].strip())
+                if m:
+                    br_hf_repo = m.group(1)
+                    break
+        br_hf_lineage = hf_map.get(br_hf_repo, []) if br_hf_repo else []
+
         b_subsystems = _infer_subsystems([br["key"]], key_to_group)
         b_wall_s = _extract_wall_s(metrics, wb)
         if b_wall_s is not None:
@@ -1158,6 +1581,8 @@ def compile_family(
                 "block": br.get("block"),
                 "parent": br.get("parent"),
                 "date": br.get("date"),
+                "hf_repo": br_hf_repo,
+                "hf_lineage": br_hf_lineage,
                 "old": str(old_val),
                 "new": str(br.get("new", "—")),
                 "metrics": metrics,
@@ -1207,6 +1632,19 @@ def compile_family(
     drifts = detect_router_drift(model_id, current, na_set, router_by_id)
     tier = fam.get("tier") or default_tier
 
+    fam_hf_repo = str(fam["hf_repo"]).strip() if fam.get("hf_repo") else live_step.get("hf_repo")
+    fam_hf_lineage = hf_map.get(fam_hf_repo, []) if fam_hf_repo else []
+
+    # Catch stale `base` knob if HF provenance shows a derived model but `base` still names only the upstream root
+    if len(fam_hf_lineage) >= 2 and current.get("base"):
+        root_slug = fam_hf_lineage[0]["repo_id"].split("/")[-1].lower()
+        leaf_slug = fam_hf_lineage[-1]["repo_id"].split("/")[-1].lower()
+        base_norm = current["base"].lower()
+        if root_slug in base_norm and leaf_slug not in base_norm and fam_hf_lineage[-1].get("relation") not in ("quantized", "adapter"):
+            drifts.append(
+                f"HF lineage mismatch: live hf_repo is {fam_hf_lineage[-1]['repo_id']} (derived from {fam_hf_lineage[0]['repo_id']}), but base='{current['base']}'"
+            )
+
     return {
         "id": fam["id"],
         "name": fam["name"],
@@ -1216,6 +1654,8 @@ def compile_family(
         "desc": fam["desc"],
         "summary": fam.get("summary") or fam["desc"],
         "model_id": model_id,
+        "hf_repo": fam_hf_repo,
+        "hf_lineage": fam_hf_lineage,
         "values": current,
         "na": na_list,
         "overview_keys": list(fam.get("overview_keys") or ["base", "quant", "build", "context", "draft"]),
@@ -1236,6 +1676,7 @@ def build_tree_json(
     config_dir: Path,
     tuneables: dict[str, Any],
     lineage: dict[str, Any],
+    hf_lineage_map: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     groups, _ = validate_lineage(lineage)
     key_to_group: dict[str, str] = {}
@@ -1260,7 +1701,9 @@ def build_tree_json(
         else:
             default_tier = "active" if ws_seen < 2 else "standby"
             ws_seen += 1
-        families.append(compile_family(f, wb_agg, router_by_id, key_to_group, default_tier))
+        families.append(
+            compile_family(f, wb_agg, router_by_id, key_to_group, default_tier, hf_lineage_map=hf_lineage_map)
+        )
 
     all_benchmarks = [b for f in families for b in f["benchmarks"]]
     all_benchmarks.sort(key=lambda b: b["wall_s"])
@@ -1365,23 +1808,29 @@ def run_collector(
     tuneables = yaml.safe_load(tuneables_path.read_text(encoding="utf-8")) or {}
 
     conn = init_db(db_path)
+    tree: dict[str, Any] | None = None
+    validation_error: str | None = None
     try:
         status = poll_sources(
             conn, tuneables, seed=seed, skip_network=skip_network, user_agent=user_agent
         )
         intake = build_intake_json(conn)
+
+        try:
+            lineage = yaml.safe_load(lineage_path.read_text(encoding="utf-8"))
+            validate_lineage(lineage)
+            hf_lineage_map = resolve_hf_lineage_map(
+                conn, lineage, skip_network=skip_network, user_agent=user_agent
+            )
+            tree = build_tree_json(
+                resolved_repo, resolved_cfg, tuneables, lineage, hf_lineage_map=hf_lineage_map
+            )
+        except Exception as exc:
+            validation_error = f"{type(exc).__name__}: {exc}"
+            status["validation_error"] = validation_error
+            status["overall"] = "degraded"
     finally:
         conn.close()
-
-    tree: dict[str, Any] | None = None
-    validation_error: str | None = None
-    try:
-        lineage = yaml.safe_load(lineage_path.read_text(encoding="utf-8"))
-        tree = build_tree_json(resolved_repo, resolved_cfg, tuneables, lineage)
-    except Exception as exc:
-        validation_error = f"{type(exc).__name__}: {exc}"
-        status["validation_error"] = validation_error
-        status["overall"] = "degraded"
 
     tree_path = out_dir / "tree.json"
     if tree is not None:

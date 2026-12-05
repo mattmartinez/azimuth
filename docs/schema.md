@@ -65,11 +65,12 @@ Defines model families, their chronological evolution spines (`steps`), and prun
 - **`families[]`**:
   - `id` (unique string), `name`, `short_name`, `host_role` (`workstation` | `laptop`), `tier` *(optional: `active` | `standby`; defaults to first 2 workstation + laptop families as `active`)*, `desc`, `summary`
   - `model_id` *(optional)*: matches a `[section]` in `router_config` for automatic live drift detection
+  - `hf_repo` *(optional)*: Hugging Face repo ID (`owner/repo`). Azimuth fetches `/api/models/<repo>` and `README.md` (ETag-cached in SQLite), recursively walks `base_model` ancestry up to 4 hops, extracts weight formats/quant schemes/license/model-card summary, and flags `config_drift` if a derived `hf_repo` is still labeled with only its upstream root name.
   - `na` *(optional)*: list of inapplicable knob keys hidden for this architecture
   - `overview_keys` *(optional)*: up to 5 knob keys previewed on the `All` grid card
   - `base_config`: initial knob map for step 1
   - `steps[]`:
-    - `id`, `title`, `state` (`sup` | `live` | `testing`), `date`
+    - `id`, `title`, `state` (`sup` | `live` | `testing`), `date`, `hf_repo` *(optional, inherited by subsequent steps)*
     - `set`: only the knobs changed at this revision (parent values inherit automatically; diffs are computed automatically)
     - `workbench_id` *(optional)*: hydrates benchmark timing, pass rate, and avg decode from `results.jsonl`
     - `metrics`: list of `[measurement, before, after]` rows

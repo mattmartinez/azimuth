@@ -28,6 +28,7 @@ Running local LLMs seriously means juggling dozens of coupled knobs across engin
 Azimuth solves all three with a deterministic compiler and a zero-dependency static UI:
 
 - **Parent-inherited configuration trees:** Declare `base_config` once and list only changed knobs (`set:`) at each step. Azimuth resolves full historical snapshots (`effective_config`) and automatic before/after diffs (`changes`).
+- **Automatic Hugging Face lineage & quant provenance:** Point any model, revision, or candidate at an `hf_repo` (`owner/repo`). Azimuth walks `base_model` recursively through the Hugging Face API (ETag-cached in SQLite), extracts weight formats, quant schemes, license, and the author's model-card summary, and flags stale `base` labels when a derived checkpoint is misattributed to its upstream root.
 - **Measured evidence, never fake data:** Hydrates benchmark suites directly from JSONL logs, derives modal callouts by rule, and refuses to fall back to invented sample numbers if `/api/tree.json` fails to load.
 - **Router drift detection:** Optionally compares declared live knobs against your active inference router preset (e.g., `profile-router.conf`) and flags mismatches directly in the UI.
 - **Last-good preservation:** Validates `lineage.yaml` strictly before publishing; a broken edit never blanks the live site — Azimuth keeps the last good `tree.json` and surfaces the exact validation error in `status.json`.
