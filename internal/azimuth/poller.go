@@ -247,7 +247,7 @@ func fetchGitHubReleases(cfg map[string]any, etag *string, userAgent string) (in
 		}
 		title := fmt.Sprintf("%s %s", repo, tag)
 		if name := asString(r["name"]); name != "" && name != tag {
-			title += " — " + name
+			title += " - " + name
 		}
 		link := asString(r["html_url"])
 		if link == "" {

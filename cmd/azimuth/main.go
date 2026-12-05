@@ -55,7 +55,7 @@ func run(args []string) int {
 }
 
 func printUsage() {
-	fmt.Print(`Azimuth — local-LLM model lineage, config tree, and experiment tracker
+	fmt.Print(`Azimuth: local-LLM model lineage, config tree, and experiment tracker
 
 Usage:
   azimuth init [--write my-rig] [--force]     Detect GPU/RAM/engines and scaffold starter configs

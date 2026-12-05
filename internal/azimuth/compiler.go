@@ -823,7 +823,7 @@ func compileFamily(
 				newV := asString(rawNew)
 				oldV, existed := current[k]
 				if !existed {
-					oldV = "—"
+					oldV = "-"
 				}
 				if idx > 0 && oldV != newV {
 					changes[k] = []string{oldV, newV}
@@ -843,7 +843,7 @@ func compileFamily(
 				wbCopy := wb
 				wbPtr = &wbCopy
 				stepWBByID[sid] = wbCopy
-				prevWall, prevPass, prevTPS := "—", "—", "—"
+				prevWall, prevPass, prevTPS := "-", "-", "-"
 				if prevWB != nil {
 					prevWall = formatWall(prevWB.TotalWallS)
 					prevPass = prevWB.ScenariosPassed
@@ -960,7 +960,7 @@ func compileFamily(
 						refWB = &pCopy
 					}
 				}
-				refWall, refPass, refTPS := "—", "—", "—"
+				refWall, refPass, refTPS := "-", "-", "-"
 				if refWB != nil {
 					refWall = formatWall(refWB.TotalWallS)
 					refPass = refWB.ScenariosPassed
@@ -991,7 +991,7 @@ func compileFamily(
 						if v, ok := s.EffectiveConfig[bkey]; ok {
 							oldVal = v
 						} else {
-							oldVal = "—"
+							oldVal = "-"
 						}
 						foundParent = true
 						break
@@ -1002,11 +1002,11 @@ func compileFamily(
 				if v, ok := current[bkey]; ok {
 					oldVal = v
 				} else {
-					oldVal = "—"
+					oldVal = "-"
 				}
 			}
 		}
-		newVal := "—"
+		newVal := "-"
 		if br["new"] != nil {
 			newVal = asString(br["new"])
 		}
@@ -1113,9 +1113,10 @@ func compileFamily(
 		}
 	}
 	if hero == "" {
-		hero = "—"
+		hero = "-"
 	}
-	if hero == "—" {
+	if hero == "-" || hero == "\u2014" {
+		hero = "-"
 		unit = ""
 	}
 

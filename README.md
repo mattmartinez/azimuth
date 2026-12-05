@@ -6,7 +6,7 @@
 
 **Everything is a hypothesis.**
 
-Azimuth is a local-first model lineage dashboard and experiment tracker for running local LLMs. It tracks what you're running, what changed at each step, what you already tested and rejected, and watches GitHub and Hugging Face for updates that fit your hardware — shipped as a single static Go binary with zero runtime dependencies.
+Azimuth is a local-first model lineage dashboard and experiment tracker for running local LLMs. It tracks what you're running, what changed at each step, what you already tested and rejected, and watches GitHub and Hugging Face for updates that fit your hardware. Ships as a single static Go binary with zero runtime dependencies.
 
 <p align="center">
   <img src="assets/azimuth-preview-desktop.png" alt="Azimuth UI preview" width="100%">
@@ -25,7 +25,7 @@ what I'm running (or what fits on my hardware), get Azimuth
 running, and open the dashboard in my browser once it's done.
 ```
 
-> **Audit before running:** Your agent reads ~125 lines of plain markdown ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)) — no remote install scripts, no hidden Unicode, scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) and [scripts/check-unicode.py](scripts/check-unicode.py).
+> **Audit before running:** Your agent reads ~125 lines of plain markdown ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)), with no remote install scripts and no hidden Unicode. Scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) and [scripts/check-unicode.py](scripts/check-unicode.py).
 
 ### With Docker
 

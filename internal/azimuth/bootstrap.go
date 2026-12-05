@@ -472,7 +472,7 @@ func BuildStarterConfigs(env EnvironmentInfo) (map[string]any, map[string]any, s
 		"desc":          "Replace with your active daily-driver model",
 		"summary":       fmt.Sprintf("%s · %s", engineName, gpuKnob),
 		"overview_keys": []any{"base", "quant", "build", "context", "temp"},
-		"hero":          "—",
+		"hero":          "-",
 		"unit":          "s",
 		"delta":         "Initial baseline captured by azimuth init",
 		"base_config":   baseConfig,
@@ -522,7 +522,7 @@ Everything is a hypothesis. Never assume an upstream release is faster or better
 
 ## Ground Rules
 1. Only pitch upgrades that fit inside the hardware envelope declared in `+"`tuneables.yaml`"+`.
-2. Record every kept change as a minimal `+"`set:`"+` delta in `+"`lineage.yaml`"+` — never invent benchmark numbers.
+2. Record every kept change as a minimal `+"`set:`"+` delta in `+"`lineage.yaml`"+`. Never invent benchmark numbers.
 3. Keep rejected experiments (`+"`state: pruned`"+`) as receipts so dead ends are never re-tested blindly.
 `, hostname, env.OS, env.Arch, engList, ramLabel)
 

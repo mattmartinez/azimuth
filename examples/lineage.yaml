@@ -160,7 +160,7 @@ families:
     model_id: "ternary-27b-dense-live"
     na: [residency, cache, adaptive, ngram, vision]
     overview_keys: [base, quant, build, context, draft]
-    hero: "—"
+    hero: "-"
     unit: "s"
     delta: "Dense fallback · zero CPU expert offload"
     stats:
@@ -206,7 +206,7 @@ families:
     summary: "Offline mobile coding profile"
     na: [residency, cache, adaptive, ngram, gdn]
     overview_keys: [base, quant, build, context, temp]
-    hero: "—"
+    hero: "-"
     unit: "s"
     delta: "Offline laptop baseline"
     stats:

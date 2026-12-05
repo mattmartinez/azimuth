@@ -1,6 +1,6 @@
 # Azimuth brand guide
 
-Azimuth is an open-source local-LLM model lineage, configuration tree, and experiment tracker. The visual language should feel technical, sparse, and trustworthy — closer to instrumentation than marketing.
+Azimuth is an open-source local-LLM model lineage, configuration tree, and experiment tracker. The visual language should feel technical, sparse, and trustworthy, closer to instrumentation than marketing.
 
 ## Core idea
 - **Primary tagline:** Everything is a hypothesis.

@@ -1,11 +1,11 @@
 ---
 name: azimuth
-description: Install, configure, and maintain Azimuth — a local-LLM model lineage, configuration tree, and experiment tracker. Use when asked to set up Azimuth for a machine, log a new model/config/benchmark result, promote or reject an experiment branch, evaluate a model/tweet against local hardware, or run a daily upstream release scout against /api/intake.json.
+description: Install, configure, and maintain Azimuth, a local-LLM model lineage, configuration tree, and experiment tracker. Use when asked to set up Azimuth for a machine, log a new model/config/benchmark result, promote or reject an experiment branch, evaluate a model/tweet against local hardware, or run a daily upstream release scout against /api/intake.json.
 ---
 
 # Azimuth Agent Skill
 
-Azimuth is a single static Go binary (and distroless Docker image) that compiles declarative YAML into a read-only local-LLM model lineage dashboard and watches upstream releases. It does **not** run inference itself — it tracks how each local model family on the user's rig was assembled, tuned, benchmarked, promoted, or rejected.
+Azimuth is a single static Go binary (and distroless Docker image) that compiles declarative YAML into a read-only local-LLM model lineage dashboard and watches upstream releases. It does **not** run inference itself; it tracks how each local model family on the user's rig was assembled, tuned, benchmarked, promoted, or rejected.
 
 **Core rules:**
 - Everything is a hypothesis. Never invent benchmark numbers.
@@ -24,22 +24,22 @@ Use this when the user asks you to install or set up Azimuth for their machine.
 2. **Inspect hardware and existing local LLM setup (read-only):**
    - If an `azimuth` binary is present, run `./azimuth init --write my-rig` (or `go run ./cmd/azimuth init --write my-rig` if `go` is installed). Otherwise inspect hardware directly (`nvidia-smi`, `sysctl -n machdep.cpu.brand_string hw.memsize`, `scutil --get LocalHostName`, `ps -Ao comm=`) and create `my-rig/` using `examples/` as a structural reference.
    - Also inspect whatever local LLM server configs, LaunchAgents, systemd units, running processes, or model folders exist on the machine (`llama-server`, `ninfer-serve`, `tensorfold-native`, `vllm`, `ollama`, `omlx`, `lms`, `mlx-serve`, `sushi`, `~/.omp/agent/models.yml`, etc.) so you capture the user's **real** active models and settings.
-   - If nothing is running yet, suggest 1–2 realistic open-weight models that comfortably fit their detected GPU VRAM or unified memory and add them with `state: planned`.
+   - If nothing is running yet, suggest 1-2 realistic open-weight models that comfortably fit their detected GPU VRAM or unified memory and add them with `state: planned`.
 3. **Populate `my-rig/tuneables.yaml` and `my-rig/lineage.yaml` with real data:**
    - Set exact GPU/Apple Silicon specs, RAM, and relevant upstream GitHub/Hugging Face sources in `my-rig/tuneables.yaml`.
    - If the user has an INI-style router preset (e.g. `profile-router.conf`) or benchmark JSONL log, set `router_config` / `workbench_results` under `rig.workstation` or `rig.laptop`.
    - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby/planned model (`tier: standby`, using `state: planned` on the baseline step if not downloaded yet).
    - Always set `hf_repo: "owner/repo"` on steps/branches that come from Hugging Face so Azimuth automatically walks `base_model` provenance and quant metadata.
-   - Only include genuinely measured numbers in `metrics:` — leave `hero: "—"` if no benchmark has been run yet.
+   - Only include genuinely measured numbers in `metrics:`. Leave `hero: "-"` if no benchmark has been run yet.
 4. **Start Azimuth (Docker-first, native Go binary fallback) and open the browser:**
-   - **Preferred — Docker / Colima / OrbStack** (check `docker info >/dev/null 2>&1`):
+   - **Preferred (Docker / Colima / OrbStack)** (check `docker info >/dev/null 2>&1`):
      Write a local `.env` (gitignored) so future `docker compose` commands stay pointed at `my-rig`:
      ```bash
      printf 'AZIMUTH_CONFIG_DIR=./my-rig\nAZIMUTH_PORT=8045\n' > .env
      docker compose up --build -d
      ```
-     This builds a single ~13 MB static Go container that validates strictly on boot, polls GitHub & Hugging Face live, auto-restarts across reboots, refreshes upstream every hour, and auto-recompiles within ~2 seconds whenever `my-rig/lineage.yaml` or `my-rig/tuneables.yaml` changes.
-   - **Fallback — Native Go binary** (if Docker is not running and `./azimuth` or `go` is available):
+     This builds a single ~11 MB static Go container that validates strictly on boot, polls GitHub & Hugging Face live, auto-restarts across reboots, refreshes upstream every hour, and auto-recompiles within ~2 seconds whenever `my-rig/lineage.yaml` or `my-rig/tuneables.yaml` changes.
+   - **Fallback (Native Go binary)** (if Docker is not running and `./azimuth` or `go` is available):
      ```bash
      go build -o azimuth ./cmd/azimuth
      ./azimuth serve my-rig --port 8045
@@ -51,17 +51,17 @@ Use this when the user asks you to install or set up Azimuth for their machine.
      - macOS: `open http://127.0.0.1:8045`
      - Linux: `xdg-open http://127.0.0.1:8045` (if a graphical desktop is active)
 5. **Hand off to the user in plain English (REQUIRED):**
-   Keep your final message **short, friendly, and jargon-free** (roughly 8–12 lines total). Do **not** list YAML filenames, Docker internals, CLI flags, API endpoints, or commit hashes unless asked. Cover only these 4 things:
+   Keep your final message **short, friendly, and jargon-free** (roughly 8-12 lines total). Do **not** list YAML filenames, Docker internals, CLI flags, API endpoints, or commit hashes unless asked. Cover only these 4 things:
    1. **It's open:** Tell them Azimuth is running at `http://127.0.0.1:8045` and opened in their browser (and mention in half a sentence whether it's running in Docker so it stays up and refreshes hourly, or running natively).
    2. **Your machine:** One plain sentence summarizing what you detected (chip/GPU, memory, and whether a local model is already running).
    3. **What's on your board:** One short bullet per model added to the dashboard (what's running now vs. what's queued to try).
-   4. **What you can ask me next:** Give 4–5 everyday plain-English examples they can paste or reply with right here (tailored to their machine when helpful):
+   4. **What you can ask me next:** Give 4-5 everyday plain-English examples they can paste or reply with right here (tailored to their machine when helpful):
       - *"Would this model work on my machine?"* (paste a model name or Hugging Face link)
-      - *"Read this tweet / post — can we do this here?"* (paste a link or screenshot of a new trick, quant, or engine release)
+      - *"Read this tweet / post. Can we do this here?"* (paste a link or screenshot of a new trick, quant, or engine release)
       - *"Try this model (or tweak), benchmark it, and log whether it's faster or better."*
       - *"What's worth trying next on my hardware?"*
       - *"Check for new local LLM updates every morning and tell me if anything is worth trying."*
-   End with **one simple question**, e.g.: *"Take a look at the dashboard — what do you want to try first?"*
+   End with **one simple question**, e.g.: *"Take a look at the dashboard. What do you want to try first?"*
 
 ---
 
@@ -72,14 +72,14 @@ Use this whenever the user tunes a knob, upgrades an engine, tests an adapter/qu
 ### Schema rules (read `docs/schema.md` for full details)
 - **Parent inheritance:** Every family starts from `base_config` and evolves through `steps[]`. List **only changed knobs** under `set:` at each step.
 - **Step states (`steps[].state`):**
-  - `sup` — earlier kept step in the chain (`KEPT` in UI)
-  - `live` — currently running configuration (`LIVE ◆` in UI; only one step per family should be `live`)
-  - `testing` — staged or benchmarked revision, not live yet (`TESTING` in UI)
-  - `planned` — planned baseline for a model not downloaded or run yet (`PLANNED` in UI)
+  - `sup`: earlier kept step in the chain (`KEPT` in UI)
+  - `live`: currently running configuration (`LIVE ◆` in UI; only one step per family should be `live`)
+  - `testing`: staged or benchmarked revision, not live yet (`TESTING` in UI)
+  - `planned`: planned baseline for a model not downloaded or run yet (`PLANNED` in UI)
 - **Branch states (`branches[].state`):**
-  - `queued` — upstream idea or release **not tested yet** (`◇ UNTESTED` if `idea_stage: runs_on_hardware` and no `block:`, otherwise `◇ BLOCKED`)
-  - `testing` — **already benchmarked** on this rig, awaiting user decision (`● BENCHMARKED`)
-  - `pruned` — **tested and rejected**, kept as a receipt (`× REJECTED`)
+  - `queued`: upstream idea or release **not tested yet** (`◇ UNTESTED` if `idea_stage: runs_on_hardware` and no `block:`, otherwise `◇ BLOCKED`)
+  - `testing`: **already benchmarked** on this rig, awaiting user decision (`● BENCHMARKED`)
+  - `pruned`: **tested and rejected**, kept as a receipt (`× REJECTED`)
 - **Valid knob keys:** `base`, `quant`, `format`, `build`, `gpu`, `lora`, `vector`, `adapter`, `passes`, `omega`, `context`, `kv`, `hostkv`, `vision`, `gdn`, `residency`, `cache`, `adaptive`, `ngram`, `draft`, `tokens`, `temp`, `topk`, `topp`, `minp`, `reason`.
 
 ### Common operations
@@ -103,7 +103,7 @@ If the user schedules a daily agent task to check upstream releases:
 1. Read `http://127.0.0.1:8045/api/intake.json` and `http://127.0.0.1:8045/api/status.json`, plus `my-rig/tuneables.yaml`, `my-rig/lineage.yaml`, and `my-rig/AZIMUTH.md`.
 2. Flag any degraded/quiet sources from `status.json` or live router drifts from `tree.json`.
 3. Filter new `intake.json` items strictly against the user's hardware envelope (`vram_gib`, `ram_gib`, `cuda_arch` / `chip`) and active model families. Ignore anything that won't fit or duplicates an already `pruned` branch.
-4. Pitch at most **1–2 concrete, testable upgrades** in plain English with links and why they matter on this hardware. Never compile binaries, download weights, or change live configs during the scout pass — wait for user approval.
+4. Pitch at most **1-2 concrete, testable upgrades** in plain English with links and why they matter on this hardware. Never compile binaries, download weights, or change live configs during the scout pass; wait for user approval.
 
 ---
 
@@ -112,7 +112,7 @@ If the user schedules a daily agent task to check upstream releases:
 Use this when the user pastes a tweet, blog post, GitHub PR, Hugging Face repo, or asks *"Would this model work on my machine?"* or *"Can we do this here?"*:
 
 1. Check the idea against the user's real hardware envelope in `my-rig/tuneables.yaml` (GPU VRAM / unified memory, chip/architecture, active inference engine) and against already-tested `pruned` branches in `my-rig/lineage.yaml` so you don't retry a known dead end.
-2. Answer in plain English: **yes it fits**, **it fits with a trade-off** (e.g. smaller quant or shorter context), or **no, won't fit / blocked on this hardware** — and explain why in 2–3 sentences.
+2. Answer in plain English: **yes it fits**, **it fits with a trade-off** (e.g. smaller quant or shorter context), or **no, won't fit / blocked on this hardware**, and explain why in 2-3 sentences.
 3. Offer the next step cleanly:
    - *"Want me to add this to your Azimuth board as an idea to test later?"* (`state: queued`, or `block:` if blocked)
    - Or, if it fits and they want to test it now: run a measured A/B comparison against their live setup and log the real result (kept or rejected) in `my-rig/lineage.yaml`.

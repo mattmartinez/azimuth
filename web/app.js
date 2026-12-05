@@ -23,7 +23,7 @@
     gdn: 'Gated DeltaNet recurrent state precision (FP16 vs default) for hybrid linear-attention architectures.',
     residency: 'Where Mixture-of-Experts (MoE) weights live (GPU VRAM vs host RAM vs disk). Host residency lets large MoEs run on consumer GPUs.',
     cache: 'VRAM budget reserved for caching hot MoE experts on the GPU. Larger GPU expert cache = fewer PCIe transfers and faster decode.',
-    adaptive: 'Dynamically swaps cold experts out of VRAM between calls so active experts stay on GPU — major decode speedup when VRAM is tight.',
+    adaptive: 'Dynamically swaps cold experts out of VRAM between calls so active experts stay on GPU. Major decode speedup when VRAM is tight.',
     ngram: 'N-gram / Engram lookup table storage (RAM vs NVMe disk). Disk residency saves host RAM with minimal decode penalty.',
     draft: 'Speculative decoding helper (MTP, DFlash2, DSpark) that guesses upcoming tokens ahead for the main model to verify in one pass. Identical output text, faster decode.',
     tokens: 'Number of tokens guessed per speculative verify round. Too few leaves speed unused; too many wastes compute when guesses miss.',
@@ -53,8 +53,10 @@
     return window.matchMedia('(max-width: 1120px)').matches;
   }
 
+  const isUnset = (val) => val == null || val === '' || val === '-' || val === '\u2014';
+
   function esc(val) {
-    return String(val ?? '—').replace(/[&<>"']/g, (c) => ({
+    return String(val ?? '-').replace(/[&<>"']/g, (c) => ({
       '&': '&amp;',
       '<': '&lt;',
       '>': '&gt;',
@@ -74,7 +76,7 @@
   }
 
   function fmtTs(ts) {
-    if (!ts) return '—';
+    if (!ts) return '-';
     return String(ts).replace('T', ' ').replace(/Z$/, ' UTC');
   }
 
@@ -226,10 +228,10 @@
       return 'Currently running on your rig. Every knob shown in the bar above inherits from steps 01 through this revision.';
     }
     if (st === 'planned') {
-      return 'Planned baseline — not downloaded or benchmarked on this machine yet.';
+      return 'Planned baseline: not downloaded or benchmarked on this machine yet.';
     }
     if (st === 'testing') {
-      return 'In testing — staged or benchmarked on this machine, not promoted to live yet.';
+      return 'In testing: staged or benchmarked on this machine, not promoted to live yet.';
     }
     return 'Earlier kept change in your active build chain. Select to see what changed at this step and why you kept it.';
   }
@@ -252,14 +254,14 @@
   function deriveCallout(item, state) {
     const metrics = item?.metrics || [];
     const bench = metrics.find(([m]) => /benchmark/i.test(m));
-    if (bench && bench[2] && bench[2] !== '—') {
-      const sub = bench[1] && bench[1] !== '—'
+    if (bench && !isUnset(bench[2])) {
+      const sub = !isUnset(bench[1])
         ? `${bench[1]} → ${bench[2]}${state === 'pruned' ? ' · REJECTED' : ''}`
         : `${bench[0]}${state === 'pruned' ? ' · REJECTED' : ''}`;
       return [bench[2], sub];
     }
     for (const row of metrics) {
-      if (row[2] && row[2] !== '—' && /[+-]\d/.test(String(row[2]))) {
+      if (!isUnset(row[2]) && /[+-]\d/.test(String(row[2]))) {
         return [row[2], row[0]];
       }
     }
@@ -306,7 +308,7 @@
             <nav aria-label="Active models">
               ${actives.map((f, idx) => {
                 const bCount = (f.branches || []).filter((b) => b.state === 'testing' || b.state === 'queued').length;
-                const meta = f.hero && f.hero !== '—'
+                const meta = !isUnset(f.hero)
                   ? `${f.hero}s`
                   : bCount > 0
                     ? `${bCount} ◇`
@@ -332,7 +334,7 @@
                     <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
                       <span class="digit">·</span>
                       <span class="nav-name">${esc(f.name)}</span>
-                      <span class="nav-meta">${f.hero && f.hero !== '—' ? `${esc(f.hero)}s` : 'STBY'}</span>
+                      <span class="nav-meta">${!isUnset(f.hero) ? `${esc(f.hero)}s` : 'STBY'}</span>
                     </button>
                   `).join('')}
                 </nav>
@@ -401,19 +403,19 @@
     const slotDefs = [
       {
         group: 'Model & weights',
-        val: hfLeaf ? hfLeaf.repo_id : (vals.base || '—'),
+        val: hfLeaf ? hfLeaf.repo_id : (vals.base || '-'),
         sub: modelSub,
         tip: 'Weights & quantization currently running. Click to highlight Model steps.',
       },
       {
         group: 'Engine',
-        val: (vals.build || '—').replace('ninfer-serve ', 'ninfer '),
+        val: (vals.build || '-').replace('ninfer-serve ', 'ninfer '),
         sub: vals.gpu || '',
         tip: 'Inference server binary & GPU target. Click to highlight Engine upgrades.',
       },
       {
         group: 'Context & modalities',
-        val: [vals.context, vals.kv].filter(Boolean).join(' · ') || '—',
+        val: [vals.context, vals.kv].filter(Boolean).join(' · ') || '-',
         sub: [
           !na.has('vision') && vals.vision ? `vis ${vals.vision}` : null,
           vals.hostkv && vals.hostkv !== '0 MiB' ? `host ${vals.hostkv}` : null,
@@ -423,7 +425,7 @@
       },
       {
         group: 'Cache & offload',
-        val: !na.has('cache') ? (vals.cache || '—') : '100% VRAM',
+        val: !na.has('cache') ? (vals.cache || '-') : '100% VRAM',
         sub: [
           !na.has('adaptive') && vals.adaptive ? `adapt ${vals.adaptive}` : null,
           !na.has('ngram') && vals.ngram ? `disk ngram` : null,
@@ -442,8 +444,8 @@
       },
       {
         group: 'Sampling',
-        val: `t=${vals.temp ?? '—'} · min_p=${vals.minp ?? '—'}`,
-        sub: `k=${vals.topk ?? '—'} · p=${vals.topp ?? '—'} · ${vals.reason ?? '—'}`,
+        val: `t=${vals.temp ?? '-'} · min_p=${vals.minp ?? '-'}`,
+        sub: `k=${vals.topk ?? '-'} · p=${vals.topp ?? '-'} · ${vals.reason ?? '-'}`,
         tip: 'Randomness (temperature) and low-probability cutoff (min_p). Click to filter.',
       },
       {
@@ -456,7 +458,7 @@
     ].filter((s) => !s.hide);
 
     return `
-      <section class="loadout-bar" aria-label="Active subsystem configuration — click to filter lineage tree">
+      <section class="loadout-bar" aria-label="Active subsystem configuration, click to filter lineage tree">
         ${slotDefs.map((slot) => {
           const stepHits = (fam.steps || []).filter((s) => (s.subsystems || []).includes(slot.group)).length;
           const expHits = (fam.branches || []).filter(
@@ -533,7 +535,7 @@
             </span>
           </div>
           <div class="tnode-chips">
-            <span class="tchip" title="${esc(knobLabel(br.key))}: ${esc(br.old || '—')} → ${esc(br.new || '—')}"><span class="tchip-k">${esc(shortGroup(grp))}</span> ${esc(br.new || '—')}</span>
+            <span class="tchip" title="${esc(knobLabel(br.key))}: ${esc(br.old || '-')} → ${esc(br.new || '-')}"><span class="tchip-k">${esc(shortGroup(grp))}</span> ${esc(br.new || '-')}</span>
             ${br.block ? `<span class="tchip tchip-block">Blocked: ${esc(br.block.slice(0, 32))}</span>` : ''}
           </div>
         </button>
@@ -635,8 +637,8 @@
           <div class="pane-legend">
             <span class="leg-live" title="Currently running on your rig">■ LIVE</span>
             <span class="leg-sup" title="Earlier kept step in your chain">□ KEPT</span>
-            <span class="leg-bench" title="Benchmarked — compare numbers to promote or reject">● BENCHMARKED</span>
-            <span class="leg-queued" title="Available idea — not benchmarked yet">◇ UNTESTED</span>
+            <span class="leg-bench" title="Benchmarked: compare numbers to promote or reject">● BENCHMARKED</span>
+            <span class="leg-queued" title="Available idea: not benchmarked yet">◇ UNTESTED</span>
             <span class="leg-pruned" title="Tested and rejected">× REJECTED</span>
             ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} ×</button>` : ''}
           </div>
@@ -674,7 +676,7 @@
           }).join('')}
         </div>
 
-        ${famBench.length >= 2 ? renderBenchmarkChart(famBench, `${fam.name} — Measured Workbench Runs`, 'family') : ''}
+        ${famBench.length >= 2 ? renderBenchmarkChart(famBench, `${fam.name}: Measured Workbench Runs`, 'family') : ''}
       </section>
     `;
   }
@@ -787,7 +789,7 @@
     const statusExplain = isBranch ? bMeta.explain : stepStatusExplain(st);
     const callout = deriveCallout(item, st);
     const diffItems = isBranch
-      ? [{ key: item.key, label: knobLabel(item.key), oldV: item.old || '—', newV: item.new || '—' }]
+      ? [{ key: item.key, label: knobLabel(item.key), oldV: item.old || '-', newV: item.new || '-' }]
       : Object.entries(item.changes || {}).map(([k, [o, n]]) => ({ key: k, label: knobLabel(k), oldV: o, newV: n }));
     const metrics = item.metrics || [];
     const evidence = item.evidence || [];
@@ -800,7 +802,7 @@
         <div class="insp-kicker ${esc(isBranch ? bMeta.tagCls : st)}">
           <span>${esc(kickerText)}</span>
           <span class="insp-head-right">
-            <span>${esc(item.date || '—')}</span>
+            <span>${esc(item.date || '-')}</span>
             <button type="button" class="btn insp-close-btn" data-action="close-drawer">Close ×</button>
           </span>
         </div>
@@ -826,7 +828,7 @@
         <h3>${isBranch ? 'What This Experiment Changes' : 'Config Changes at This Revision'}</h3>
         ${diffItems.length
           ? renderKnobDiffTable(diffItems)
-          : '<p class="insp-prose">Foundation baseline — starting point for this model family. Open Full Snapshot below to inspect every knob and what it controls.</p>'}
+          : '<p class="insp-prose">Foundation baseline: starting point for this model family. Open Full Snapshot below to inspect every knob and what it controls.</p>'}
       </div>
 
       ${renderHfProvenance(item)}
@@ -847,7 +849,7 @@
 
       <div class="insp-sec">
         <h3>${st === 'pruned' ? 'Why It Was Rejected' : st === 'queued' ? 'What It Is & Why Watch It' : st === 'testing' ? 'Benchmark Takeaways' : 'Why This Change Was Kept'}</h3>
-        <p class="insp-prose">${esc(item.why || '—')}</p>
+        <p class="insp-prose">${esc(item.why || '-')}</p>
       </div>
 
       ${evidence.length ? `
@@ -1009,7 +1011,7 @@
                     <div class="active-card-summary">${esc(f.summary)}</div>
                     <div class="active-card-specs">
                       ${previewKeys.map((k) => `
-                        <div><span>${esc(knobLabel(k))}</span><b>${esc(f.values?.[k] ?? '—')}</b></div>
+                        <div><span>${esc(knobLabel(k))}</span><b>${esc(f.values?.[k] ?? '-')}</b></div>
                       `).join('')}
                     </div>
                     <div class="active-card-foot">
@@ -1037,7 +1039,7 @@
                       <span class="tnode-tag ${meta.tagCls}">${meta.tagText}</span>
                     </div>
                     <div class="queue-card-title">${esc(br.title)}</div>
-                    <div class="queue-card-meta">${esc(br.old || '—')} → ${esc(br.new || '—')}</div>
+                    <div class="queue-card-meta">${esc(br.old || '-')} → ${esc(br.new || '-')}</div>
                     <div class="active-card-foot">
                       <span>${esc(br.block ? `Blocked: ${br.block}` : br.wall_s != null ? `Measured: ${br.wall_s} s` : br.stage || 'Not benchmarked yet')}</span>
                       <span class="cta">INSPECT →</span>
@@ -1083,7 +1085,7 @@
                         <div class="spec-row ${changedKeys.has(k) ? 'changed' : ''}">
                           <div class="spec-row-top">
                             <span>${esc(lbl)}</span>
-                            <span>${esc(cfg[k] ?? '—')}</span>
+                            <span>${esc(cfg[k] ?? '-')}</span>
                           </div>
                           ${help ? `<div class="spec-row-help">${esc(help)}</div>` : ''}
                         </div>
@@ -1130,7 +1132,7 @@
                       <span>${esc(s.id)}</span>
                       <span class="${cls}">${esc(st.toUpperCase())}</span>
                     </div>
-                    <div class="source-meta">${esc(s.target || '—')} · 30d: ${esc(s.items_30d ?? 0)} · ok: ${esc(fmtTs(s.last_ok))}</div>
+                    <div class="source-meta">${esc(s.target || '-')} · 30d: ${esc(s.items_30d ?? 0)} · ok: ${esc(fmtTs(s.last_ok))}</div>
                     ${s.last_error ? `<div class="source-err">${esc(s.last_error)}</div>` : ''}
                   </div>
                 `;
