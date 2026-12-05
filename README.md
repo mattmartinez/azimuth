@@ -119,7 +119,6 @@ python3 -m unittest discover -s tests -v
 
 ## Ethos
 
-*Everything is a hypothesis.*
 *Man's deadliest weapon is his mind.*
 
 ## License
