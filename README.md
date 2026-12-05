@@ -16,7 +16,7 @@ Azimuth is a local-first model lineage dashboard and experiment tracker for runn
 
 ### With Your Coding Agent (Recommended)
 
-Open a blank session with Claude Code, Codex, T3 Code, OpenCode, or Cursor and paste:
+Open a blank session with any coding agent chat and paste:
 
 ```text
 Clone https://github.com/mattmartinez/azimuth and set it up
