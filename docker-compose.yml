@@ -28,7 +28,7 @@ services:
       collector:
         condition: service_completed_successfully
     ports:
-      - "${AZIMUTH_PORT:-8080}:8080"
+      - "${AZIMUTH_PORT:-8045}:8080"
     volumes:
       - azimuth-api:/data/web/api:ro
 

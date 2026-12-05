@@ -41,7 +41,7 @@ Open a **blank session** with your coding agent (Claude Code, Codex, T3 Code, Op
 Clone https://github.com/mattmartinez/azimuth and set it up for my machine. Inspect my GPU and local LLM setup, figure out what I'm running (or what fits on my hardware), and get Azimuth running.
 ```
 
-That's it. The repo includes [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md), and a zero-dependency hardware/engine detector (`python3 -m azimuth.bootstrap`), so your agent automatically detects your GPU/RAM and running engines, generates your real `my-rig/` configs, validates them strictly, and launches the dashboard on `http://127.0.0.1:8080`.
+That's it. The repo includes [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md), and a zero-dependency hardware/engine detector (`python3 -m azimuth.bootstrap`), so your agent automatically detects your GPU/RAM and running engines, generates your real `my-rig/` configs, validates them strictly, and launches the dashboard on `http://127.0.0.1:8045`.
 
 To let your agent maintain Azimuth across future sessions too (logging benchmarks, promoting winners, rejecting dead ends, and running a daily upstream scout), install the bundled skill once:
 
@@ -60,7 +60,7 @@ cd azimuth
 docker compose up --build
 ```
 
-Open **http://localhost:8080** to inspect the example lineage tree. Once you have your own config directory (e.g. `my-rig/`), point Docker Compose at it without editing any files:
+Open **http://localhost:8045** to inspect the example lineage tree. Once you have your own config directory (e.g. `my-rig/`), point Docker Compose at it without editing any files:
 
 ```bash
 AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build
@@ -77,7 +77,7 @@ python3 -m venv .venv
 
 # Or auto-detect your GPU/engines and scaffold ./my-rig/
 .venv/bin/azimuth-init --write my-rig
-./scripts/run.sh my-rig 8080
+./scripts/run.sh my-rig 8045
 ```
 
 Or invoke the compiler directly:
@@ -90,7 +90,7 @@ azimuth \
   --out-dir web/api \
   --strict
 
-python3 -m http.server 8080 --directory web
+python3 -m http.server 8045 --directory web
 ```
 
 Add `--skip-network` for instant offline recompiles, or export `GITHUB_TOKEN` when polling live GitHub/HF sources to raise API rate limits.

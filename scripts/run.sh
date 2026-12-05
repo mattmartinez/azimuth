@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CFG_DIR="${1:-}"
-PORT="${2:-8080}"
+PORT="${2:-8045}"
 
 if [[ -z "$CFG_DIR" ]]; then
   if [[ -f "$ROOT/my-rig/lineage.yaml" ]]; then

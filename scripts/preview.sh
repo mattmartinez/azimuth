@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Compile the sanitized example dataset and serve Azimuth locally on port 8080.
+# Compile the sanitized example dataset and serve Azimuth locally on port 8045.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PORT="${1:-8080}"
+PORT="${1:-8045}"
 
 PYTHON="python3"
 if [[ -x "$ROOT/.venv/bin/python3" ]]; then

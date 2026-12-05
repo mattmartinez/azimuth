@@ -35,13 +35,13 @@ Use this when the user asks you to install or set up Azimuth for their machine.
    - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby model (`tier: standby`). For models the user wants to track that are not downloaded or running yet, use `state: planned` on the baseline step.
    - Always set `hf_repo: "owner/repo"` on steps/branches that come from Hugging Face so Azimuth automatically walks `base_model` provenance and quant metadata.
    - Put only genuinely measured metrics in `metrics:` — leave `hero: "—"` if no benchmark has been run yet.
-4. **Compile, validate strictly, and start the UI:**
+4. **Compile, validate strictly, start the UI, and open it for the user:**
    - Local Python (auto-uses `.venv` and auto-seeds a fresh DB):
      ```bash
-     ./scripts/run.sh my-rig 8080
+     ./scripts/run.sh my-rig 8045
      ```
-     (Run in background/daemon mode so the terminal returns, then verify `http://127.0.0.1:8080/api/tree.json` and `http://127.0.0.1:8080/api/health.json` return HTTP 200 with `ok: true`.)
-   - Or Docker Compose: `AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build -d`
+     (Run in background/daemon mode so the terminal returns, verify `http://127.0.0.1:8045/api/tree.json` and `http://127.0.0.1:8045/api/health.json` return HTTP 200 with `ok: true`, and open `http://127.0.0.1:8045` in the user's browser — e.g. `open http://127.0.0.1:8045` on macOS, `xdg-open http://127.0.0.1:8045` on Linux, or your IDE preview panel — and print the clickable URL.)
+   - Or Docker Compose: `AZIMUTH_CONFIG_DIR=./my-rig docker compose up --build -d` (serves on `http://localhost:8045`).
 
 ---
 
