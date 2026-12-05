@@ -1,0 +1,58 @@
+# Example declarative hardware envelope and watched upstream sources for Azimuth.
+version: 1
+
+rig:
+  workstation:
+    name: workstation
+    gpu: "NVIDIA RTX 5070 Ti"
+    vram_gib: 16
+    cuda_arch: sm120a
+    ram_gib: 64
+  laptop:
+    name: laptop
+    chip: "Apple Silicon"
+    unified_memory_gib: 24
+
+priority_keywords:
+  - qwen4
+  - looped
+  - loop-adapter
+  - dflash2
+  - sm120
+  - blackwell
+  - min_p
+
+sources:
+  github_tags:
+    - id: gh_ninfer_tags
+      repo: iamwavecut/ninfer-all
+      why: "CUDA SM120a inference engine point tags"
+      quiet_after_days: 7
+      limit: 15
+
+  github_releases:
+    - id: gh_llamacpp_releases
+      repo: ggml-org/llama.cpp
+      why: "Baseline GGUF engine releases"
+      quiet_after_days: 7
+      limit: 5
+
+  github_prs:
+    - id: gh_ninfer_prs
+      repo: iamwavecut/ninfer-all
+      state: all
+      why: "Upcoming architecture & drafting PRs"
+      quiet_after_days: 7
+      limit: 15
+
+  hf_orgs:
+    - id: hf_qwen
+      author: Qwen
+      why: "Upstream Qwen base checkpoints and drafters"
+      quiet_after_days: 30
+      limit: 10
+    - id: hf_prismml
+      author: prism-ml
+      why: "Ternary dense model checkpoints"
+      quiet_after_days: 45
+      limit: 10

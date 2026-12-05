@@ -1,0 +1,36 @@
+:root {
+  --az-bg: #0b111c;
+  --az-surface: #101827;
+  --az-surface-2: #0f1726;
+  --az-border: #22344f;
+  --az-text: #edf3ff;
+  --az-text-muted: #8da2c9;
+  --az-accent: #62a5ff;
+  --az-live: #83d7c5;
+  --az-pruned: #e9a098;
+  --az-on-radar: #a9b9e7;
+  --az-warning: #e6c47e;
+  --az-testing: #e6c47e;
+  --az-superseded: #72839b;
+
+  --az-shadow-soft: 0 8px 32px rgba(0, 0, 0, 0.28);
+  --az-shadow-glow: 0 0 0 1px rgba(98, 165, 255, 0.18), 0 0 24px rgba(98, 165, 255, 0.12);
+
+  --az-radius-sm: 8px;
+  --az-radius-md: 12px;
+  --az-radius-lg: 18px;
+  --az-radius-xl: 24px;
+
+  --az-space-1: 4px;
+  --az-space-2: 8px;
+  --az-space-3: 12px;
+  --az-space-4: 16px;
+  --az-space-5: 24px;
+  --az-space-6: 32px;
+
+  --az-font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --az-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --az-transition-fast: 140ms ease;
+  --az-transition-base: 220ms ease;
+}

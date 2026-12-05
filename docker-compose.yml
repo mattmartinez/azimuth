@@ -1,0 +1,34 @@
+services:
+  collector:
+    build:
+      context: .
+      target: collector
+    command:
+      - --config-dir
+      - /config
+      - --db
+      - /state/azimuth.db
+      - --out-dir
+      - /api
+      - --seed
+      - --skip-network
+    volumes:
+      - ./examples:/config:ro
+      - azimuth-state:/state
+      - azimuth-api:/api
+
+  web:
+    build:
+      context: .
+      target: web
+    depends_on:
+      collector:
+        condition: service_completed_successfully
+    ports:
+      - "8080:8080"
+    volumes:
+      - azimuth-api:/data/web/api:ro
+
+volumes:
+  azimuth-state:
+  azimuth-api:

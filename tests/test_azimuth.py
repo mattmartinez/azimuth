@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import yaml
+
+from azimuth import collector
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class TestLineageCompiler(unittest.TestCase):
+    def test_parent_inheritance_and_diffs(self) -> None:
+        lineage = {
+            "version": 1,
+            "families": [
+                {
+                    "id": "fam1",
+                    "name": "Model A",
+                    "desc": "Test family",
+                    "base_config": {
+                        "base": "Qwen4-35B-A3B",
+                        "quant": "Q4_K_M",
+                        "temp": "1.0",
+                        "vision": "on",
+                    },
+                    "steps": [
+                        {"id": "s1", "title": "Baseline", "state": "sup", "date": "2026-12-01"},
+                        {
+                            "id": "s2",
+                            "title": "Text-only",
+                            "state": "sup",
+                            "date": "2026-12-02",
+                            "set": {"vision": "off", "quant": "Q4Q5 + Q8"},
+                        },
+                        {
+                            "id": "s3",
+                            "title": "Sampling",
+                            "state": "live",
+                            "date": "2026-12-03",
+                            "set": {"temp": "0.8"},
+                        },
+                    ],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tree = collector.build_tree_json(root, root, {"rig": {}}, lineage)
+
+        self.assertEqual(tree["schema_version"], 1)
+        fam = tree["families"][0]
+        self.assertEqual(fam["values"]["base"], "Qwen4-35B-A3B")
+        self.assertEqual(fam["values"]["vision"], "off")
+        self.assertEqual(fam["values"]["temp"], "0.8")
+
+        s1, s2, s3 = fam["steps"]
+        self.assertEqual(s1["effective_config"]["vision"], "on")
+        self.assertEqual(s2["changes"], {"vision": ["on", "off"], "quant": ["Q4_K_M", "Q4Q5 + Q8"]})
+        self.assertEqual(s2["effective_config"]["temp"], "1.0")
+        self.assertEqual(s3["changes"], {"temp": ["1.0", "0.8"]})
+        self.assertEqual(s3["effective_config"]["vision"], "off")
+
+    def test_validation_rejects_unknown_knob_and_bad_parent(self) -> None:
+        bad_knob = {
+            "version": 1,
+            "families": [
+                {
+                    "id": "f1",
+                    "name": "Bad",
+                    "desc": "Bad knob",
+                    "base_config": {"not_a_real_knob": "1"},
+                    "steps": [{"id": "s1", "title": "Init", "state": "live"}],
+                }
+            ],
+        }
+        with self.assertRaises(collector.ValidationError):
+            collector.validate_lineage(bad_knob)
+
+        bad_parent = {
+            "version": 1,
+            "families": [
+                {
+                    "id": "f1",
+                    "name": "Bad parent",
+                    "desc": "Missing step ref",
+                    "steps": [{"id": "s1", "title": "Init", "state": "live"}],
+                    "branches": [
+                        {
+                            "id": "b1",
+                            "key": "quant",
+                            "title": "Test",
+                            "state": "pruned",
+                            "parent": "nonexistent",
+                        }
+                    ],
+                }
+            ],
+        }
+        with self.assertRaises(collector.ValidationError):
+            collector.validate_lineage(bad_parent)
+
+    def test_preserves_last_good_tree_on_validation_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = root / "cfg"
+            out = root / "out"
+            db = root / "state.db"
+            cfg.mkdir()
+
+            (cfg / "tuneables.yaml").write_text("version: 1\nrig: {}\nsources: {}\n", encoding="utf-8")
+            (cfg / "snapshot.json").write_text(
+                json.dumps({"commit": "abc1234", "date": "2026-12-05", "dirty": False}),
+                encoding="utf-8",
+            )
+            good_lineage = {
+                "version": 1,
+                "families": [
+                    {
+                        "id": "f1",
+                        "name": "Good",
+                        "desc": "Healthy build",
+                        "base_config": {"base": "Test-7B"},
+                        "steps": [{"id": "s1", "title": "Live", "state": "live"}],
+                    }
+                ],
+            }
+            (cfg / "lineage.yaml").write_text(yaml.safe_dump(good_lineage), encoding="utf-8")
+
+            rc1 = collector.run_collector(root, cfg, db, out, skip_network=True, strict=True)
+            self.assertEqual(rc1, 0)
+            good_tree = json.loads((out / "tree.json").read_text(encoding="utf-8"))
+            self.assertEqual(good_tree["snapshot"]["commit"], "abc1234")
+            self.assertEqual(good_tree["families"][0]["name"], "Good")
+
+            # Now write a broken lineage.yaml
+            (cfg / "lineage.yaml").write_text("version: 1\nfamilies: []\n", encoding="utf-8")
+
+            # Non-strict mode preserves last good tree.json and marks status degraded
+            rc2 = collector.run_collector(root, cfg, db, out, skip_network=True, strict=False)
+            self.assertEqual(rc2, 0)
+            preserved = json.loads((out / "tree.json").read_text(encoding="utf-8"))
+            self.assertEqual(preserved["families"][0]["name"], "Good")
+            status = json.loads((out / "status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["overall"], "degraded")
+            self.assertIsNotNone(status["validation_error"])
+            health = json.loads((out / "health.json").read_text(encoding="utf-8"))
+            self.assertFalse(health["ok"])
+
+            # Strict mode exits non-zero
+            rc3 = collector.run_collector(root, cfg, db, out, skip_network=True, strict=True)
+            self.assertEqual(rc3, 2)
+
+    def test_workbench_hydration_and_router_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wb_file = root / "results.jsonl"
+            wb_records = [
+                {"model": "m-parent", "scenario": "R1", "wall_s": 200.0, "bugs_found": 6, "bugs_total": 6, "false_positives": 1, "decode_tok_s": 60.0, "cache_hit_pct": 85.0},
+                {"model": "m-live", "scenario": "R1", "wall_s": 100.0, "bugs_found": 6, "bugs_total": 6, "false_positives": 0, "decode_tok_s": 120.0, "cache_hit_pct": 92.0},
+                {"model": "m-pruned", "scenario": "R1", "wall_s": 250.0, "bugs_found": 6, "bugs_total": 6, "false_positives": 2, "decode_tok_s": 50.0, "cache_hit_pct": 80.0},
+            ]
+            wb_file.write_text("\n".join(json.dumps(r) for r in wb_records) + "\n", encoding="utf-8")
+
+            router_file = root / "profile-router.conf"
+            router_file.write_text(
+                'echo "[*]"\n'
+                'echo "max-context = 131072"\n'
+                'echo "temperature = 1.0"\n'
+                'echo "top-p = 0.95"\n'
+                'echo "reasoning-loop = conclude"\n'
+                'echo "[demo-model]"\n'
+                'echo "max-context = 262144"\n'
+                'echo "kv-dtype = rk8v4"\n'
+                'echo "host-kv-mib = 6144"\n'
+                'echo "expert-residency = host"\n'
+                'echo "expert-cache-mib = auto"\n'
+                'echo "expert-cache-adaptive = true"\n'
+                'echo "temperature = 0.8"\n'
+                'echo "min-p = 0.10"\n',
+                encoding="utf-8",
+            )
+
+            tuneables = {
+                "version": 1,
+                "rig": {
+                    "workstation": {
+                        "workbench_results": "results.jsonl",
+                        "router_config": "profile-router.conf",
+                    }
+                },
+            }
+            lineage = {
+                "version": 1,
+                "families": [
+                    {
+                        "id": "demo",
+                        "name": "Demo",
+                        "desc": "Demo family",
+                        "model_id": "demo-model",
+                        "base_config": {
+                            "context": "262,144",
+                            "kv": "rk8v4",
+                            "hostkv": "6,144 MiB",
+                            "vision": "off",
+                            "residency": "host",
+                            "cache": "auto (9,655 MiB)",
+                            "adaptive": "on",
+                            "temp": "0.8",
+                            "topp": "0.95",
+                            "minp": "0.10",
+                            "reason": "conclude",
+                        },
+                        "steps": [
+                            {"id": "s1", "title": "Parent", "state": "sup", "workbench_id": "m-parent"},
+                            {"id": "s2", "title": "Live", "state": "live", "workbench_id": "m-live"},
+                        ],
+                        "branches": [
+                            {
+                                "id": "b1",
+                                "key": "quant",
+                                "title": "Heavy quant",
+                                "state": "pruned",
+                                "parent": "s2",
+                                "new": "BF16",
+                                "workbench_id": "m-pruned",
+                            }
+                        ],
+                    }
+                ],
+            }
+
+            tree = collector.build_tree_json(root, root, tuneables, lineage)
+            fam = tree["families"][0]
+            self.assertEqual(fam["config_drift"], [])
+            self.assertEqual(fam["hero"], "100.0")
+            self.assertIn("-50.0% vs parent", fam["delta"])
+            self.assertEqual(fam["branches"][0]["metrics"][0], ["Benchmark time", "100.0 s", "250.0 s"])
+
+            # Introduce drift: change lineage temp to 0.6 while router stays 0.8
+            lineage["families"][0]["base_config"]["temp"] = "0.6"
+            tree_drift = collector.build_tree_json(root, root, tuneables, lineage)
+            drifts = tree_drift["families"][0]["config_drift"]
+            self.assertTrue(any("temp" in d for d in drifts))
+
+    def test_source_health_state_machine(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "state.db"
+            conn = collector.init_db(db)
+            tuneables = {
+                "priority_keywords": ["qwen4"],
+                "sources": {
+                    "github_tags": [
+                        {"id": "src_ok", "repo": "org/ok", "quiet_after_days": 30},
+                        {"id": "src_fail", "repo": "org/fail", "quiet_after_days": 30},
+                        {"id": "src_auth", "repo": "org/auth", "quiet_after_days": 30},
+                    ]
+                },
+            }
+
+            def fake_fetch(cfg, etag, user_agent=""):
+                if cfg["id"] == "src_ok":
+                    if etag == '"v1"':
+                        return 304, [], '"v1"'
+                    return (
+                        200,
+                        [
+                            {
+                                "item_id": "gh_tag:org/ok:v1",
+                                "kind": "github_tag",
+                                "title": "qwen4 v1",
+                                "url": "https://github.com/org/ok/releases/tag/v1",
+                                "published_at": collector.iso_now(),
+                                "summary": "release",
+                            }
+                        ],
+                        '"v1"',
+                    )
+                if cfg["id"] == "src_auth":
+                    raise RuntimeError("HTTP 401: Bad credentials")
+                raise RuntimeError("HTTP 502: Bad Gateway")
+
+            with mock.patch.object(collector, "fetch_github_tags", side_effect=fake_fetch):
+                # Run 1: ok, degraded (1 fail), needs_matt (401)
+                st1 = collector.poll_sources(conn, tuneables, seed=False, skip_network=False)
+                by_id = {s["id"]: s for s in st1["sources"]}
+                self.assertEqual(by_id["src_ok"]["state"], "ok")
+                self.assertEqual(by_id["src_fail"]["state"], "degraded")
+                self.assertEqual(by_id["src_auth"]["state"], "needs_matt")
+                self.assertEqual(st1["overall"], "degraded")
+
+                # Run 2 & 3: src_ok gets 304, src_fail hits 3-strike broken, src_auth stays paused
+                collector.poll_sources(conn, tuneables, seed=False, skip_network=False)
+                st3 = collector.poll_sources(conn, tuneables, seed=False, skip_network=False)
+                by_id3 = {s["id"]: s for s in st3["sources"]}
+                self.assertEqual(by_id3["src_ok"]["state"], "ok")
+                self.assertEqual(by_id3["src_fail"]["state"], "broken")
+                self.assertEqual(by_id3["src_fail"]["consecutive_failures"], 3)
+                self.assertEqual(by_id3["src_auth"]["state"], "needs_matt")
+                self.assertEqual(by_id3["src_auth"]["consecutive_failures"], 1)
+            conn.close()
+
+    def test_examples_compile_strictly(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            db = Path(td) / "azimuth.db"
+            rc = collector.run_collector(
+                repo_root=REPO_ROOT / "examples",
+                config_dir=REPO_ROOT / "examples",
+                db_path=db,
+                out_dir=out,
+                skip_network=True,
+                strict=True,
+            )
+            self.assertEqual(rc, 0)
+            tree = json.loads((out / "tree.json").read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(tree["families"]), 2)
+            self.assertEqual(tree["schema_version"], 1)
+
+
+class TestWebSecurityHardening(unittest.TestCase):
+    def test_no_inline_script_or_event_handlers_in_web_ui(self) -> None:
+        html = (REPO_ROOT / "web/index.html").read_text(encoding="utf-8")
+        js = (REPO_ROOT / "web/app.js").read_text(encoding="utf-8")
+        nginx = (REPO_ROOT / "nginx/default.conf").read_text(encoding="utf-8")
+
+        # Strict CSP in nginx
+        self.assertIn("Content-Security-Policy", nginx)
+        self.assertIn("default-src 'none'", nginx)
+        self.assertIn("script-src 'self'", nginx)
+        self.assertIn("style-src 'self'", nginx)
+
+        # No inline script content in index.html
+        inline_scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html, flags=re.IGNORECASE)
+        self.assertEqual(inline_scripts, [])
+        self.assertNotIn("<style", html.lower())
+
+        # No inline onclick/onerror/style attributes generated by app.js or index.html
+        for content in (html, js):
+            self.assertIsNone(re.search(r"\bon(?:click|error|load|change|input)\s*=", content, flags=re.IGNORECASE))
+            self.assertIsNone(re.search(r"\bstyle\s*=", content, flags=re.IGNORECASE))
+
+        # No fake sample data fallback and URL allowlist enforced
+        self.assertIn("ALLOWED_SCHEMES", js)
+        self.assertIn("EXPECTED_SCHEMA", js)
+        self.assertNotIn("SAMPLE_TREE", js)
+
+
+if __name__ == "__main__":
+    unittest.main()

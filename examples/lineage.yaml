@@ -1,0 +1,236 @@
+# Example Azimuth model lineage tree (sanitized sample dataset).
+# Every step inherits all knobs from its parent; only changed knobs go in `set:`.
+version: 1
+
+footnote: "Example dataset included with Azimuth. Replace examples/ with your own measured benchmarks and config history."
+
+scorecard:
+  started_on: "2026-12-01"
+  pitches_made: 4
+  pitches_accepted: 3
+  shipped_live: 2
+  pruned_after_test: 1
+
+families:
+  - id: qwen4-moe
+    name: "Qwen4-35B-A3B"
+    short_name: "Qwen4-35B"
+    host_role: workstation
+    desc: "Sparse MoE · 35B total / 3B active"
+    summary: "256K ctx · 118.5 tok/s · adaptive cache"
+    na: [gdn]
+    overview_keys: [base, quant, build, context, cache]
+    hero: "280.2"
+    unit: "s"
+    delta: "-39.1% vs baseline · 460.1 s → 280.2 s"
+    stats:
+      - ["Throughput", "102–122 tok/s (118.5 @ 126K)"]
+      - ["Pass rate", "4 / 4 (0 retries)"]
+      - ["VRAM / RAM", "15.7 GiB VRAM / 22 GiB RAM"]
+      - ["Cache hit rate", "91.4%"]
+    recent:
+      - ["Adaptive cache", "280.2 s full suite (4/4 pass)"]
+      - ["Text-only + Cache", "+33.5% sustained multi-turn throughput"]
+    base_config:
+      base: "Qwen4-35B-A3B"
+      quant: "Q4_K_M"
+      format: "GGUF"
+      build: "llama.cpp"
+      gpu: "SM120a"
+      lora: "none"
+      vector: "none"
+      adapter: "none"
+      passes: "1"
+      omega: "off"
+      context: "131,072"
+      kv: "q8_0"
+      hostkv: "0 MiB"
+      vision: "on"
+      residency: "host"
+      cache: "fixed (7,963 MiB)"
+      adaptive: "off"
+      ngram: "RAM"
+      draft: "MTP"
+      tokens: "3"
+      temp: "1.0"
+      topk: "20"
+      topp: "0.95"
+      minp: "0.00"
+      reason: "conclude"
+    steps:
+      - id: s1
+        title: "Stock Q4"
+        state: sup
+        date: "2026-12-03"
+        metrics:
+          - ["Benchmark time", "—", "460.1 s"]
+          - ["Avg decode", "—", "50.4 tok/s"]
+        why: "Baseline run on stock GGUF Q4_K_M established pass accuracy before engine and cache tuning."
+      - id: s2
+        title: "Native engine"
+        state: sup
+        date: "2026-12-04"
+        set:
+          quant: "Q4Q5 + Q8"
+          format: "ninfer v3"
+          build: "ninfer-serve 2026-12-04.1"
+          context: "262,144"
+          kv: "rk8v4"
+          hostkv: "2,048 MiB"
+          ngram: "IQ4_NL (disk)"
+        metrics:
+          - ["Max context", "131,072", "262,144 (rk8v4)"]
+          - ["N-gram RAM overhead", "11 GiB", "0 GiB (NVMe disk)"]
+        why: "Moved to native SM120a runtime with disk-backed n-gram table and 256K rk8v4 KV cache."
+      - id: s3
+        title: "Adaptive cache"
+        state: sup
+        date: "2026-12-04"
+        set:
+          cache: "auto (7,963 MiB)"
+          adaptive: "on"
+        metrics:
+          - ["Benchmark time", "460.1 s", "280.2 s"]
+          - ["Avg decode", "50.4 tok/s", "84.2 tok/s"]
+        why: "Adaptive GPU expert caching eliminated thrashing and more than doubled active decode throughput."
+      - id: s4
+        title: "Text-only + Cache"
+        state: sup
+        date: "2026-12-04"
+        set:
+          vision: "off"
+          hostkv: "6,144 MiB"
+          cache: "auto (9,655 MiB)"
+        metrics:
+          - ["Sustained throughput", "62.1 tok/s", "+33.5% (82.9 tok/s)"]
+          - ["Expert cache", "7,963 MiB", "9,655 MiB (+21.2%)"]
+        why: "Disabling the unused vision tower returned 1.69 GiB of VRAM directly to the GPU expert cache."
+      - id: s5
+        title: "Sampling tune"
+        state: live
+        date: "2026-12-04"
+        set:
+          temp: "0.8"
+          minp: "0.10"
+        metrics:
+          - ["Tail pruning", "min_p=0.00", "min_p=0.10 @ temp=0.8"]
+        why: "Tightened low-probability token tail while preserving enough entropy to avoid tool-call loops."
+    branches:
+      - id: b-iq4nl
+        key: quant
+        title: "UD-IQ4_NL GGUF"
+        state: pruned
+        parent: s1
+        date: "2026-12-03"
+        new: "UD-IQ4_NL"
+        metrics:
+          - ["Benchmark time", "460.1 s", "516.8 s"]
+        why: "Dynamic IQ4_NL quant passed all checks but ran 56.7s slower than Q4_K_M on the same hardware."
+      - id: b-loop
+        key: adapter
+        title: "Looped-Qwen4 · T=3"
+        state: radar
+        idea_stage: has_numbers
+        stage: "Published weights + benchmarks"
+        block: "Runtime 4-stream HC loop-adapter support"
+        date: "2026-12-05"
+        new: "22.8 MB zero-LoRA (T=3)"
+        why: "Recurrent-depth loop adapter over layers 12–27 shows +18.3 pp LiveCodeBench v6 with frozen base weights."
+        evidence:
+          - url: "https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B"
+            note: "MIT-licensed 22.8 MB loop adapter checkpoint"
+      - id: b-dflash2
+        key: draft
+        title: "DFlash2"
+        state: radar
+        idea_stage: runs_on_hardware
+        stage: "Engine support merged"
+        date: "2026-12-05"
+        new: "DFlash2 speculative drafting"
+        why: "Ready to A/B test against MTP=3 on long-context coding sessions."
+
+  - id: dense-ternary
+    name: "Ternary 27B Dense"
+    short_name: "Ternary 27B"
+    host_role: workstation
+    desc: "Dense 27B · PQ2_0 ternary"
+    summary: "256K ctx · fits fully in 16 GB VRAM"
+    na: [residency, cache, adaptive, ngram, vision]
+    overview_keys: [base, quant, build, context, draft]
+    hero: "—"
+    unit: "s"
+    delta: "Dense fallback · zero CPU expert offload"
+    stats:
+      - ["Throughput", "~195 tok/s"]
+      - ["VRAM / RAM", "14.8 GiB VRAM"]
+      - ["Cold start", "9 s"]
+    base_config:
+      base: "Ternary-27B"
+      quant: "PQ2_0"
+      format: "ninfer v3"
+      build: "ninfer-serve 2026-12-04.1"
+      gpu: "SM120a"
+      lora: "none"
+      vector: "coding-terse : 2.5"
+      adapter: "none"
+      passes: "1"
+      omega: "off"
+      context: "262,144"
+      kv: "rk8v4"
+      hostkv: "0 MiB"
+      gdn: "fp16"
+      draft: "MTP"
+      tokens: "3"
+      temp: "1.0"
+      topk: "20"
+      topp: "0.95"
+      minp: "0.00"
+      reason: "conclude"
+    steps:
+      - id: t1
+        title: "Baseline 256K"
+        state: live
+        date: "2026-12-01"
+        why: "Dense 27B ternary weights plus 256K rk8v4 KV cache fit entirely inside 16 GB VRAM."
+
+  - id: laptop-mlx
+    name: "Companion EXL3 / MLX"
+    short_name: "Companion MLX"
+    host_role: laptop
+    desc: "Apple Silicon · 24 GB Unified Memory"
+    summary: "Offline mobile coding profile"
+    na: [residency, cache, adaptive, ngram, gdn]
+    overview_keys: [base, quant, build, context, temp]
+    hero: "—"
+    unit: "s"
+    delta: "Offline laptop baseline"
+    stats:
+      - ["VRAM / RAM", "17.7 GiB usable Metal"]
+    base_config:
+      base: "Compact MoE"
+      quant: "EXL3 / 4-bit"
+      format: "MLX"
+      build: "mlx-serve"
+      gpu: "Apple Metal"
+      lora: "none"
+      vector: "none"
+      adapter: "none"
+      passes: "1"
+      omega: "off"
+      context: "65,536"
+      kv: "fp8"
+      hostkv: "0 MiB"
+      vision: "off"
+      draft: "none"
+      tokens: "0"
+      temp: "0.7"
+      topk: "20"
+      topp: "0.95"
+      minp: "0.05"
+      reason: "conclude"
+    steps:
+      - id: m1
+        title: "Mobile baseline"
+        state: live
+        date: "2026-12-02"
+        why: "Portable offline profile sized strictly within the 24 GB unified memory Metal budget."

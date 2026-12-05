@@ -1,0 +1,127 @@
+<p align="center">
+  <img src="assets/azimuth-og-1280x640.png" alt="Azimuth — Everything is a hypothesis." width="100%">
+</p>
+
+# Azimuth
+
+**Everything is a hypothesis.**
+
+Azimuth is an open-source local-LLM model lineage, configuration tree, and research radar.
+
+It is a read-only system for tracking how a local model family is assembled, tuned, measured, superseded, pruned, or placed on radar. Instead of flattening model history into a changelog, Azimuth shows the full active configuration, the exact knob diffs at every step, the measured evidence behind each decision, and the dead ends you already tested so you don't retry them blindly.
+
+<p align="center">
+  <img src="assets/azimuth-desktop-preview.png" alt="Azimuth UI preview" width="100%">
+</p>
+
+## Why Azimuth
+
+Running local LLMs seriously means juggling dozens of coupled knobs across engines, quants, KV dtypes, GPU expert caches, loop adapters, draft methods, and sampling schedules. Over a week of experiments, three things break down:
+
+1. **You lose track of *why* a knob has its current value.**
+2. **You forget what already failed** — and waste hours re-testing a quant or offload layout you already pruned.
+3. **Your notes drift from the live router config** — and stale upstream watchers fail silently.
+
+Azimuth solves all three with a deterministic compiler and a zero-dependency static UI:
+
+- **Parent-inherited configuration trees:** Declare `base_config` once and list only changed knobs (`set:`) at each step. Azimuth resolves full historical snapshots (`effective_config`) and automatic before/after diffs (`changes`).
+- **Measured evidence, never fake data:** Hydrates benchmark suites directly from JSONL logs, derives modal callouts by rule, and refuses to fall back to invented sample numbers if `/api/tree.json` fails to load.
+- **Router drift detection:** Optionally compares declared live knobs against your active inference router preset (e.g., `profile-router.conf`) and flags mismatches directly in the UI.
+- **Last-good preservation:** Validates `lineage.yaml` strictly before publishing; a broken edit never blanks the live site — Azimuth keeps the last good `tree.json` and surfaces the exact validation error in `status.json`.
+- **Upstream research radar:** Deterministically polls allowlisted GitHub tags/releases/PRs and Hugging Face orgs with ETag caching, SQLite dedupe, silent-source detection, and 3-strike fault tracking — zero LLMs or secrets required in the collector container.
+- **Hardened zero-framework web UI:** Split `index.html`, `tokens.css`, `app.css`, and `app.js` with zero inline scripts, zero inline event handlers, strict URL scheme filtering, and a locked-down `Content-Security-Policy` (`default-src 'none'; script-src 'self'; style-src 'self'`).
+
+## Quick Start
+
+### Option 1: Docker Compose (fastest)
+
+```bash
+git clone https://github.com/mattmartinez/azimuth.git
+cd azimuth
+docker compose up --build
+```
+
+Open **http://localhost:8080** to inspect the example lineage tree.
+
+### Option 2: Run locally with Python 3.12+
+
+```bash
+pip install pyyaml
+python3 -m azimuth.collector \
+  --config-dir examples \
+  --db /tmp/azimuth.db \
+  --out-dir web/api \
+  --seed \
+  --skip-network \
+  --strict
+
+python3 -m http.server 8080 --directory web
+```
+
+To poll live upstream GitHub and Hugging Face sources configured in `examples/tuneables.yaml`, omit `--skip-network` (and optionally export `GITHUB_TOKEN` to raise GitHub API rate limits).
+
+## Repository Layout
+
+```text
+azimuth/
+├── azimuth/
+│   └── collector.py         # Deterministic YAML validator, tree compiler & source poller
+├── web/
+│   ├── index.html           # Minimal strict-CSP document shell
+│   ├── tokens.css           # Brand & state design tokens
+│   ├── app.css              # Layout & modal styles
+│   ├── app.js               # Zero-framework UI (reads ./api/tree.json & ./api/status.json)
+│   ├── azimuth-mark.svg     # 045° bearing dial mark
+│   └── favicon.{svg,ico}    # Icons
+├── nginx/
+│   └── default.conf         # Strict CSP + security headers
+├── examples/
+│   ├── tuneables.yaml       # Hardware envelope & watched GitHub/HF sources
+│   ├── lineage.yaml         # Parent-inherited model lineage example
+│   ├── AZIMUTH.md           # Research brief template
+│   └── k8s/azimuth.yaml     # Hardened Kubernetes Deployment + CronJob example
+├── tests/
+│   └── test_azimuth.py      # Unit, validation, drift, and CSP/security tests
+├── assets/                  # Brand guide, lockups, and preview imagery
+├── Dockerfile               # Multi-target collector + unprivileged web images
+└── docker-compose.yml       # Local one-command stack
+```
+
+## Schema Overview
+
+### `lineage.yaml`
+
+- `version: 1`
+- `groups` *(optional)* — override the default 7-group / 26-knob catalog with your own knob keys and labels.
+- `scorecard` — running counts (`started_on`, `pitches_made`, `pitches_accepted`, `shipped_live`, `pruned_after_test`).
+- `families[]` — each model family defines:
+  - `id`, `name`, `short_name`, `host_role` (`workstation` | `laptop`), `desc`, `summary`
+  - `base_config` — starting knob map
+  - `steps[]` — chronological spine (`state`: `sup` | `live` | `testing`) with `set:` deltas, optional `workbench_id`, `metrics`, `why`, `evidence`, and `thread_url`
+  - `branches[]` — pruned experiments (`pruned`) and tracked candidates (`radar` | `testing`) attached to a knob (`key`) and optional `parent` step
+  - `model_id` *(optional)* — links the family to a section in your inference router preset for automatic live drift detection
+
+### Provenance (`snapshot.json`)
+
+Place a `snapshot.json` next to `lineage.yaml` (or run the collector inside a Git checkout):
+
+```json
+{"commit": "a1b2c3d", "date": "2026-12-05", "dirty": false}
+```
+
+Azimuth embeds this provenance into `tree.json` and displays `Data as of <commit> (<date>)` in the footer so stale or dirty deployments are always visible.
+
+## Running Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## Ethos
+
+*Everything is a hypothesis.*
+*Man's deadliest weapon is his mind.*
+
+## License
+
+[MIT](LICENSE)
