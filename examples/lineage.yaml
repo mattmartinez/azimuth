@@ -128,7 +128,7 @@ families:
       - id: b-loop
         key: adapter
         title: "Looped-Qwen4 · T=3"
-        state: radar
+        state: queued
         parent: s5
         idea_stage: has_numbers
         stage: "Published weights + benchmarks"
@@ -142,7 +142,7 @@ families:
       - id: b-dflash2
         key: draft
         title: "DFlash2"
-        state: radar
+        state: queued
         parent: s5
         idea_stage: runs_on_hardware
         stage: "Engine support merged"

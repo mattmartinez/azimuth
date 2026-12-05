@@ -57,7 +57,7 @@ sources:
 
 ### 2. `lineage.yaml`
 
-Defines model families, their chronological evolution spines (`steps`), and pruned/on-radar experiments (`branches`).
+Defines model families, their chronological evolution spines (`steps`), and rejected/queued/benchmarked experiments (`branches`).
 
 - **`version`**: must be `1`.
 - **`groups`** *(optional)*: custom `[[groupTitle, [[knobKey, knobLabel], ...]], ...]`. Omit to use the built-in 7-group / 26-knob catalog (`base`, `quant`, `format`, `build`, `gpu`, `lora`, `vector`, `adapter`, `passes`, `omega`, `context`, `kv`, `hostkv`, `vision`, `gdn`, `residency`, `cache`, `adaptive`, `ngram`, `draft`, `tokens`, `temp`, `topk`, `topp`, `minp`, `reason`).
@@ -76,7 +76,7 @@ Defines model families, their chronological evolution spines (`steps`), and prun
     - `metrics`: list of `[measurement, before, after]` rows
     - `why`, `evidence: [{url, note}]`, `thread_url`
   - `branches[]`:
-    - `id`, `key` (target knob), `title`, `state` (`radar` | `pruned` | `testing`)
+    - `id`, `key` (target knob), `title`, `state` (`queued` | `pruned` | `testing`)
     - `parent` *(optional)*: step `id` where this experiment forked
     - `idea_stage` *(optional)*: `heard_of` | `has_code` | `has_numbers` | `runs_on_hardware` | `tested`
     - `stage`, `block`, `date`, `old`, `new`, `workbench_id`, `metrics`, `why`, `evidence`, `thread_url`
@@ -104,7 +104,7 @@ When `router_config` is configured and a family declares `model_id`, Azimuth par
 | `GET /api/tree.json` | `schema_version`, `generated_at`, `snapshot`, `footnote`, `rig`, `router_models`, `counts`, `scorecard`, `groups`, and resolved `families[]` (with `values`, `config_drift`, per-step `effective_config` & `changes`, and `branches`). |
 | `GET /api/status.json` | `schema_version`, `generated_at`, `collector_last_run`, `overall` (`ok` / `warning` / `degraded`), `validation_error`, `new_items_this_run`, `pending_intake_count`, and per-source status (`ok` / `degraded` / `broken` / `quiet` / `needs_matt` / `skipped`). |
 | `GET /api/intake.json` | Un-triaged upstream items queued from watched GitHub/HF sources (`count`, `priority_count`, `items[]` with `priority_hits`, `url`, `summary`). |
-| `GET /api/health.json` | Compact probe endpoint (`ok`, `overall`, `validation_error`, `collector_last_run`, `pending_intake_count`, `live_families`, `on_radar_ideas`, `config_drifts`). |
+| `GET /api/health.json` | Compact probe endpoint (`ok`, `overall`, `validation_error`, `collector_last_run`, `pending_intake_count`, `live_families`, `queued_ideas`, `config_drifts`). |
 
 ## Validation & Failure Behavior
 

@@ -167,7 +167,7 @@
   }
 
   function isUntestedRunnable(br) {
-    return br.state === 'radar' && br.idea_stage === 'runs_on_hardware' && !br.block;
+    return br.state === 'queued' && br.idea_stage === 'runs_on_hardware' && !br.block;
   }
 
   function totalUntestedRunnable() {
@@ -215,7 +215,7 @@
     return {
       tagCls: 'blocked',
       tagText: '◇ BLOCKED',
-      kicker: '◇ ON RADAR · BLOCKED',
+      kicker: '◇ BLOCKED',
       explain: 'Tracked upstream, but blocked on missing runtime or hardware support before it can be benchmarked.',
       cta: 'DETAILS ›',
     };
@@ -239,7 +239,7 @@
         return m ? m[0] : String(row[2]).slice(0, 18);
       }
     }
-    if (state === 'radar' && item?.block) return 'BLOCKED';
+    if (state === 'queued' && item?.block) return 'BLOCKED';
     return '';
   }
 
@@ -292,14 +292,14 @@
               <button type="button" class="rail-btn" data-action="overview" aria-pressed="${viewMode === 'overview'}">
                 <span class="digit">0</span>
                 <span class="nav-name">Overview &amp; Queue</span>
-                <span class="nav-meta">${benchCount > 0 ? `${benchCount} DEC` : untestedCount > 0 ? `${untestedCount} NEW` : `${DATA.counts?.on_radar || 0} ◇`}</span>
+                <span class="nav-meta">${benchCount > 0 ? `${benchCount} DEC` : untestedCount > 0 ? `${untestedCount} NEW` : `${DATA.counts?.queued || 0} ◇`}</span>
               </button>
             </nav>
 
             <p class="rail-label">Active rig (${actives.length})</p>
             <nav aria-label="Active models">
               ${actives.map((f, idx) => {
-                const bCount = (f.branches || []).filter((b) => b.state === 'testing' || b.state === 'radar').length;
+                const bCount = (f.branches || []).filter((b) => b.state === 'testing' || b.state === 'queued').length;
                 const meta = f.hero && f.hero !== '—'
                   ? `${f.hero}s`
                   : bCount > 0
@@ -449,7 +449,7 @@
         ${slotDefs.map((slot) => {
           const stepHits = (fam.steps || []).filter((s) => (s.subsystems || []).includes(slot.group)).length;
           const expHits = (fam.branches || []).filter(
-            (b) => (b.state === 'radar' || b.state === 'testing') && (b.subsystems || [groupForKnob(b.key)]).includes(slot.group)
+            (b) => (b.state === 'queued' || b.state === 'testing') && (b.subsystems || [groupForKnob(b.key)]).includes(slot.group)
           ).length;
           const badge = expHits > 0 ? `◇${expHits}` : stepHits > 0 ? `×${stepHits}` : '';
           const pressed = activeSubsystem === slot.group;
@@ -549,7 +549,7 @@
             const barCls = r.state === 'pruned'
               ? 'pruned'
               : isPartialPass
-                ? 'radar'
+                ? 'queued'
                 : r.state === 'live'
                   ? 'live'
                   : Number(r.wall_s) === minWall
@@ -606,7 +606,7 @@
 
     const prunedCount = branches.filter((b) => b.state === 'pruned').length;
     const benchCount = branches.filter((b) => b.state === 'testing').length;
-    const untestedCount = branches.filter((b) => b.state === 'radar').length;
+    const untestedCount = branches.filter((b) => b.state === 'queued').length;
     const hasAnyBranches = branches.length > 0;
     const famBench = [...(fam.benchmarks || [])].sort((a, b) => a.wall_s - b.wall_s);
 
@@ -625,7 +625,7 @@
             <span class="leg-live" title="Currently running on your rig">■ LIVE</span>
             <span class="leg-sup" title="Earlier kept step in your chain">□ KEPT</span>
             <span class="leg-bench" title="Benchmarked — compare numbers to promote or reject">● BENCHMARKED</span>
-            <span class="leg-radar" title="Available idea — not benchmarked yet">◇ UNTESTED</span>
+            <span class="leg-queued" title="Available idea — not benchmarked yet">◇ UNTESTED</span>
             <span class="leg-pruned" title="Tested and rejected">× REJECTED</span>
             ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} ×</button>` : ''}
           </div>
@@ -831,7 +831,7 @@
       ` : ''}
 
       <div class="insp-sec">
-        <h3>${st === 'pruned' ? 'Why It Was Rejected' : st === 'radar' ? 'What It Is & Why Watch It' : st === 'testing' ? 'Benchmark Takeaways' : 'Why This Change Was Kept'}</h3>
+        <h3>${st === 'pruned' ? 'Why It Was Rejected' : st === 'queued' ? 'What It Is & Why Watch It' : st === 'testing' ? 'Benchmark Takeaways' : 'Why This Change Was Kept'}</h3>
         <p class="insp-prose">${esc(item.why || '—')}</p>
       </div>
 
@@ -928,7 +928,7 @@
     const allCandidates = [];
     for (const f of DATA.families || []) {
       for (const b of f.branches || []) {
-        if (b.state === 'testing' || b.state === 'radar') allCandidates.push({ fam: f, br: b });
+        if (b.state === 'testing' || b.state === 'queued') allCandidates.push({ fam: f, br: b });
       }
     }
     const rank = (b) => (b.state === 'testing' ? 2 : isUntestedRunnable(b) ? 1 : 0);
@@ -950,7 +950,7 @@
           <div class="kpi-tile">
             <span class="kpi-lbl">Untested ideas</span>
             <span class="kpi-val green">${totalUntestedRunnable()}</span>
-            <span class="kpi-note">${DATA.counts?.on_radar || 0} total on radar</span>
+            <span class="kpi-note">${DATA.counts?.queued || 0} total queued</span>
           </div>
           <div class="kpi-tile">
             <span class="kpi-lbl">Rejected</span>
@@ -979,7 +979,7 @@
             <div class="active-cards">
               ${actives.map((f) => {
                 const previewKeys = (f.overview_keys || ['base', 'quant', 'build', 'context']).slice(0, 4);
-                const rCnt = (f.branches || []).filter((b) => b.state === 'radar').length;
+                const rCnt = (f.branches || []).filter((b) => b.state === 'queued').length;
                 const tCnt = (f.branches || []).filter((b) => b.state === 'testing').length;
                 const pCnt = (f.branches || []).filter((b) => b.state === 'pruned').length;
                 return `
@@ -1138,7 +1138,7 @@
         <span class="sep">│</span>
         <span class="status-prov">${esc(prov)}</span>
         <span class="sep status-prov">│</span>
-        <span>${DATA.counts?.live || 0} LIVE · ${totalBenchmarkedBranches()} BENCHMARKED · ${DATA.counts?.on_radar || 0} UNTESTED · ${DATA.counts?.config_drifts || 0} DRIFT</span>
+        <span>${DATA.counts?.live || 0} LIVE · ${totalBenchmarkedBranches()} BENCHMARKED · ${DATA.counts?.queued || 0} UNTESTED · ${DATA.counts?.config_drifts || 0} DRIFT</span>
         <span class="status-right">
           <span class="status-motto">EVERYTHING IS A HYPOTHESIS.</span>
           <button type="button" class="status-btn" data-action="open-health">HEALTH ↗</button>

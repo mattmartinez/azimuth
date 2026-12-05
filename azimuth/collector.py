@@ -105,7 +105,7 @@ DEFAULT_GROUPS: list[list[Any]] = [
 ]
 
 VALID_STEP_STATES = {"live", "sup", "testing"}
-VALID_BRANCH_STATES = {"radar", "pruned", "testing"}
+VALID_BRANCH_STATES = {"queued", "pruned", "testing"}
 VALID_HOST_ROLES = {"workstation", "laptop"}
 VALID_TIERS = {"active", "standby"}
 
@@ -1710,8 +1710,8 @@ def build_tree_json(
 
     live_count = sum(1 for f in families if any(s["state"] == "live" for s in f["steps"]))
     active_count = sum(1 for f in families if f["tier"] == "active")
-    radar_count = sum(
-        sum(1 for b in f["branches"] if b["state"] == "radar") for f in families
+    queued_count = sum(
+        sum(1 for b in f["branches"] if b["state"] == "queued") for f in families
     )
     pruned_count = sum(
         sum(1 for b in f["branches"] if b["state"] == "pruned") for f in families
@@ -1729,7 +1729,7 @@ def build_tree_json(
             "families": len(families),
             "active": active_count,
             "live": live_count,
-            "on_radar": radar_count,
+            "queued": queued_count,
             "pruned": pruned_count,
             "config_drifts": drift_count,
         },
@@ -1784,9 +1784,6 @@ def resolve_paths(repo_root: Path | None, config_dir: Path | None) -> tuple[Path
     if repo_root is None:
         raise SystemExit("Either --repo-root or --config-dir must be provided")
     resolved_repo = repo_root.resolve()
-    homelab_subdir = resolved_repo / "services/local-llm/radar"
-    if (homelab_subdir / "tuneables.yaml").exists():
-        return resolved_repo, homelab_subdir
     return resolved_repo, resolved_repo
 
 
@@ -1836,18 +1833,18 @@ def run_collector(
     if tree is not None:
         atomic_write_json(tree_path, tree)
         live_nodes = tree["counts"]["live"]
-        on_radar = tree["counts"]["on_radar"]
+        queued_ideas = tree["counts"]["queued"]
         drift_count = tree["counts"]["config_drifts"]
     else:
         # Preserve the last good tree.json on disk if one exists
         live_nodes = None
-        on_radar = None
+        queued_ideas = None
         drift_count = None
         if tree_path.exists():
             try:
                 prev = json.loads(tree_path.read_text(encoding="utf-8"))
                 live_nodes = (prev.get("counts") or {}).get("live")
-                on_radar = (prev.get("counts") or {}).get("on_radar")
+                queued_ideas = (prev.get("counts") or {}).get("queued")
                 drift_count = (prev.get("counts") or {}).get("config_drifts")
             except Exception:
                 pass
@@ -1860,7 +1857,7 @@ def run_collector(
         "collector_last_run": status["collector_last_run"],
         "pending_intake_count": status["pending_intake_count"],
         "live_families": live_nodes,
-        "on_radar_ideas": on_radar,
+        "queued_ideas": queued_ideas,
         "config_drifts": drift_count,
     }
 

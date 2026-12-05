@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "azimuth-llm"
 version = "0.1.0"
-description = "Open-source local-LLM model lineage, configuration tree, and research radar."
+description = "Open-source local-LLM model lineage, configuration tree, and experiment tracker."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"

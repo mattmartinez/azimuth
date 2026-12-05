@@ -1,6 +1,6 @@
 # Azimuth brand guide
 
-Azimuth is an open-source local-LLM model lineage, configuration tree, and research radar. The visual language should feel technical, sparse, and trustworthy — closer to instrumentation than marketing.
+Azimuth is an open-source local-LLM model lineage, configuration tree, and experiment tracker. The visual language should feel technical, sparse, and trustworthy — closer to instrumentation than marketing.
 
 ## Core idea
 - **Primary tagline:** Everything is a hypothesis.
@@ -49,7 +49,7 @@ Keep clear space around the mark equal to the diameter of the center dot × 4. A
 - **Superseded:** open circle
 - **Pruned:** x mark
 - **Testing:** concentric dot / ring
-- **On radar:** dashed open diamond
+- **Queued / Untested:** dashed open diamond
 
 ## Export notes
 Logo and social SVG text is converted to vector paths for portable rendering. Light variants use #0054b8 for the mark for contrast. No font files are bundled. The product previews are browser renders of the existing Layout A prototype, with supplied sample data rather than production telemetry.

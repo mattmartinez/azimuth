@@ -5,9 +5,9 @@
 
 **Everything is a hypothesis.**
 
-Azimuth is an open-source local-LLM model lineage, configuration tree, and research radar.
+Azimuth is an open-source local-LLM model lineage, configuration tree, and experiment tracker.
 
-It is a read-only system for tracking how a local model family is assembled, tuned, measured, superseded, pruned, or placed on radar. Instead of flattening model history into a changelog, Azimuth shows the full active configuration, the exact knob diffs at every step, the measured evidence behind each decision, and the dead ends you already tested so you don't retry them blindly.
+It is a read-only system for tracking how a local model family is assembled, tuned, measured, superseded, rejected, or queued for testing. Instead of flattening model history into a changelog, Azimuth shows the full active configuration, the exact knob diffs at every step, plain-English explanations of what each knob controls, the measured evidence behind each decision, and the dead ends you already tested so you don't retry them blindly.
 
 <p align="center">
   <img src="assets/azimuth-preview-desktop.png" alt="Azimuth UI preview" width="100%">
@@ -28,7 +28,7 @@ Azimuth solves all three with a deterministic compiler and a zero-dependency sta
 - **Measured evidence, never fake data:** Hydrates benchmark suites directly from JSONL logs, derives modal callouts by rule, and refuses to fall back to invented sample numbers if `/api/tree.json` fails to load.
 - **Router drift detection:** Optionally compares declared live knobs against your active inference router preset (e.g., `profile-router.conf`) and flags mismatches directly in the UI.
 - **Last-good preservation:** Validates `lineage.yaml` strictly before publishing; a broken edit never blanks the live site — Azimuth keeps the last good `tree.json` and surfaces the exact validation error in `status.json`.
-- **Upstream research radar:** Deterministically polls allowlisted GitHub tags/releases/PRs and Hugging Face orgs with ETag caching, SQLite dedupe, silent-source detection, and 3-strike fault tracking — zero LLMs or secrets required in the collector container.
+- **Upstream release watcher:** Deterministically polls allowlisted GitHub tags/releases/PRs and Hugging Face orgs with ETag caching, SQLite dedupe, silent-source detection, and 3-strike fault tracking — zero LLMs or secrets required in the collector container.
 - **Hardened zero-framework web UI:** Split `index.html`, `tokens.css`, `app.css`, and `app.js` with zero inline scripts, zero inline event handlers, strict URL scheme filtering, and a locked-down `Content-Security-Policy` (`default-src 'none'; script-src 'self'; style-src 'self'`).
 
 ## Quick Start
@@ -107,7 +107,7 @@ azimuth/
   - `id`, `name`, `short_name`, `host_role` (`workstation` | `laptop`), `desc`, `summary`
   - `base_config` — starting knob map
   - `steps[]` — chronological spine (`state`: `sup` | `live` | `testing`) with `set:` deltas, optional `workbench_id`, `metrics`, `why`, `evidence`, and `thread_url`
-  - `branches[]` — pruned experiments (`pruned`) and tracked candidates (`radar` | `testing`) attached to a knob (`key`) and optional `parent` step
+  - `branches[]` — rejected experiments (`pruned`), benchmarked candidates (`testing`), and queued ideas (`queued`) attached to a knob (`key`) and optional `parent` step
   - `model_id` *(optional)* — links the family to a section in your inference router preset for automatic live drift detection
 
 ### Provenance (`snapshot.json`)
