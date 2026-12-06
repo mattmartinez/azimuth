@@ -1,20 +1,20 @@
-/* Azimuth: Signal Terminal Orange on ink, flat, all monospace. */
+/* Azimuth: Signal Terminal Orange on warm obsidian, flat, all monospace. */
 :root {
   color-scheme: dark;
-  --bg: #05070b;
-  --popover: #0b0e14;
-  --surface: #090c11;
+  --bg: #080706;
+  --popover: #130f0b;
+  --surface: #0f0c09;
   --accent: #ff6b1a;
   --accent-hover: #ff853d;
-  --accent-ink: #05070b;
-  --line: rgba(255, 107, 26, 0.65);
-  --line-strong: #ff6b1a;
-  --line-hair: rgba(255, 107, 26, 0.18);
-  --hover: rgba(255, 107, 26, 0.10);
-  --active: rgba(255, 107, 26, 0.18);
-  --text: #eceff4;
-  --muted: #9aa2b1;
-  --quiet: #6d7585;
+  --accent-ink: #080706;
+  --line: rgba(255, 128, 56, 0.26);
+  --line-strong: rgba(255, 107, 26, 0.52);
+  --line-hair: rgba(255, 128, 56, 0.13);
+  --hover: rgba(255, 107, 26, 0.09);
+  --active: rgba(255, 107, 26, 0.16);
+  --text: #f3ede4;
+  --muted: #a99b8c;
+  --quiet: #76685b;
   --green: #3fb950;
   --green-dim: rgba(63, 185, 80, 0.14);
   --warn: #e3b341;
