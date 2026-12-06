@@ -34,6 +34,69 @@
     reason: 'Controls how thinking/reasoning blocks terminate (conclude = cleanly close reasoning before answering).',
   };
 
+  const BENCHMARK_GUIDE = [
+    {
+      title: 'Quantization & KV Cache',
+      knobs: 'quant · kv',
+      badge: 'imported',
+      badgeLabel: 'IMPORTED',
+      tool: 'llama-perplexity --kl-divergence',
+      desc: 'Measures mean, median, and p99 KL divergence plus same-top-1% agreement against the BF16/FP16 reference. Feed real agent or tool-call transcripts when possible, not only WikiText. Once a quant is near lossless (>=99% of BF16), KLD stops ranking well, so switch to a functional eval.',
+      cmd: 'azimuth import kld.txt --config-dir my-rig',
+      links: [
+        { label: 'llama.cpp perplexity', url: 'https://github.com/ggml-org/llama.cpp/tree/master/tools/perplexity' },
+      ],
+    },
+    {
+      title: 'Engine, Offload & Context Depth',
+      knobs: 'build · gpu · cache · residency',
+      badge: 'imported',
+      badgeLabel: 'IMPORTED',
+      tool: 'llama-bench -o json',
+      desc: 'Separates prompt processing (pp) and token generation (tg) across real occupied context depths (-d 4096, -d 16384, etc.) instead of empty-context sweeps. Azimuth converts stddev into standard error (±) and refuses to compare mismatched depths.',
+      cmd: 'azimuth import bench.json --config-dir my-rig',
+      links: [
+        { label: 'llama.cpp llama-bench', url: 'https://github.com/ggml-org/llama.cpp/tree/master/tools/llama-bench' },
+      ],
+    },
+    {
+      title: 'Adapters, Loops, Sampling & Tool Use',
+      knobs: 'adapter · passes · lora · temp · minp · reason',
+      badge: 'imported',
+      badgeLabel: 'IMPORTED',
+      tool: 'Inspect AI (inspect_evals)',
+      desc: 'Deterministic, rule-scored task evals for behavior changes that KLD cannot see: IFEval (instruction following), BFCL (pinned version/category for tool-call JSON), or a pinned LiveCodeBench slice. Imports .eval zip logs and .json exports with ± intervals.',
+      cmd: 'azimuth import run.eval --config-dir my-rig',
+      links: [
+        { label: 'Inspect AI', url: 'https://inspect.aisi.org.uk/' },
+        { label: 'inspect_evals', url: 'https://github.com/UKGovernmentBEIS/inspect_evals' },
+        { label: 'IFEval', url: 'https://arxiv.org/abs/2311.07911' },
+        { label: 'BFCL (Gorilla)', url: 'https://gorilla.cs.berkeley.edu/leaderboard.html' },
+        { label: 'LiveCodeBench', url: 'https://livecodebench.github.io/' },
+      ],
+    },
+    {
+      title: 'Long-Context KV & Custom Harnesses',
+      knobs: 'context · kv · private evals',
+      badge: 'custom',
+      badgeLabel: 'CUSTOM',
+      tool: 'RULER & Canonical JSON',
+      desc: 'Run RULER subsets at real depths (32K, 64K, 128K) to catch silent long-context KV decay, or export your own task harness (code review suites, agent workflows, llama-benchy) in Azimuth canonical JSON.',
+      cmd: 'azimuth import ruler.json --config-dir my-rig',
+      links: [
+        { label: 'NVIDIA RULER', url: 'https://github.com/NVIDIA/RULER' },
+        { label: 'Canonical JSON schema', url: 'https://github.com/mattmartinez/azimuth/blob/main/docs/schema.md' },
+      ],
+    },
+  ];
+
+  const BENCHMARK_TRAPS = [
+    ['MMLU / ARC / HellaSwag sweeps', 'Saturated, slow, and poorly correlated with local coding or agent quality.'],
+    ['Old HumanEval / MBPP', 'Heavily memorized; prefer a pinned LiveCodeBench slice or your own code harness.'],
+    ['Plain Needle-in-a-Haystack & MRCR', 'Easy to game or noisy on quantized KV; use RULER subsets at real context depths.'],
+    ['Standalone WikiText perplexity', 'Can stay flat or invert even when KV cache or tool-call JSON breaks; measure KLD vs BF16.'],
+  ];
+
   let DATA = null;
   let STATUS = null;
   let treeError = null;
@@ -43,7 +106,8 @@
   let focusId = null;
   let selectedNode = null; // { kind: 'step'|'branch', id: string }
   let activeSubsystem = null; // optional group title filter in loadout bar
-  let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' }
+  let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' } | { kind: 'benchmarks' }
+  let lastModalTrigger = null;
   let drawerOpen = false; // slide-over inspector drawer on <=1120px viewports
   let mobileMenuOpen = false; // collapsible model rail on <=820px viewports
 
@@ -400,6 +464,7 @@
           <h1>Overview &amp; Queue</h1>
           <span class="topbar-sub">/ ${esc(rigSub || 'Local LLM rig')}</span>
           <div class="topbar-actions">
+            <button type="button" class="btn" data-action="open-benchmarks">Benchmarks ↗</button>
             <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health &amp; Scorecard ↗</button>
           </div>
         </header>
@@ -416,6 +481,7 @@
         <span class="topbar-sub">/ ${esc(fam.desc)} · ${fam.tier === 'active' ? 'ACTIVE' : 'STANDBY'}</span>
         <div class="topbar-actions">
           <button type="button" class="btn" data-action="open-spec">Full Spec (${totalKnobs}) ↗</button>
+          <button type="button" class="btn" data-action="open-benchmarks">Benchmarks ↗</button>
           <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health ↗</button>
         </div>
       </header>
@@ -1259,6 +1325,61 @@
     `;
   }
 
+  function renderBenchmarksModal() {
+    return `
+      <div class="modal-back" data-action="close-backdrop">
+        <section class="modal" role="dialog" aria-modal="true" aria-label="Recommended benchmarks and receipts guide">
+          <div class="modal-head">
+            <h2>Recommended Benchmarks &amp; Receipts</h2>
+            <button type="button" class="btn" data-action="close-modal">Close ×</button>
+          </div>
+          <div class="modal-sub">
+            Azimuth records receipts rather than running evals itself · Match the test to the knob you changed · Import outputs into immutable runs/ receipts with azimuth import.
+          </div>
+          <div class="modal-body">
+            <div class="bench-grid">
+              ${BENCHMARK_GUIDE.map((item) => `
+                <article class="bench-card">
+                  <div class="bench-card-head">
+                    <div>
+                      <h3>${esc(item.title)}</h3>
+                      <div class="bench-knobs">${esc(item.knobs)}</div>
+                    </div>
+                    <span class="src-badge ${esc(item.badge)}">${esc(item.badgeLabel)}</span>
+                  </div>
+                  <div class="bench-tool">${esc(item.tool)}</div>
+                  <p class="bench-desc">${esc(item.desc)}</p>
+                  <code class="bench-cmd">${esc(item.cmd)}</code>
+                  <div class="bench-links">
+                    ${item.links.map((lk) => `
+                      <a class="bench-link" href="${esc(lk.url)}" target="_blank" rel="noopener noreferrer">${esc(lk.label)} ↗</a>
+                    `).join('')}
+                  </div>
+                </article>
+              `).join('')}
+            </div>
+
+            <div class="bench-traps">
+              <h3>Skip These Traps</h3>
+              <div class="bench-trap-grid">
+                ${BENCHMARK_TRAPS.map(([name, reason]) => `
+                  <div class="bench-trap-item">
+                    <strong>× ${esc(name)}</strong>
+                    <span>${esc(reason)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="bench-footnote">
+              Receipt rule: imported runs are hashed and stored under <code>runs/&lt;run-id&gt;.json</code>. Before/after deltas only appear when suite, task, context length, sample count, and rig match; differences inside error bars are marked <code>within noise</code>.
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
   function renderStatusBar() {
     const snap = DATA.snapshot || {};
     const prov = snap.commit
@@ -1273,6 +1394,8 @@
         <span>${DATA.counts?.live || 0} LIVE · ${totalBenchmarkedBranches()} BENCHMARKED · ${DATA.counts?.queued || 0} UNTESTED · ${DATA.counts?.config_drifts || 0} DRIFT</span>
         <span class="status-right">
           <span class="status-motto">EVERYTHING IS A HYPOTHESIS.</span>
+          <a class="status-btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">GITHUB ↗</a>
+          <button type="button" class="status-btn status-bench-btn" data-action="open-benchmarks">BENCHMARKS ↗</button>
           <button type="button" class="status-btn" data-action="open-health">HEALTH ↗</button>
         </span>
       </footer>
@@ -1283,12 +1406,18 @@
     const el = $('#overlay');
     if (!openModal || !DATA) {
       el.innerHTML = '';
+      if (lastModalTrigger && document.contains(lastModalTrigger)) {
+        lastModalTrigger.focus();
+      }
+      lastModalTrigger = null;
       return;
     }
     if (openModal.kind === 'health') {
       el.innerHTML = renderHealthModal();
     } else if (openModal.kind === 'spec') {
       el.innerHTML = renderSpecModal(currentFamily(), openModal.stepId);
+    } else if (openModal.kind === 'benchmarks') {
+      el.innerHTML = renderBenchmarksModal();
     }
     const closeBtn = el.querySelector('[data-action="close-modal"]');
     if (closeBtn) closeBtn.focus();
@@ -1497,10 +1626,16 @@
         toggle.setAttribute('aria-expanded', String(mobileMenuOpen));
       }
     } else if (action === 'open-spec') {
+      lastModalTrigger = btn;
       openModal = { kind: 'spec', stepId: btn.dataset.step || null };
       renderOverlay();
     } else if (action === 'open-health') {
+      lastModalTrigger = btn;
       openModal = { kind: 'health' };
+      renderOverlay();
+    } else if (action === 'open-benchmarks') {
+      lastModalTrigger = btn;
+      openModal = { kind: 'benchmarks' };
       renderOverlay();
     } else if (action === 'close-modal') {
       openModal = null;
@@ -1543,7 +1678,12 @@
         render();
       }
     } else if (ev.key === 'f' && viewMode === 'family') {
+      lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       openModal = { kind: 'spec', stepId: null };
+      renderOverlay();
+    } else if (ev.key === 'b') {
+      lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      openModal = { kind: 'benchmarks' };
       renderOverlay();
     }
   });
