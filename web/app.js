@@ -418,6 +418,13 @@
     return null;
   }
 
+  function fmtHeroMeta(hero) {
+    if (isUnset(hero)) return null;
+    const h = String(hero).trim();
+    if (!h || h.toLowerCase() === 'auto') return null;
+    return /^\d+(?:\.\d+)?$/.test(h) ? `${h}s` : h;
+  }
+
   function renderRail() {
     const actives = activeFamilies();
     const standbys = standbyFamilies();
@@ -458,8 +465,9 @@
             <nav aria-label="Active models">
               ${actives.map((f, idx) => {
                 const bCount = (f.branches || []).filter((b) => b.state === 'testing' || b.state === 'queued').length;
-                const meta = !isUnset(f.hero)
-                  ? `${f.hero}s`
+                const heroMeta = fmtHeroMeta(f.hero);
+                const meta = heroMeta
+                  ? heroMeta
                   : bCount > 0
                     ? `${bCount} ◇`
                     : f.host_role === 'laptop' ? 'LAPTOP' : 'LIVE';
@@ -480,13 +488,16 @@
                   <span class="rail-standby-count">${standbys.length}</span>
                 </summary>
                 <nav aria-label="Standby models">
-                  ${standbys.map((f) => `
+                  ${standbys.map((f) => {
+                    const heroMeta = fmtHeroMeta(f.hero);
+                    return `
                     <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
                       <span class="digit">·</span>
                       <span class="nav-name">${esc(f.name)}</span>
-                      <span class="nav-meta">${!isUnset(f.hero) ? `${esc(f.hero)}s` : 'STBY'}</span>
+                      <span class="nav-meta">${esc(heroMeta || 'STBY')}</span>
                     </button>
-                  `).join('')}
+                  `;
+                  }).join('')}
                 </nav>
               </details>
             ` : ''}
@@ -522,7 +533,7 @@
           <div class="topbar-actions">
             ${inboxBtn}
             <button type="button" class="btn" data-action="open-benchmarks">Benchmarks ↗</button>
-            <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health &amp; Scorecard ↗</button>
+            <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health ↗</button>
           </div>
         </header>
       `;
@@ -1366,12 +1377,11 @@
 
   function renderHealthModal() {
     const sources = STATUS?.sources || [];
-    const sc = DATA?.scorecard || {};
     return `
       <div class="modal-back" data-action="close-backdrop">
-        <section class="modal" role="dialog" aria-modal="true" aria-label="Collector health and scorecard">
+        <section class="modal" role="dialog" aria-modal="true" aria-label="Collector health">
           <div class="modal-head">
-            <h2>Collector Health &amp; 30-Day Scorecard</h2>
+            <h2>Collector Health</h2>
             <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
           <div class="modal-sub">
@@ -1379,12 +1389,6 @@
           </div>
           <div class="modal-body">
             ${STATUS?.validation_error ? `<div class="insp-block-alert">VALIDATION ERROR (serving last good tree.json): ${esc(STATUS.validation_error)}</div>` : ''}
-            <div class="score-row">
-              <div class="score-box"><strong>${esc(sc.pitches_made ?? 0)}</strong><span>Pitches</span></div>
-              <div class="score-box"><strong>${esc(sc.pitches_accepted ?? 0)}</strong><span>Accepted</span></div>
-              <div class="score-box"><strong>${esc(sc.shipped_live ?? 0)}</strong><span>Shipped live</span></div>
-              <div class="score-box"><strong>${esc(sc.pruned_after_test ?? 0)}</strong><span>Rejected</span></div>
-            </div>
             <div class="health-grid">
               ${sources.map((s) => {
                 const st = String(s.state || 'unknown').toLowerCase();
