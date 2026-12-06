@@ -389,7 +389,7 @@
     return 'Earlier kept change in your active build chain. Select to see what changed at this step and why you kept it.';
   }
 
-  function derivePayoff(item, state) {
+  function derivePayoff(item) {
     if (item?.wall_s != null) {
       return `${item.wall_s} s`;
     }
@@ -400,7 +400,6 @@
         return m ? m[0] : String(row[2]).slice(0, 18);
       }
     }
-    if (state === 'queued' && item?.block) return 'BLOCKED';
     return '';
   }
 
@@ -687,7 +686,7 @@
 
   function renderMainNode(fam, step, idx, isSelected) {
     const changes = Object.entries(step.changes || {});
-    const payoff = derivePayoff(step, step.state);
+    const payoff = derivePayoff(step);
     const isMatch = !activeSubsystem || (step.subsystems || []).includes(activeSubsystem);
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
 
@@ -727,7 +726,7 @@
   function renderBranchNode(br, isSelected, hasNext) {
     const grp = (br.subsystems && br.subsystems[0]) || groupForKnob(br.key);
     const meta = branchStatusMeta(br);
-    const payoff = derivePayoff(br, br.state);
+    const payoff = derivePayoff(br);
     const isMatch = !activeSubsystem || grp === activeSubsystem;
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
 
