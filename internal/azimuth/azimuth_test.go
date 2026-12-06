@@ -810,3 +810,129 @@ Final estimate: PPL = 6.3800 ± 0.0400
 		t.Fatalf("expected unknown run_id validation error, got %v", err)
 	}
 }
+
+func TestRouterDriftAbsoluteMissingAndLlamaServerAliases(t *testing.T) {
+	cfg := t.TempDir()
+	extDir := t.TempDir()
+	routerAbs := filepath.Join(extDir, "llama-presets.ini")
+	preset := `[*]
+ctx-size = 131072
+cache-type-k = q8_0
+cache-type-v = q8_0
+
+[my-llama]
+ctx-size = 32768
+temp = 0.4
+top-k = 40
+top-p = 0.90
+min-p = 0.05
+spec-draft-n-max = 4
+reasoning = off
+no-mmproj = true
+`
+	if err := os.WriteFile(routerAbs, []byte(preset), 0o644); err != nil {
+		t.Fatalf("write preset: %v", err)
+	}
+
+	lineage := map[string]any{
+		"version": 1,
+		"families": []any{
+			map[string]any{
+				"id": "lm", "name": "LlamaTest", "desc": "Test", "model_id": "my-llama",
+				"base_config": map[string]any{
+					"context": "131,072",
+					"kv":      "q8_0",
+					"vision":  "on",
+					"tokens":  "2",
+					"temp":    "0.8",
+					"topk":    "20",
+					"topp":    "0.95",
+					"minp":    "0.10",
+					"reason":  "on",
+				},
+				"steps": []any{
+					map[string]any{"id": "s1", "title": "Live", "state": "live", "date": "2026-12-05"},
+				},
+			},
+		},
+	}
+
+	tuneAbs := map[string]any{
+		"version": 1,
+		"rig": map[string]any{
+			"workstation": map[string]any{
+				"router_config": routerAbs,
+			},
+		},
+	}
+	tree, err := azimuth.BuildTreeJSON(cfg, cfg, tuneAbs, lineage, nil)
+	if err != nil {
+		t.Fatalf("BuildTreeJSON absolute router_config failed: %v", err)
+	}
+	if len(tree.RouterModels) != 1 || tree.RouterModels[0] != "my-llama" {
+		t.Fatalf("expected router_models=[my-llama], got %v", tree.RouterModels)
+	}
+	drifts := strings.Join(tree.Families[0].ConfigDrift, " | ")
+	for _, want := range []string{"context ", "vision ", "draft tokens ", "temp ", "topk ", "topp ", "minp ", "reason "} {
+		if !strings.Contains(drifts, want) {
+			t.Fatalf("expected drift containing %q, got: %s", want, drifts)
+		}
+	}
+	if strings.Contains(drifts, "kv ") {
+		t.Fatalf("did not expect kv drift when cache-type-k/v both equal q8_0, got: %s", drifts)
+	}
+
+	// Missing router_config file must emit an explicit drift instead of silent 0 DRIFT.
+	tuneMissing := map[string]any{
+		"version": 1,
+		"rig": map[string]any{
+			"workstation": map[string]any{
+				"router_config": filepath.Join(extDir, "does-not-exist.ini"),
+			},
+		},
+	}
+	treeMiss, err := azimuth.BuildTreeJSON(cfg, cfg, tuneMissing, lineage, nil)
+	if err != nil {
+		t.Fatalf("BuildTreeJSON missing router_config failed: %v", err)
+	}
+	if treeMiss.Counts.ConfigDrifts == 0 || !strings.Contains(strings.Join(treeMiss.Families[0].ConfigDrift, " "), "not readable") {
+		t.Fatalf("expected unreadable router_config drift, got counts=%+v drifts=%v", treeMiss.Counts, treeMiss.Families[0].ConfigDrift)
+	}
+}
+
+func TestWatchFingerprintTracksRouterAndWorkbench(t *testing.T) {
+	cfg := t.TempDir()
+	extDir := t.TempDir()
+	routerAbs := filepath.Join(extDir, "router.conf")
+	wbAbs := filepath.Join(extDir, "results.jsonl")
+
+	if err := os.WriteFile(routerAbs, []byte("[m]\ntemperature = 0.8\n"), 0o644); err != nil {
+		t.Fatalf("write router: %v", err)
+	}
+	if err := os.WriteFile(wbAbs, []byte("{}\n"), 0o644); err != nil {
+		t.Fatalf("write wb: %v", err)
+	}
+	tuneYAML := "version: 1\nrig:\n  workstation:\n    router_config: " + routerAbs + "\n    workbench_results: " + wbAbs + "\n"
+	if err := os.WriteFile(filepath.Join(cfg, "tuneables.yaml"), []byte(tuneYAML), 0o644); err != nil {
+		t.Fatalf("write tuneables: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "lineage.yaml"), []byte("version: 1\nfamilies: []\n"), 0o644); err != nil {
+		t.Fatalf("write lineage: %v", err)
+	}
+
+	fp1 := azimuth.WatchFingerprint(cfg, cfg)
+	if err := os.WriteFile(routerAbs, []byte("[m]\ntemperature = 0.6\n# changed\n"), 0o644); err != nil {
+		t.Fatalf("update router: %v", err)
+	}
+	fp2 := azimuth.WatchFingerprint(cfg, cfg)
+	if fp1 == fp2 {
+		t.Fatalf("expected WatchFingerprint to change after router_config edit")
+	}
+	if err := os.WriteFile(wbAbs, []byte("{\"model\":\"m\"}\n"), 0o644); err != nil {
+		t.Fatalf("update wb: %v", err)
+	}
+	fp3 := azimuth.WatchFingerprint(cfg, cfg)
+	if fp2 == fp3 {
+		t.Fatalf("expected WatchFingerprint to change after workbench_results edit")
+	}
+}

@@ -322,8 +322,8 @@ func RunCollector(opts CompileOptions) (int, *CompileResult, error) {
 	return 0, res, nil
 }
 
-// ConfigFingerprint returns a cheap mtime+size snapshot for watched YAML, provenance, and runs/*.json files.
-func ConfigFingerprint(configDir string) string {
+// ConfigFingerprint returns a cheap mtime+size snapshot for watched YAML, provenance, runs/*.json, and extra files.
+func ConfigFingerprint(configDir string, extraPaths ...string) string {
 	var parts []byte
 	for _, name := range []string{"lineage.yaml", "tuneables.yaml", "snapshot.json"} {
 		st, err := os.Stat(filepath.Join(configDir, name))
@@ -344,12 +344,33 @@ func ConfigFingerprint(configDir string) string {
 			}
 		}
 	}
+	for _, p := range extraPaths {
+		if p == "" {
+			continue
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			parts = fmt.Appendf(parts, "extra:%s:0:-1;", p)
+			continue
+		}
+		parts = fmt.Appendf(parts, "extra:%s:%d:%d;", p, st.ModTime().UnixNano(), st.Size())
+	}
 	return string(parts)
+}
+
+// WatchFingerprint returns a fingerprint covering configDir plus any router_config / workbench_results configured in tuneables.yaml.
+func WatchFingerprint(repoRoot, configDir string) string {
+	resolvedRepo, resolvedCfg, err := resolvePaths(repoRoot, configDir)
+	if err != nil {
+		return ConfigFingerprint(configDir)
+	}
+	extras := ResolveWatchedExtraPaths(resolvedRepo, resolvedCfg)
+	return ConfigFingerprint(resolvedCfg, extras...)
 }
 
 // RunCollectorLoop executes an initial pass, then refreshes upstream every interval and auto-recompiles on config edits.
 func RunCollectorLoop(ctx context.Context, opts CompileOptions, interval time.Duration, watchInterval time.Duration) (int, error) {
-	_, resolvedCfg, err := resolvePaths(opts.RepoRoot, opts.ConfigDir)
+	resolvedRepo, resolvedCfg, err := resolvePaths(opts.RepoRoot, opts.ConfigDir)
 	if err != nil {
 		return 1, err
 	}
@@ -365,7 +386,7 @@ func RunCollectorLoop(ctx context.Context, opts CompileOptions, interval time.Du
 		return rc, err
 	}
 
-	lastFP := ConfigFingerprint(resolvedCfg)
+	lastFP := WatchFingerprint(resolvedRepo, resolvedCfg)
 	nextPoll := time.Now().Add(interval)
 	ticker := time.NewTicker(watchInterval)
 	defer ticker.Stop()
@@ -380,12 +401,12 @@ func RunCollectorLoop(ctx context.Context, opts CompileOptions, interval time.Du
 		case <-ctx.Done():
 			return 0, nil
 		case now := <-ticker.C:
-			fp := ConfigFingerprint(resolvedCfg)
+			fp := WatchFingerprint(resolvedRepo, resolvedCfg)
 			if !now.Before(nextPoll) {
 				if _, _, rerr := RunCollector(loopOpts); rerr != nil {
 					fmt.Fprintf(os.Stderr, "azimuth-collector: scheduled refresh failed: %v\n", rerr)
 				}
-				lastFP = ConfigFingerprint(resolvedCfg)
+				lastFP = WatchFingerprint(resolvedRepo, resolvedCfg)
 				nextPoll = time.Now().Add(interval)
 			} else if fp != lastFP {
 				lastFP = fp

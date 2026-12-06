@@ -1410,6 +1410,13 @@
     `;
   }
 
+  function driftCheckActive() {
+    if ((DATA?.counts?.config_drifts || 0) > 0) return true;
+    const rModels = new Set(DATA?.router_models || []);
+    if (!rModels.size) return false;
+    return (DATA?.families || []).some((f) => f.model_id && rModels.has(f.model_id));
+  }
+
   function activeAlarmState(fam) {
     if (STATUS?.validation_error) {
       return { level: 'danger', label: 'VALIDATION ERROR (SERVING LAST GOOD TREE)', detail: STATUS.validation_error };
@@ -1418,10 +1425,10 @@
       return { level: 'danger', label: 'STATUS UNAVAILABLE', detail: statusError };
     }
     if (fam && (fam.config_drift || []).length) {
-      return { level: 'warn', label: 'ROUTER DRIFT DETECTED', detail: fam.config_drift.join('; ') };
+      return { level: 'warn', label: 'CONFIG DRIFT', detail: fam.config_drift.join('; '), familyName: fam.name };
     }
     if ((DATA?.counts?.config_drifts || 0) > 0) {
-      return { level: 'warn', label: 'ROUTER DRIFT DETECTED', detail: `${DATA.counts.config_drifts} live config mismatch${DATA.counts.config_drifts === 1 ? '' : 'es'} across active families` };
+      return { level: 'warn', label: 'CONFIG DRIFT', detail: `${DATA.counts.config_drifts} live config mismatch${DATA.counts.config_drifts === 1 ? '' : 'es'} across active families` };
     }
     return null;
   }
@@ -1433,13 +1440,14 @@
       : `COMPILED ${fmtTs(DATA.generated_at)}`;
     const alarm = activeAlarmState(fam);
     const barCls = alarm ? (alarm.level === 'danger' ? 'impact-danger' : 'impact-warn') : '';
+    const driftLabel = driftCheckActive() ? `${DATA.counts?.config_drifts || 0} DRIFT` : 'DRIFT CHECK OFF';
     return `
       <footer class="status ${barCls}" role="status">
         <span class="status-brand">■ AZIMUTH</span>
         <span class="sep">│</span>
         <span class="status-prov">${esc(prov)}</span>
         <span class="sep status-prov">│</span>
-        <span>${DATA.counts?.live || 0} LIVE · ${totalBenchmarkedBranches()} BENCHMARKED · ${DATA.counts?.queued || 0} UNTESTED · ${DATA.counts?.config_drifts || 0} DRIFT</span>
+        <span>${DATA.counts?.live || 0} LIVE · ${totalBenchmarkedBranches()} BENCHMARKED · ${DATA.counts?.queued || 0} UNTESTED · ${driftLabel}</span>
         <span class="status-right">
           <span class="status-motto">EVERYTHING IS A HYPOTHESIS.</span>
           <a class="status-btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">GITHUB ↗</a>
@@ -1511,10 +1519,15 @@
     }
 
     const alarm = activeAlarmState(viewMode === 'family' ? fam : null);
+    const alarmAction = alarm
+      ? (alarm.level === 'danger'
+        ? '<button type="button" class="btn" data-action="open-health">Health ↗</button>'
+        : `<button type="button" class="btn" data-action="copy-reconcile" data-detail="${esc(alarm.detail)}" data-family-name="${esc(alarm.familyName || '')}">Copy reconcile prompt</button>`)
+      : '';
     const alarmHtml = alarm
       ? `<div class="impact-banner ${esc(alarm.level)}" role="alert">
           <span><strong>▲ ${esc(alarm.label)}:</strong> ${esc(alarm.detail)}</span>
-          ${alarm.level === 'danger' ? '<button type="button" class="btn" data-action="open-health">Health ↗</button>' : ''}
+          ${alarmAction}
         </div>`
       : '';
 
@@ -1718,6 +1731,20 @@
       lastModalTrigger = btn;
       openModal = { kind: 'benchmarks' };
       renderOverlay();
+    } else if (action === 'copy-reconcile') {
+      const detail = btn.dataset.detail || 'config drift';
+      const famName = btn.dataset.familyName ? ` for ${btn.dataset.familyName}` : '';
+      const prompt = `Reconcile Azimuth${famName}: inspect my running local LLM config, compare it against my Azimuth lineage.yaml, resolve this drift (${detail}), and ask me why for any undocumented change before logging a new step.`;
+      const markDone = (label) => {
+        const orig = btn.textContent;
+        btn.textContent = label;
+        setTimeout(() => { if (document.contains(btn)) btn.textContent = orig; }, 1800);
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(prompt).then(() => markDone('Copied ✓')).catch(() => markDone('Copy failed'));
+      } else {
+        markDone('Copy unavailable');
+      }
     } else if (action === 'close-modal') {
       openModal = null;
       renderOverlay();

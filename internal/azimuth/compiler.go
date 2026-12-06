@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -216,6 +218,58 @@ func normBool(val string) (bool, bool) {
 	}
 }
 
+func firstPresent(m map[string]string, keys ...string) (string, bool) {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && strings.TrimSpace(v) != "" {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func resolveRigPath(repoRoot, rawPath string) string {
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		return ""
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(repoRoot, p)
+}
+
+// ResolveWatchedExtraPaths returns any router_config and workbench_results paths configured in tuneables.yaml.
+func ResolveWatchedExtraPaths(repoRoot, configDir string) []string {
+	raw, err := os.ReadFile(filepath.Join(configDir, "tuneables.yaml"))
+	if err != nil {
+		return nil
+	}
+	var tuneables map[string]any
+	if err := yaml.Unmarshal(raw, &tuneables); err != nil {
+		return nil
+	}
+	rig, _ := tuneables["rig"].(map[string]any)
+	if rig == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var paths []string
+	for _, role := range []string{"workstation", "laptop"} {
+		m, _ := rig[role].(map[string]any)
+		if m == nil {
+			continue
+		}
+		for _, field := range []string{"router_config", "workbench_results"} {
+			if p := resolveRigPath(repoRoot, asString(m[field])); p != "" && !seen[p] {
+				seen[p] = true
+				paths = append(paths, p)
+			}
+		}
+	}
+	sort.Strings(paths)
+	return paths
+}
+
 // DetectRouterDrift compares a live family's declared knob values against its live router preset.
 func DetectRouterDrift(modelID string, values map[string]string, naKeys map[string]bool, routerByID map[string]map[string]string) []string {
 	drifts := []string{}
@@ -228,7 +282,7 @@ func DetectRouterDrift(modelID string, values map[string]string, naKeys map[stri
 	}
 
 	if !naKeys["context"] {
-		if rv, rok := rset["max-context"]; rok {
+		if rv, rok := firstPresent(rset, "max-context", "ctx-size"); rok {
 			if lv, lok := values["context"]; lok {
 				vi, vok := parseIntFromText(lv)
 				ri, rik := parseIntFromText(rv)
@@ -239,7 +293,23 @@ func DetectRouterDrift(modelID string, values map[string]string, naKeys map[stri
 		}
 	}
 	if !naKeys["kv"] {
-		if rv, rok := rset["kv-dtype"]; rok {
+		rv, rok := firstPresent(rset, "kv-dtype")
+		if !rok {
+			ck, hasK := firstPresent(rset, "cache-type-k")
+			cv, hasV := firstPresent(rset, "cache-type-v")
+			if hasK && hasV {
+				if strings.EqualFold(strings.TrimSpace(ck), strings.TrimSpace(cv)) {
+					rv, rok = ck, true
+				} else {
+					rv, rok = strings.TrimSpace(ck)+"/"+strings.TrimSpace(cv), true
+				}
+			} else if hasK {
+				rv, rok = ck, true
+			} else if hasV {
+				rv, rok = cv, true
+			}
+		}
+		if rok {
 			if lv, lok := values["kv"]; lok && !strings.EqualFold(strings.TrimSpace(lv), strings.TrimSpace(rv)) {
 				drifts = append(drifts, fmt.Sprintf("kv lineage=%s vs router=%s", lv, rv))
 			}
@@ -258,18 +328,37 @@ func DetectRouterDrift(modelID string, values map[string]string, naKeys map[stri
 	}
 	if !naKeys["vision"] {
 		if lv, lok := values["vision"]; lok {
-			rv := rset["vision"]
-			if rv == "" {
-				rv = "false"
-			}
-			vb, vok := normBool(lv)
-			rb, rok := normBool(rv)
-			if vok && rok && vb != rb {
-				label := "off"
-				if rb {
-					label = "on"
+			rv, hasVis := firstPresent(rset, "vision")
+			if !hasVis {
+				if mm, hasMM := firstPresent(rset, "mmproj"); hasMM && !strings.EqualFold(strings.TrimSpace(mm), "none") {
+					rv, hasVis = "true", true
+				} else if noMM, hasNoMM := firstPresent(rset, "no-mmproj"); hasNoMM {
+					if b, bok := normBool(noMM); bok && b {
+						rv, hasVis = "false", true
+					}
+				} else {
+					_, isNinfer := rset["max-context"]
+					if !isNinfer {
+						_, isNinfer = rset["expert-residency"]
+					}
+					if !isNinfer {
+						_, isNinfer = rset["kv-dtype"]
+					}
+					if isNinfer {
+						rv, hasVis = "false", true
+					}
 				}
-				drifts = append(drifts, fmt.Sprintf("vision lineage=%s vs router=%s", lv, label))
+			}
+			if hasVis {
+				vb, vok := normBool(lv)
+				rb, rok := normBool(rv)
+				if vok && rok && vb != rb {
+					label := "off"
+					if rb {
+						label = "on"
+					}
+					drifts = append(drifts, fmt.Sprintf("vision lineage=%s vs router=%s", lv, label))
+				}
 			}
 		}
 	}
@@ -319,7 +408,7 @@ func DetectRouterDrift(modelID string, values map[string]string, naKeys map[stri
 		}
 	}
 	if !naKeys["tokens"] {
-		if rv, rok := rset["draft-tokens"]; rok {
+		if rv, rok := firstPresent(rset, "draft-tokens", "spec-draft-n-max", "draft-max"); rok {
 			if lv, lok := values["tokens"]; lok {
 				vi, vok := parseIntFromText(lv)
 				ri, rik := parseIntFromText(rv)
@@ -329,15 +418,21 @@ func DetectRouterDrift(modelID string, values map[string]string, naKeys map[stri
 			}
 		}
 	}
-	for _, pair := range [][2]string{{"temp", "temperature"}, {"topp", "top-p"}, {"minp", "min-p"}} {
-		knob, rkey := pair[0], pair[1]
-		if !naKeys[knob] {
-			if rv, rok := rset[rkey]; rok {
-				if lv, lok := values[knob]; lok {
+	for _, spec := range []struct {
+		knob string
+		keys []string
+	}{
+		{knob: "temp", keys: []string{"temperature", "temp"}},
+		{knob: "topp", keys: []string{"top-p"}},
+		{knob: "minp", keys: []string{"min-p"}},
+	} {
+		if !naKeys[spec.knob] {
+			if rv, rok := firstPresent(rset, spec.keys...); rok {
+				if lv, lok := values[spec.knob]; lok {
 					vf, vok := parseFloatFromText(lv)
 					rf, rik := parseFloatFromText(rv)
 					if vok && rik && math.Abs(vf-rf) > 1e-6 {
-						drifts = append(drifts, fmt.Sprintf("%s lineage=%s vs router=%s", knob, lv, rv))
+						drifts = append(drifts, fmt.Sprintf("%s lineage=%s vs router=%s", spec.knob, lv, rv))
 					}
 				}
 			}
@@ -355,7 +450,7 @@ func DetectRouterDrift(modelID string, values map[string]string, naKeys map[stri
 		}
 	}
 	if !naKeys["reason"] {
-		if rv, rok := rset["reasoning-loop"]; rok {
+		if rv, rok := firstPresent(rset, "reasoning-loop", "reasoning"); rok {
 			if lv, lok := values["reason"]; lok && !strings.EqualFold(strings.TrimSpace(lv), strings.TrimSpace(rv)) {
 				drifts = append(drifts, fmt.Sprintf("reason lineage=%s vs router=%s", lv, rv))
 			}
@@ -1370,12 +1465,20 @@ func BuildTreeJSON(
 	}
 
 	wbAgg := map[string]WorkbenchAgg{}
-	if wbRel != "" {
-		wbAgg = LoadWorkbenchAggregates(filepath.Join(repoRoot, wbRel))
+	if wbPath := resolveRigPath(repoRoot, wbRel); wbPath != "" {
+		wbAgg = LoadWorkbenchAggregates(wbPath)
 	}
 	routerByID := map[string]map[string]string{}
-	if routerRel != "" {
-		routerByID, _ = ParseRouterConfig(filepath.Join(repoRoot, routerRel))
+	routerErr := ""
+	if routerPath := resolveRigPath(repoRoot, routerRel); routerPath != "" {
+		if _, statErr := os.Stat(routerPath); statErr != nil {
+			routerErr = fmt.Sprintf("router_config '%s' not readable (%v)", routerRel, statErr)
+		} else {
+			routerByID, _ = ParseRouterConfig(routerPath)
+			if len(routerByID) == 0 {
+				routerErr = fmt.Sprintf("router_config '%s' has no [model] sections", routerRel)
+			}
+		}
 	}
 	snapshot := loadSnapshotProvenance(configDir, repoRoot)
 
@@ -1439,7 +1542,11 @@ func BuildTreeJSON(
 			}
 			wsSeen++
 		}
-		families = append(families, compileFamily(f, wbAgg, routerByID, groups, defaultTier, hfMap, runsMap))
+		cf := compileFamily(f, wbAgg, routerByID, groups, defaultTier, hfMap, runsMap)
+		if routerErr != "" && cf.ModelID != nil && *cf.ModelID != "" {
+			cf.ConfigDrift = append([]string{routerErr}, cf.ConfigDrift...)
+		}
+		families = append(families, cf)
 	}
 
 	allBenchmarks := []BenchmarkEntry{}

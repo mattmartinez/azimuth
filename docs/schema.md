@@ -117,11 +117,29 @@ Stamps Git provenance into `tree.json` when the collector runs outside a `.git` 
 {"commit": "a1b2c3d", "date": "2026-12-05", "dirty": false}
 ```
 
-### 4. Router Drift Checks
+### 5. Router Drift Checks
 
-When `router_config` is configured and a family declares `model_id`, Azimuth parses `[*]` defaults plus `[<model_id>]` overrides (supporting both plain INI files and `echo "..."` systemd drop-ins) and checks:
+When `router_config` is configured under `rig.workstation` or `rig.laptop` (relative to `--repo-root`, or an absolute path) and a family declares a matching `model_id`, Azimuth parses `[*]` defaults plus `[<model_id>]` overrides for `ninfer-serve` and `llama-server --models-preset` INI files (including systemd drop-ins wrapping `echo "..."`). Both `azimuth serve` and `azimuth compile --interval` watch the resolved `router_config` and `workbench_results` files every 2 seconds and recompile immediately on edits.
 
-`context` (`max-context`), `kv` (`kv-dtype`), `hostkv` (`host-kv-mib`), `vision` (`vision`), `residency` (`expert-residency`), `cache` (`expert-cache-mib`), `adaptive` (`expert-cache-adaptive`), `tokens` (`draft-tokens`), `temp` (`temperature`), `topk` (`top-k`), `topp` (`top-p`), `minp` (`min-p`), and `reason` (`reasoning-loop`).
+Checked keys:
+
+- `context`: `max-context` or `ctx-size`
+- `kv`: `kv-dtype`, or `cache-type-k` / `cache-type-v`
+- `hostkv`: `host-kv-mib`
+- `vision`: `vision`, `mmproj`, or `no-mmproj`
+- `residency`: `expert-residency`
+- `cache`: `expert-cache-mib`
+- `adaptive`: `expert-cache-adaptive`
+- `tokens`: `draft-tokens`, `spec-draft-n-max`, or `draft-max`
+- `temp`: `temperature` or `temp`
+- `topk`: `top-k`
+- `topp`: `top-p`
+- `minp`: `min-p`
+- `reason`: `reasoning-loop` or `reasoning`
+
+If `router_config` is configured but missing, unreadable, or has no `[model]` sections, Azimuth flags an explicit drift warning instead of reporting `0 DRIFT`. When no family is matched to `router_models` (for example on Ollama, LM Studio, vLLM, or CLI-only setups), the footer honestly displays `DRIFT CHECK OFF`.
+
+> **Docker note:** Keep `router_config` inside your mounted config directory (`my-rig/`) rather than bind-mounting a single file from the host, since editors that save via atomic rename can leave a single-file Docker mount pointing at the old inode. For host files outside `my-rig/`, run the native `azimuth serve` binary directly.
 
 ---
 

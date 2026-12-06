@@ -277,7 +277,13 @@ func cmdServe(args []string) int {
 			fmt.Fprintf(os.Stderr, "azimuth serve: config watcher disabled: %v\n", err)
 			return
 		}
-		lastFP := azimuth.ConfigFingerprint(watchDir)
+		watchRepo := opts.RepoRoot
+		if watchRepo == "" {
+			watchRepo = watchDir
+		} else if absRepo, rerr := filepath.Abs(watchRepo); rerr == nil {
+			watchRepo = absRepo
+		}
+		lastFP := azimuth.WatchFingerprint(watchRepo, watchDir)
 		var nextPoll time.Time
 		if *intervalSec > 0 {
 			nextPoll = time.Now().Add(time.Duration(*intervalSec) * time.Second)
@@ -295,12 +301,12 @@ func cmdServe(args []string) int {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				fp := azimuth.ConfigFingerprint(watchDir)
+				fp := azimuth.WatchFingerprint(watchRepo, watchDir)
 				if *intervalSec > 0 && !now.Before(nextPoll) {
 					if _, _, rerr := azimuth.RunCollector(bgOpts); rerr != nil {
 						fmt.Fprintf(os.Stderr, "azimuth serve: scheduled refresh failed: %v\n", rerr)
 					}
-					lastFP = azimuth.ConfigFingerprint(watchDir)
+					lastFP = azimuth.WatchFingerprint(watchRepo, watchDir)
 					nextPoll = time.Now().Add(time.Duration(*intervalSec) * time.Second)
 				} else if fp != lastFP {
 					lastFP = fp

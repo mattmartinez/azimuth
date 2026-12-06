@@ -27,7 +27,8 @@ Use this when the user asks you to install or set up Azimuth for their machine.
    - If nothing is running yet, suggest 1-2 realistic open-weight models that comfortably fit their detected GPU VRAM or unified memory and add them with `state: planned`.
 3. **Populate `my-rig/tuneables.yaml` and `my-rig/lineage.yaml` with real data:**
    - Set exact GPU/Apple Silicon specs, RAM, and relevant upstream GitHub/Hugging Face sources in `my-rig/tuneables.yaml`.
-   - If the user has an INI-style router preset (e.g. `profile-router.conf`) or benchmark JSONL log, set `router_config` / `workbench_results` under `rig.workstation` or `rig.laptop`.
+   - If the user has an INI-style router preset (`ninfer-serve` or `llama-server --models-preset`, including systemd drop-ins wrapping `echo "..."`), set `router_config` (relative or absolute path; inside `my-rig/` if running in Docker) and matching `model_id` on each family. Only `ninfer-serve` and `llama-server` INI keys are drift-checked automatically; Ollama, LM Studio, vLLM, and CLI-only servers rely on Workflow 5 reconciliation.
+   - If the user has a legacy benchmark JSONL log, set `workbench_results` under `rig.workstation` or `rig.laptop`.
    - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby/planned model (`tier: standby`, using `state: planned` on the baseline step if not downloaded yet).
    - Always set `hf_repo: "owner/repo"` on steps/branches that come from Hugging Face so Azimuth automatically walks `base_model` provenance and quant metadata.
    - Only include genuinely measured numbers in `metrics:`. Leave `hero: "-"` if no benchmark has been run yet.
@@ -60,8 +61,10 @@ Use this when the user asks you to install or set up Azimuth for their machine.
       - *"Read this tweet / post. Can we do this here?"* (paste a link or screenshot of a new trick, quant, or engine release)
       - *"Try this model (or tweak), benchmark it, and log whether it's faster or better."*
       - *"What's worth trying next on my hardware?"*
+      - *"Reconcile Azimuth with what I'm actually running right now."*
       - *"Check for new local LLM updates every morning and tell me if anything is worth trying."*
-   End with **one simple question**, e.g.: *"Take a look at the dashboard. What do you want to try first?"*
+   End with **one simple question** plus an optional opt-in offer:
+   - Offer (yes/no, **never** edit silently) to add a 2-line pointer with the user's real absolute path (e.g. `/abs/path/to/azimuth/my-rig`) to their global agent instructions (`~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`) so future chats in *other* folders also know how to keep Azimuth updated. Show the exact 2 lines before writing.
 
 ---
 
@@ -123,10 +126,9 @@ Reply to the user in plain English confirming what changed on their dashboard.
 
 If the user schedules a daily agent task to check upstream releases:
 
-1. Read `http://127.0.0.1:8045/api/intake.json` and `http://127.0.0.1:8045/api/status.json`, plus `my-rig/tuneables.yaml`, `my-rig/lineage.yaml`, and `my-rig/AZIMUTH.md`.
-2. Flag any degraded/quiet sources from `status.json` or live router drifts from `tree.json`.
-3. Filter new `intake.json` items strictly against the user's hardware envelope (`vram_gib`, `ram_gib`, `cuda_arch` / `chip`) and active model families. Ignore anything that won't fit or duplicates an already `pruned` branch.
-4. Pitch at most **1-2 concrete, testable upgrades** in a crisp mix of plain English and real technical terms so the user can learn the vocabulary without decoding jargon walls:
+1. **Quick drift & reconcile check:** Read `http://127.0.0.1:8045/api/tree.json`, `status.json`, and `intake.json`, plus `my-rig/tuneables.yaml`, `my-rig/lineage.yaml`, and `my-rig/AZIMUTH.md`. Flag any degraded/quiet sources from `status.json`, any `config_drift` in `tree.json`, or any obvious mismatch with currently running local inference services (offer Workflow 5 to reconcile; do not edit configs silently).
+2. Filter new `intake.json` items strictly against the user's hardware envelope (`vram_gib`, `ram_gib`, `cuda_arch` / `chip`) and active model families. Ignore anything that won't fit or duplicates an already `pruned` branch.
+3. Pitch at most **1-2 concrete, testable upgrades** in a crisp mix of plain English and real technical terms so the user can learn the vocabulary without decoding jargon walls:
    - Lead with plain English explaining what the update actually does, and put the real technical term, flag, or link right beside it in parentheses.
    - For each pitch, keep it to 4 short bullets: **What changed**, **Fit on your hardware** (VRAM/RAM and speed/quality trade-off), **If you say "go"** (the exact A/B test), and **Terms used** (1-line plain-English definitions for any new jargon).
    - Keep skipped items to 1 short line each explaining why they don't apply. Never compile binaries, download weights, or change live configs during the scout pass; wait for user approval.
@@ -142,3 +144,14 @@ Use this when the user pastes a tweet, blog post, GitHub PR, Hugging Face repo, 
 3. Offer the next step cleanly:
    - *"Want me to add this to your Azimuth board as an idea to test later?"* (`state: queued`, or `block:` if blocked)
    - Or, if it fits and they want to test it now: run a measured A/B comparison against their live setup and log the real result (kept or rejected) in `my-rig/lineage.yaml`.
+
+---
+
+## Workflow 5: Reconcile / Catch Up After Manual Edits
+
+Use this when the user edited a router config, swapped a model, or tuned flags outside of chat, or clicked **"Copy reconcile prompt"** on Azimuth's amber `CONFIG DRIFT` banner:
+
+1. **Inspect what is actually running (read-only):** Check active inference processes, systemd units / LaunchAgents, INI preset files (`router_config`), or Ollama/LM Studio/vLLM/TabbyAPI configs on the machine.
+2. **Diff against `my-rig/lineage.yaml`:** Compare the live values of each active family's `live` step against what is actually running (plus any reported `config_drift[]` in `tree.json`).
+3. **Ask "why" before logging:** Show the user a concise diff of what changed outside Azimuth and ask why they made each change (or whether they want to revert it). Never invent benchmark numbers or fabricate a `why`.
+4. **Update `lineage.yaml` cleanly:** Record confirmed changes as a new `state: live` step (marking the prior step `sup`) with only changed knobs under `set:` and `metrics: []` if unmeasured, then verify `/api/health.json` reports `ok: true` and `config_drifts: 0`.
