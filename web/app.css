@@ -1361,6 +1361,15 @@ a.inbox-item-title { color: var(--accent); }
 }
 .inbox-hint { font-size: 10px; color: var(--quiet); }
 .inbox-hint code { color: var(--muted); user-select: all; }
+.sr-copy-buf {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
 
 /* ---- Quiet Bottom Status Bar (Inverts Solid Amber/Red ONLY on Drift or Integrity Alarms) ---- */
 .status {

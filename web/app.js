@@ -271,6 +271,24 @@
     return latest;
   }
 
+  function fallbackCopyText(text) {
+    const ta = document.createElement('textarea');
+    ta.className = 'sr-copy-buf';
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    document.body.appendChild(ta);
+    ta.focus({ preventScroll: true });
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
+  }
+
   function copyTextWithFeedback(btn, text) {
     const markDone = (label) => {
       const orig = btn.dataset.origLabel || btn.textContent;
@@ -278,10 +296,28 @@
       btn.textContent = label;
       setTimeout(() => { if (document.contains(btn)) btn.textContent = orig; }, 1800);
     };
+    const tryFallback = () => {
+      const ok = fallbackCopyText(text);
+      if (document.contains(btn)) btn.focus({ preventScroll: true });
+      if (ok) {
+        markDone('Copied ✓');
+        return;
+      }
+      const box = btn.closest('.inbox-action-box');
+      const codeEl = box?.querySelector('.inbox-cmd');
+      if (codeEl && window.getSelection) {
+        const range = document.createRange();
+        range.selectNodeContents(codeEl);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      markDone('Press Ctrl+C');
+    };
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(text).then(() => markDone('Copied ✓')).catch(() => markDone('Select code'));
+      navigator.clipboard.writeText(text).then(() => markDone('Copied ✓')).catch(tryFallback);
     } else {
-      markDone('Select code');
+      tryFallback();
     }
   }
 
