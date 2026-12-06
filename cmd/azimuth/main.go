@@ -315,19 +315,19 @@ func cmdServe(args []string) int {
 				fp := azimuth.WatchFingerprint(watchRepo, watchDir)
 				stateFP := azimuth.StateFingerprint(stPath)
 				if *intervalSec > 0 && !now.Before(nextPoll) {
+					lastFP = fp
 					if _, _, rerr := azimuth.RunCollector(bgOpts); rerr != nil {
 						fmt.Fprintf(os.Stderr, "azimuth serve: scheduled refresh failed: %v\n", rerr)
 					}
-					lastFP = azimuth.WatchFingerprint(watchRepo, watchDir)
 					lastStateFP = azimuth.StateFingerprint(stPath)
 					nextPoll = time.Now().Add(time.Duration(*intervalSec) * time.Second)
 				} else if fp != lastFP || stateFP != lastStateFP {
+					lastFP = fp
 					offline := bgOpts
 					offline.SkipNetwork = true
 					if _, _, rerr := azimuth.RunCollector(offline); rerr != nil {
 						fmt.Fprintf(os.Stderr, "azimuth serve: reload failed: %v\n", rerr)
 					}
-					lastFP = azimuth.WatchFingerprint(watchRepo, watchDir)
 					lastStateFP = azimuth.StateFingerprint(stPath)
 				}
 			}

@@ -541,19 +541,19 @@ func RunCollectorLoop(ctx context.Context, opts CompileOptions, interval time.Du
 			fp := WatchFingerprint(resolvedRepo, resolvedCfg)
 			stateFP := StateFingerprint(opts.StatePath)
 			if !now.Before(nextPoll) {
+				lastFP = fp
 				if _, _, rerr := RunCollector(loopOpts); rerr != nil {
 					fmt.Fprintf(os.Stderr, "azimuth-collector: scheduled refresh failed: %v\n", rerr)
 				}
-				lastFP = WatchFingerprint(resolvedRepo, resolvedCfg)
 				lastStateFP = StateFingerprint(opts.StatePath)
 				nextPoll = time.Now().Add(interval)
 			} else if fp != lastFP || stateFP != lastStateFP {
+				lastFP = fp
 				offline := loopOpts
 				offline.SkipNetwork = true
 				if _, _, rerr := RunCollector(offline); rerr != nil {
 					fmt.Fprintf(os.Stderr, "azimuth-collector: config reload failed: %v\n", rerr)
 				}
-				lastFP = WatchFingerprint(resolvedRepo, resolvedCfg)
 				lastStateFP = StateFingerprint(opts.StatePath)
 			}
 		}
