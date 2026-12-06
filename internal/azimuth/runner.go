@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -198,13 +199,19 @@ func RunCollector(opts CompileOptions) (int, *CompileResult, error) {
 		tuneables = map[string]any{}
 	}
 
+	unlock, lockErr := LockState(opts.StatePath)
+	if lockErr != nil {
+		return publishDegraded(opts, fmt.Sprintf("locking state %s: %v", opts.StatePath, lockErr), nil, nil)
+	}
+	defer unlock()
+
 	st, existed, err := LoadState(opts.StatePath)
 	if err != nil {
 		return publishDegraded(opts, fmt.Sprintf("loading state %s: %v", opts.StatePath, err), nil, nil)
 	}
 	effectiveSeed := opts.Seed || (opts.AutoSeed && !existed)
 
-	status := PollSources(st, tuneables, effectiveSeed, opts.SkipNetwork, opts.UserAgent, opts.Hooks)
+	status := pollSourcesInternal(st, tuneables, effectiveSeed, opts.AutoSeed, opts.SkipNetwork, opts.UserAgent, opts.Hooks)
 	intake := BuildIntakeJSON(st)
 
 	var (
@@ -368,7 +375,137 @@ func WatchFingerprint(repoRoot, configDir string) string {
 	return ConfigFingerprint(resolvedCfg, extras...)
 }
 
-// RunCollectorLoop executes an initial pass, then refreshes upstream every interval and auto-recompiles on config edits.
+// AckOptions configures `azimuth ack`.
+type AckOptions struct {
+	StatePath string
+	ConfigDir string
+	RepoRoot  string
+	OutDir    string
+	All       bool
+	Through   string
+	IDs       []string
+}
+
+// AckResult is the JSON summary printed by `azimuth ack`.
+type AckResult struct {
+	Acked           int    `json:"acked"`
+	Pending         int    `json:"pending"`
+	PriorityPending int    `json:"priority_pending"`
+	StatePath       string `json:"state_path"`
+}
+
+// AckIntake inspects or acknowledges pending upstream intake items under an exclusive state lock.
+func AckIntake(opts AckOptions) (AckResult, error) {
+	if strings.TrimSpace(opts.StatePath) == "" {
+		return AckResult{}, fmt.Errorf("state path is required")
+	}
+	mutating := opts.All || opts.Through != "" || len(opts.IDs) > 0
+
+	var throughTime time.Time
+	if opts.Through != "" {
+		parsed, err := parseISOTime(opts.Through)
+		if err != nil {
+			return AckResult{}, fmt.Errorf("invalid --through timestamp %q: %w", opts.Through, err)
+		}
+		throughTime = parsed
+	}
+
+	if _, err := os.Stat(opts.StatePath); err != nil {
+		return AckResult{}, fmt.Errorf("reading state %s: %w", opts.StatePath, err)
+	}
+
+	unlock, err := LockState(opts.StatePath)
+	if err != nil {
+		return AckResult{}, fmt.Errorf("locking state %s: %w", opts.StatePath, err)
+	}
+
+	st, err := LoadStateStrict(opts.StatePath)
+	if err != nil {
+		unlock()
+		return AckResult{}, err
+	}
+
+	acked := 0
+	if mutating {
+		if len(opts.IDs) > 0 {
+			for _, id := range opts.IDs {
+				if _, ok := st.Items[id]; !ok {
+					unlock()
+					return AckResult{}, fmt.Errorf("unknown intake item id %q", id)
+				}
+			}
+			for _, id := range opts.IDs {
+				it := st.Items[id]
+				if !it.Triaged {
+					it.Triaged = true
+					acked++
+				}
+			}
+		}
+		if opts.Through != "" {
+			for _, it := range st.Items {
+				if it.Triaged || st.Sources[it.SourceID] == nil {
+					continue
+				}
+				ts, perr := parseISOTime(it.FirstSeen)
+				if perr == nil && !ts.After(throughTime) {
+					it.Triaged = true
+					acked++
+				}
+			}
+		}
+		if opts.All {
+			for _, it := range st.Items {
+				if it.Triaged || st.Sources[it.SourceID] == nil {
+					continue
+				}
+				it.Triaged = true
+				acked++
+			}
+		}
+		if acked > 0 {
+			if err := SaveState(opts.StatePath, st); err != nil {
+				unlock()
+				return AckResult{}, fmt.Errorf("saving state %s: %w", opts.StatePath, err)
+			}
+		}
+	}
+
+	pending, prioPending := 0, 0
+	for _, it := range st.Items {
+		if it.Triaged || st.Sources[it.SourceID] == nil {
+			continue
+		}
+		pending++
+		if len(it.PriorityHits) > 0 {
+			prioPending++
+		}
+	}
+	unlock()
+
+	// For static/k8s deployments with --out-dir, run one offline recompile so /api/*.json updates right away.
+	if acked > 0 && opts.OutDir != "" && opts.ConfigDir != "" {
+		_, _, cerr := RunCollector(CompileOptions{
+			RepoRoot:    opts.RepoRoot,
+			ConfigDir:   opts.ConfigDir,
+			StatePath:   opts.StatePath,
+			OutDir:      opts.OutDir,
+			SkipNetwork: true,
+		})
+		if cerr != nil {
+			return AckResult{}, fmt.Errorf("recompiling static outputs: %w", cerr)
+		}
+	}
+
+	return AckResult{
+		Acked:           acked,
+		Pending:         pending,
+		PriorityPending: prioPending,
+		StatePath:       opts.StatePath,
+	}, nil
+}
+
+// RunCollectorLoop executes an initial pass, then refreshes upstream every interval and auto-recompiles on config or state edits.
 func RunCollectorLoop(ctx context.Context, opts CompileOptions, interval time.Duration, watchInterval time.Duration) (int, error) {
 	resolvedRepo, resolvedCfg, err := resolvePaths(opts.RepoRoot, opts.ConfigDir)
 	if err != nil {
@@ -387,13 +524,13 @@ func RunCollectorLoop(ctx context.Context, opts CompileOptions, interval time.Du
 	}
 
 	lastFP := WatchFingerprint(resolvedRepo, resolvedCfg)
+	lastStateFP := StateFingerprint(opts.StatePath)
 	nextPoll := time.Now().Add(interval)
 	ticker := time.NewTicker(watchInterval)
 	defer ticker.Stop()
 
 	loopOpts := opts
 	loopOpts.Seed = false
-	loopOpts.AutoSeed = false
 	loopOpts.Strict = false
 
 	for {
@@ -402,19 +539,22 @@ func RunCollectorLoop(ctx context.Context, opts CompileOptions, interval time.Du
 			return 0, nil
 		case now := <-ticker.C:
 			fp := WatchFingerprint(resolvedRepo, resolvedCfg)
+			stateFP := StateFingerprint(opts.StatePath)
 			if !now.Before(nextPoll) {
 				if _, _, rerr := RunCollector(loopOpts); rerr != nil {
 					fmt.Fprintf(os.Stderr, "azimuth-collector: scheduled refresh failed: %v\n", rerr)
 				}
 				lastFP = WatchFingerprint(resolvedRepo, resolvedCfg)
+				lastStateFP = StateFingerprint(opts.StatePath)
 				nextPoll = time.Now().Add(interval)
-			} else if fp != lastFP {
-				lastFP = fp
+			} else if fp != lastFP || stateFP != lastStateFP {
 				offline := loopOpts
 				offline.SkipNetwork = true
 				if _, _, rerr := RunCollector(offline); rerr != nil {
 					fmt.Fprintf(os.Stderr, "azimuth-collector: config reload failed: %v\n", rerr)
 				}
+				lastFP = WatchFingerprint(resolvedRepo, resolvedCfg)
+				lastStateFP = StateFingerprint(opts.StatePath)
 			}
 		}
 	}

@@ -39,6 +39,8 @@ func run(args []string) int {
 		return cmdCompile(args[1:])
 	case "import":
 		return cmdImport(args[1:])
+	case "ack":
+		return cmdAck(args[1:])
 	case "init":
 		return cmdInit(args[1:])
 	case "healthcheck":
@@ -62,6 +64,7 @@ func printUsage() {
 Usage:
   azimuth init [--write my-rig] [--force]     Detect GPU/RAM/engines and scaffold starter configs
   azimuth serve [config-dir] [flags]          Compile, watch, refresh hourly, and serve the web UI
+  azimuth ack [config-dir] [flags]            Inspect or acknowledge pending upstream inbox items
   azimuth import <file> [flags]               Import a llama-bench, KLD, Inspect AI, or canonical run
   azimuth compile [flags]                     Compile YAML configs into static /api/*.json files
   azimuth healthcheck [--url <url>]           Probe /api/health.json (for Docker / k8s readiness)
@@ -70,6 +73,7 @@ Usage:
 Examples:
   azimuth init --write my-rig
   azimuth serve my-rig --open
+  azimuth ack my-rig --through 2026-04-12T12:00:00Z
   azimuth import bench.json --config-dir my-rig
   azimuth serve examples --skip-network
 `)
@@ -82,6 +86,26 @@ func envBool(key string) bool {
 	default:
 		return false
 	}
+}
+
+func resolveStatePath(flagState, dbAlias, configDir, repoRoot string) string {
+	if s := strings.TrimSpace(flagState); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(dbAlias); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(os.Getenv("AZIMUTH_STATE")); s != "" {
+		return s
+	}
+	base := strings.TrimSpace(configDir)
+	if base == "" {
+		base = strings.TrimSpace(repoRoot)
+	}
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, ".state", "azimuth-state.json")
 }
 
 func cmdInit(args []string) int {
@@ -128,17 +152,7 @@ func cmdCompile(args []string) int {
 		return 2
 	}
 
-	stPath := *statePath
-	if stPath == "" {
-		stPath = *dbAlias
-	}
-	if stPath == "" {
-		base := *configDir
-		if base == "" {
-			base = *repoRoot
-		}
-		stPath = filepath.Join(base, ".state", "azimuth-state.json")
-	}
+	stPath := resolveStatePath(*statePath, *dbAlias, *configDir, *repoRoot)
 	if *outDir == "" {
 		fmt.Fprintln(os.Stderr, "azimuth compile: --out-dir is required")
 		return 2
@@ -218,10 +232,7 @@ func cmdServe(args []string) int {
 		}
 	}
 
-	stPath := *statePath
-	if stPath == "" {
-		stPath = filepath.Join(cfgDir, ".state", "azimuth-state.json")
-	}
+	stPath := resolveStatePath(*statePath, "", cfgDir, *repoRoot)
 
 	apiStore := azimuth.NewAPIStore()
 	opts := azimuth.CompileOptions{
@@ -284,6 +295,7 @@ func cmdServe(args []string) int {
 			watchRepo = absRepo
 		}
 		lastFP := azimuth.WatchFingerprint(watchRepo, watchDir)
+		lastStateFP := azimuth.StateFingerprint(stPath)
 		var nextPoll time.Time
 		if *intervalSec > 0 {
 			nextPoll = time.Now().Add(time.Duration(*intervalSec) * time.Second)
@@ -292,7 +304,6 @@ func cmdServe(args []string) int {
 		defer ticker.Stop()
 
 		bgOpts := opts
-		bgOpts.AutoSeed = false
 		bgOpts.Seed = false
 		bgOpts.Strict = false
 
@@ -302,19 +313,22 @@ func cmdServe(args []string) int {
 				return
 			case now := <-ticker.C:
 				fp := azimuth.WatchFingerprint(watchRepo, watchDir)
+				stateFP := azimuth.StateFingerprint(stPath)
 				if *intervalSec > 0 && !now.Before(nextPoll) {
 					if _, _, rerr := azimuth.RunCollector(bgOpts); rerr != nil {
 						fmt.Fprintf(os.Stderr, "azimuth serve: scheduled refresh failed: %v\n", rerr)
 					}
 					lastFP = azimuth.WatchFingerprint(watchRepo, watchDir)
+					lastStateFP = azimuth.StateFingerprint(stPath)
 					nextPoll = time.Now().Add(time.Duration(*intervalSec) * time.Second)
-				} else if fp != lastFP {
-					lastFP = fp
+				} else if fp != lastFP || stateFP != lastStateFP {
 					offline := bgOpts
 					offline.SkipNetwork = true
 					if _, _, rerr := azimuth.RunCollector(offline); rerr != nil {
-						fmt.Fprintf(os.Stderr, "azimuth serve: config reload failed: %v\n", rerr)
+						fmt.Fprintf(os.Stderr, "azimuth serve: reload failed: %v\n", rerr)
 					}
+					lastFP = azimuth.WatchFingerprint(watchRepo, watchDir)
+					lastStateFP = azimuth.StateFingerprint(stPath)
 				}
 			}
 		}
@@ -487,13 +501,87 @@ func cmdHealthcheck(args []string) int {
 	return 0
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	v = strings.TrimSpace(v)
+	if v != "" {
+		*s = append(*s, v)
+	}
+	return nil
+}
+
+func cmdAck(args []string) int {
+	fsFlags := flag.NewFlagSet("ack", flag.ContinueOnError)
+	configFlag := fsFlags.String("config-dir", "", "Config directory containing .state/azimuth-state.json")
+	repoRoot := fsFlags.String("repo-root", "", "Optional repository root when recompiling --out-dir")
+	statePath := fsFlags.String("state", "", "Path to JSON state cache file (or set AZIMUTH_STATE)")
+	dbAlias := fsFlags.String("db", "", "Alias for --state")
+	outDir := fsFlags.String("out-dir", "", "Optional static output directory to recompile after acknowledging")
+	all := fsFlags.Bool("all", false, "Acknowledge all pending upstream intake items")
+	through := fsFlags.String("through", "", "Acknowledge pending items with first_seen <= RFC3339 timestamp")
+	var ids stringSliceFlag
+	fsFlags.Var(&ids, "id", "Acknowledge a specific intake item_id (repeatable)")
+
+	var positionals []string
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") && (i == 0 || !needsValue(args[i-1])) {
+			positionals = append(positionals, args[i])
+			continue
+		}
+		filtered = append(filtered, args[i])
+	}
+	if err := fsFlags.Parse(filtered); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	positionals = append(positionals, fsFlags.Args()...)
+	if len(positionals) > 1 {
+		fmt.Fprintf(os.Stderr, "azimuth ack: expected at most 1 config directory, got %d (%s)\n", len(positionals), strings.Join(positionals, ", "))
+		return 2
+	}
+
+	cfgDir := *configFlag
+	if cfgDir == "" && len(positionals) == 1 {
+		cfgDir = positionals[0]
+	}
+
+	stPath := resolveStatePath(*statePath, *dbAlias, cfgDir, *repoRoot)
+	if stPath == "" {
+		fmt.Fprintln(os.Stderr, "azimuth ack: config dir, --state, or AZIMUTH_STATE is required (e.g. azimuth ack my-rig --through <iso>)")
+		return 2
+	}
+
+	res, err := azimuth.AckIntake(azimuth.AckOptions{
+		StatePath: stPath,
+		ConfigDir: cfgDir,
+		RepoRoot:  *repoRoot,
+		OutDir:    *outDir,
+		All:       *all,
+		Through:   *through,
+		IDs:       ids,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth ack: %v\n", err)
+		return 1
+	}
+
+	out, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Println(string(out))
+	return 0
+}
+
 func needsValue(flagArg string) bool {
 	if !strings.HasPrefix(flagArg, "-") || strings.Contains(flagArg, "=") {
 		return false
 	}
 	name := strings.TrimLeft(flagArg, "-")
 	switch name {
-	case "config-dir", "repo-root", "state", "out-dir", "bind", "port", "interval", "user-agent":
+	case "config-dir", "repo-root", "state", "db", "out-dir", "bind", "port", "interval", "user-agent", "through", "id":
 		return true
 	default:
 		return false

@@ -1,6 +1,8 @@
 package azimuth
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -96,6 +98,134 @@ func truncateRunes(s string, max int) string {
 	return string(runes[:max])
 }
 
+func isHiddenOrUnsafeRune(r rune) bool {
+	// Unicode Tags block (ASCII smuggling)
+	if r >= 0xE0000 && r <= 0xE007F {
+		return true
+	}
+	// Bidi overrides, isolates, embeddings, and marks
+	if r == 0x061C || r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069) {
+		return true
+	}
+	// Zero-width, soft-hyphen, BOM, and invisible format characters
+	if r == 0x00AD || (r >= 0x200B && r <= 0x200D) ||
+		(r >= 0x2060 && r <= 0x2064) || r == 0xFEFF ||
+		unicode.Is(unicode.Cf, r) {
+		return true
+	}
+	return false
+}
+
+// SanitizeUntrustedText removes hidden Unicode (tag-char ASCII smuggling, bidi overrides, zero-width chars)
+// and control characters from third-party text, collapsing whitespace to a single clean line.
+func SanitizeUntrustedText(s string, maxRunes int) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if isHiddenOrUnsafeRune(r) {
+			continue
+		}
+		if r == '\r' || r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if r < 0x20 || (r >= 0x7F && r <= 0x9F) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	clean := strings.TrimSpace(multiSpaceRe.ReplaceAllString(b.String(), " "))
+	if maxRunes > 0 {
+		clean = strings.TrimSpace(truncateRunes(clean, maxRunes))
+	}
+	return clean
+}
+
+// SanitizeUntrustedBody strips HTML blocks/tags, markdown links/fences, and hidden Unicode from release/PR bodies.
+func SanitizeUntrustedBody(s string, maxRunes int) string {
+	if strings.TrimSpace(s) == "" {
+		return ""
+	}
+	text := s
+	for _, re := range htmlBlockRe {
+		text = re.ReplaceAllString(text, " ")
+	}
+	text = htmlTagRe.ReplaceAllString(text, " ")
+	text = html.UnescapeString(text)
+	text = strings.ReplaceAll(text, "```", " ")
+	text = mdLinkRe.ReplaceAllString(text, "$1")
+	return SanitizeUntrustedText(text, maxRunes)
+}
+
+func isSafeItemIDRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		(r >= '0' && r <= '9') ||
+		r == '.' || r == '_' || r == ':' || r == '/' || r == '#' || r == '@' || r == '-'
+}
+
+// SanitizeItemID ensures third-party item IDs never contain shell metacharacters, whitespace, or hidden Unicode.
+func SanitizeItemID(raw string) string {
+	clean := SanitizeUntrustedText(raw, 0)
+	if clean == "" {
+		return ""
+	}
+	allSafe := len(clean) <= 160
+	if allSafe {
+		for _, r := range clean {
+			if !isSafeItemIDRune(r) {
+				allSafe = false
+				break
+			}
+		}
+	}
+	if allSafe {
+		return clean
+	}
+	var b strings.Builder
+	prevUnderscore := false
+	for _, r := range clean {
+		if isSafeItemIDRune(r) {
+			b.WriteRune(r)
+			prevUnderscore = false
+		} else if !prevUnderscore {
+			b.WriteByte('_')
+			prevUnderscore = true
+		}
+		if b.Len() >= 120 {
+			break
+		}
+	}
+	sum := sha256.Sum256([]byte(raw))
+	prefix := strings.Trim(b.String(), "_")
+	if prefix == "" {
+		prefix = "item"
+	}
+	return prefix + "-" + hex.EncodeToString(sum[:4])
+}
+
+// SanitizeUpstreamURL restricts fetched external item links to https:// on github.com or huggingface.co.
+func SanitizeUpstreamURL(raw string) string {
+	clean := SanitizeUntrustedText(raw, 512)
+	if clean == "" {
+		return ""
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "github.com" && host != "huggingface.co" {
+		return ""
+	}
+	return u.String()
+}
+
 var httpClient = &http.Client{Timeout: HTTPTimeout}
 
 func httpGetJSON(rawURL string, etag *string, extraHeaders map[string]string, userAgent string) (int, any, *string, error) {
@@ -128,7 +258,7 @@ func httpGetJSON(rawURL string, etag *string, extraHeaders map[string]string, us
 		return resp.StatusCode, nil, etag, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := truncateRunes(strings.TrimSpace(string(body)), 240)
+		snippet := SanitizeUntrustedText(string(body), 240)
 		if snippet == "" {
 			snippet = resp.Status
 		}
@@ -254,7 +384,7 @@ func fetchGitHubReleases(cfg map[string]any, etag *string, userAgent string) (in
 			link = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, tag)
 		}
 		pub := firstNonEmptyPtr(asString(r["published_at"]), asString(r["created_at"]))
-		body := truncateRunes(strings.TrimSpace(asString(r["body"])), 600)
+		body := SanitizeUntrustedBody(asString(r["body"]), 280)
 		out = append(out, FetchedItem{
 			ItemID:      fmt.Sprintf("gh_rel:%s:%s", repo, tag),
 			Kind:        "github_release",
@@ -306,7 +436,7 @@ func fetchGitHubPRs(cfg map[string]any, etag *string, userAgent string) (int, []
 			link = fmt.Sprintf("https://github.com/%s/pull/%s", repo, num)
 		}
 		pub := firstNonEmptyPtr(asString(pr["merged_at"]), asString(pr["updated_at"]), asString(pr["created_at"]))
-		body := truncateRunes(strings.TrimSpace(asString(pr["body"])), 600)
+		body := SanitizeUntrustedBody(asString(pr["body"]), 280)
 		out = append(out, FetchedItem{
 			ItemID:      fmt.Sprintf("gh_pr:%s:#%s:%s", repo, num, prState),
 			Kind:        "github_pr",
@@ -436,11 +566,11 @@ func ExtractReadmeSummary(readme string) string {
 		if letters > 0 && float64(uppers)/float64(letters) > 0.78 {
 			continue
 		}
-		runes := []rune(clean)
-		if len(runes) > 320 {
-			clean = string(runes[:320])
+		clean = SanitizeUntrustedText(clean, 320)
+		if len(clean) < 40 {
+			continue
 		}
-		return strings.TrimRightFunc(clean, unicode.IsSpace)
+		return clean
 	}
 	return ""
 }
@@ -894,6 +1024,10 @@ func matchKeywords(text string, keywords []string) []string {
 
 // PollSources polls all allowlisted upstream sources with ETag caching and 3-strike / quiet-source tracking.
 func PollSources(st *StateStore, tuneables map[string]any, seed, skipNetwork bool, userAgent string, hooks *FetchHooks) StatusPayload {
+	return pollSourcesInternal(st, tuneables, seed, false, skipNetwork, userAgent, hooks)
+}
+
+func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSeedNewSources, skipNetwork bool, userAgent string, hooks *FetchHooks) StatusPayload {
 	now := isoNow()
 	nowTime := time.Now().UTC()
 	var keywords []string
@@ -956,15 +1090,13 @@ func PollSources(st *StateStore, tuneables map[string]any, seed, skipNetwork boo
 		appendJobs("hf_orgs", "author", hfOrgFn)
 	}
 
-	if len(jobs) > 0 {
-		activeIDs := map[string]bool{}
-		for _, j := range jobs {
-			activeIDs[j.id] = true
-		}
-		for sid := range st.Sources {
-			if !activeIDs[sid] {
-				delete(st.Sources, sid)
-			}
+	activeIDs := map[string]bool{}
+	for _, j := range jobs {
+		activeIDs[j.id] = true
+	}
+	for sid := range st.Sources {
+		if !activeIDs[sid] {
+			delete(st.Sources, sid)
 		}
 	}
 
@@ -1027,20 +1159,28 @@ func PollSources(st *StateStore, tuneables map[string]any, seed, skipNetwork boo
 		}
 
 		latestItemTS := prevLastItem
+		seedThisSource := seed || (autoSeedNewSources && prevLastOK == nil)
 		for _, item := range fetched {
-			if _, exists := st.Items[item.ItemID]; !exists {
-				hits := matchKeywords(item.Title+" "+item.Summary, keywords)
-				st.Items[item.ItemID] = &StoredItem{
-					ItemID:       item.ItemID,
+			itemID := SanitizeItemID(item.ItemID)
+			if itemID == "" {
+				continue
+			}
+			cleanTitle := SanitizeUntrustedText(item.Title, 200)
+			cleanSummary := SanitizeUntrustedBody(item.Summary, 280)
+			cleanURL := SanitizeUpstreamURL(item.URL)
+			if _, exists := st.Items[itemID]; !exists {
+				hits := matchKeywords(cleanTitle+" "+cleanSummary, keywords)
+				st.Items[itemID] = &StoredItem{
+					ItemID:       itemID,
 					SourceID:     job.id,
-					Kind:         item.Kind,
-					Title:        item.Title,
-					URL:          item.URL,
+					Kind:         SanitizeUntrustedText(item.Kind, 40),
+					Title:        cleanTitle,
+					URL:          cleanURL,
 					PublishedAt:  item.PublishedAt,
-					Summary:      item.Summary,
+					Summary:      cleanSummary,
 					PriorityHits: hits,
 					FirstSeen:    now,
-					Triaged:      seed,
+					Triaged:      seedThisSource,
 				}
 				newTotal++
 			}
@@ -1115,7 +1255,7 @@ func PollSources(st *StateStore, tuneables map[string]any, seed, skipNetwork boo
 
 	pending := 0
 	for _, it := range st.Items {
-		if !it.Triaged {
+		if !it.Triaged && st.Sources[it.SourceID] != nil {
 			pending++
 		}
 	}

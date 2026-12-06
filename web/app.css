@@ -150,6 +150,9 @@ img { display: block; }
   letter-spacing: .2em;
   text-transform: uppercase;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .topbar-sub {
   color: var(--muted);
@@ -182,6 +185,7 @@ img { display: block; }
 .btn.active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.warn { border-color: var(--warn); color: var(--warn); }
 .btn.danger { border-color: var(--danger); color: var(--danger); }
+.btn.inbox-prio { border-color: var(--accent); color: var(--accent); }
 
 .content { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 
@@ -1211,6 +1215,149 @@ img { display: block; }
 }
 .bench-footnote code { color: var(--text); }
 
+/* ---- Upstream Inbox Modal ---- */
+.inbox-empty {
+  border: 1px solid var(--line-hair);
+  background: var(--surface);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.inbox-empty h3 {
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.inbox-empty p { font-size: 11px; line-height: 1.5; color: var(--muted); }
+.inbox-empty code { color: var(--text); }
+
+.inbox-groups { display: flex; flex-direction: column; gap: 10px; }
+.inbox-group {
+  border: 1px solid var(--line-hair);
+  background: var(--surface);
+}
+.inbox-group.priority { border-color: var(--accent); }
+.inbox-group > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 10px;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid transparent;
+}
+.inbox-group[open] > summary { border-bottom-color: var(--line-hair); }
+.inbox-group.priority > summary { color: var(--accent); }
+.inbox-group > summary::-webkit-details-marker { display: none; }
+.inbox-group > summary:hover { background: var(--hover); color: var(--text); }
+.inbox-group > summary .inbox-group-title::before { content: "▸ "; color: var(--accent); }
+.inbox-group[open] > summary .inbox-group-title::before { content: "▾ "; }
+.inbox-group-count { color: var(--quiet); font-size: 10px; }
+
+.inbox-list { display: flex; flex-direction: column; }
+.inbox-item {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-hair);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.inbox-item:last-child { border-bottom: 0; }
+.inbox-item-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.inbox-item-title {
+  font-size: 11.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+a.inbox-item-title { color: var(--accent); }
+.inbox-item-meta {
+  flex: none;
+  font-size: 10px;
+  color: var(--quiet);
+  white-space: nowrap;
+}
+.inbox-hits { display: flex; flex-wrap: wrap; gap: 5px; }
+.inbox-hit {
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 9px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.inbox-summary { margin-top: 2px; }
+.inbox-summary > summary {
+  list-style: none;
+  cursor: pointer;
+  font-size: 10px;
+  color: var(--quiet);
+}
+.inbox-summary > summary::-webkit-details-marker { display: none; }
+.inbox-summary > summary:hover { color: var(--text); }
+.inbox-summary > summary::before { content: "▸ "; color: var(--accent); }
+.inbox-summary[open] > summary::before { content: "▾ "; }
+.inbox-summary p {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.inbox-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--line-hair);
+  padding-top: 10px;
+}
+.inbox-action-box {
+  border: 1px solid var(--line-hair);
+  background: var(--surface);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.inbox-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.inbox-cmd {
+  display: block;
+  padding: 6px 8px;
+  border: 1px solid var(--line-hair);
+  background: rgba(5, 7, 11, 0.65);
+  color: var(--text);
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.inbox-hint { font-size: 10px; color: var(--quiet); }
+.inbox-hint code { color: var(--muted); user-select: all; }
+
 /* ---- Quiet Bottom Status Bar (Inverts Solid Amber/Red ONLY on Drift or Integrity Alarms) ---- */
 .status {
   min-height: var(--status-height);
@@ -1359,7 +1506,8 @@ img { display: block; }
   .topbar { height: auto; min-height: 40px; flex-wrap: wrap; padding: 8px 12px; gap: 6px; }
   .topbar h1 { font-size: 13px; }
   .topbar-sub { display: none; }
-  .topbar-actions { margin-left: auto; }
+  .topbar-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .inbox-item-top { flex-direction: column; gap: 2px; }
   .loadout-bar { grid-auto-columns: minmax(132px, 1fr); }
   .tree-pane { padding: 12px; }
   .tree-col-guide { display: none; }

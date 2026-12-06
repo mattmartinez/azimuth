@@ -50,6 +50,9 @@ spec:
         - name: azimuth
           image: azimuth:latest
           imagePullPolicy: IfNotPresent
+          env:
+            - name: AZIMUTH_STATE
+              value: /data/state/azimuth-state.json
           args:
             - serve
             - /data/config

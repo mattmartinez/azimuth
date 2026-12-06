@@ -149,8 +149,19 @@ If `router_config` is configured but missing, unreadable, or has no `[model]` se
 |---|---|
 | `GET /api/tree.json` | `schema_version`, `generated_at`, `snapshot`, `footnote`, `rig`, `router_models`, `counts`, `scorecard`, `groups`, and resolved `families[]` (with `values`, `config_drift`, per-step `effective_config` & `changes`, and `branches`). |
 | `GET /api/status.json` | `schema_version`, `generated_at`, `collector_last_run`, `overall` (`ok` / `warning` / `degraded`), `validation_error`, `new_items_this_run`, `pending_intake_count`, and per-source status (`ok` / `degraded` / `broken` / `quiet` / `needs_auth` / `skipped`). |
-| `GET /api/intake.json` | Un-triaged upstream items queued from watched GitHub/HF sources (`count`, `priority_count`, `items[]` with `priority_hits`, `url`, `summary`). |
+| `GET /api/intake.json` | Un-triaged upstream items queued from watched GitHub/HF sources (`count`, `priority_count`, `items[]` with `priority_hits`, `url`, `summary`). Capped to the newest 200 items in `items[]`; `status.json` `pending_intake_count` reports the full pending total. |
 | `GET /api/health.json` | Compact probe endpoint (`ok`, `overall`, `validation_error`, `collector_last_run`, `pending_intake_count`, `live_families`, `queued_ideas`, `config_drifts`). |
+
+## Upstream Inbox, Auto-Baseline & `azimuth ack`
+
+- **Per-source auto-baseline:** In `azimuth serve` (and `azimuth compile --auto-seed`), each watched source in `tuneables.yaml` automatically marks its initial historical backlog as already triaged on its first successful poll (`last_ok == null`). Only genuinely new releases/commits/uploads after that baseline enter `/api/intake.json` and the UI **Inbox (N)** modal. Adding a new source later baselines only that new source; removing a source hides its orphaned items immediately.
+- **State file resolution & locking:** `serve`, `compile`, and `ack` resolve the state JSON path in order: `--state` (or `--db`), `AZIMUTH_STATE` environment variable (set in Docker and Kubernetes manifests), then `<config-dir>/.state/azimuth-state.json`. All load-modify-save cycles acquire an exclusive advisory flock on `<state>.lock` and write via `os.CreateTemp` + atomic rename.
+- **Acknowledging triaged items (`azimuth ack`):**
+  - `azimuth ack my-rig` prints pending counts (`acked`, `pending`, `priority_pending`, `state_path`) without mutating state.
+  - `azimuth ack my-rig --through <RFC3339>` marks all active pending items with `first_seen <= timestamp` as triaged (recommended: pass `intake.json`'s `generated_at` so items arriving mid-triage are not cleared).
+  - `azimuth ack my-rig --id <item_id>` (repeatable) marks specific items as triaged and errors on unknown IDs.
+  - `azimuth ack my-rig --all` marks all active pending items as triaged.
+  - Running `azimuth serve` watches the state file's mtime/size and updates `/api/intake.json`, `/api/status.json`, and `/api/health.json` in memory within ~2 seconds. For static `--out-dir` deployments, pass `--out-dir` and `--config-dir` to `azimuth ack` to recompile static JSON immediately.
 
 ## Validation & Failure Behavior
 

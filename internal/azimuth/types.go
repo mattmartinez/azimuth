@@ -8,7 +8,7 @@ import (
 
 const (
 	SchemaVersion    = 1
-	DefaultUserAgent = "azimuth/0.1 (+https://github.com/mattmartinez/azimuth)"
+	DefaultUserAgent = "azimuth/0.5 (+https://github.com/mattmartinez/azimuth)"
 	HTTPTimeout      = 15 * time.Second
 )
 
@@ -306,11 +306,12 @@ type IntakeItem struct {
 
 // IntakePayload is the top-level /api/intake.json document.
 type IntakePayload struct {
-	SchemaVersion int          `json:"schema_version"`
-	GeneratedAt   string       `json:"generated_at"`
-	Count         int          `json:"count"`
-	PriorityCount int          `json:"priority_count"`
-	Items         []IntakeItem `json:"items"`
+	SchemaVersion       int          `json:"schema_version"`
+	GeneratedAt         string       `json:"generated_at"`
+	UntrustedDataNotice string       `json:"untrusted_data_notice"`
+	Count               int          `json:"count"`
+	PriorityCount       int          `json:"priority_count"`
+	Items               []IntakeItem `json:"items"`
 }
 
 // HealthPayload is the top-level /api/health.json probe document.

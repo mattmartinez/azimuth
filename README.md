@@ -58,12 +58,13 @@ chmod +x azimuth-* && mv azimuth-* azimuth
 - **Hugging Face provenance:** Add `hf_repo: "owner/repo"` to trace derived checkpoints back to their root model, weight format, quant scheme, and model card summary.
 - **Verified benchmark receipts (`azimuth import`):** Import real outputs from `llama-bench`, `llama-perplexity --kl-divergence`, `inspect-ai` (IFEval, BFCL, LiveCodeBench), or custom JSON into immutable `runs/` receipts with `±` error bars, `IMPORTED` / `CUSTOM` / `DECLARED` badges, and mechanical apples-to-apples comparability checks. Keep rejected experiments (`pruned`) as receipts so you don't re-test them.
 - **Live config drift:** Watches `ninfer-serve` and `llama-server` INI presets (`router_config`) every 2 seconds and flashes an amber `CONFIG DRIFT` banner with a one-click reconcile prompt whenever a manual edit diverges from `lineage.yaml`.
-- **Upstream release watch:** Polls allowlisted GitHub repos and Hugging Face orgs hourly with ETag caching and 3-strike health checks.
+- **Upstream release watch & Inbox:** Polls allowlisted GitHub repos and Hugging Face orgs hourly with ETag caching, per-source auto-baselining, and 3-strike health checks. Click **Inbox (N)** in the topbar (or press `i`) to inspect new releases, copy a safe agent triage prompt, or clear triaged items with `./azimuth ack my-rig --through <timestamp>`.
 
 ### Keeping It Fresh (Outside One Chat)
 
 - **Point any future chat at Azimuth:** During setup, let your agent add a 2-line pointer (with your absolute `~/azimuth/my-rig` path) to your global `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md` so edits made in other threads get logged too.
 - **Reconcile manual tweaks:** Edit your INI preset directly and Azimuth flags drift within 2 seconds; for Ollama, LM Studio, vLLM, or CLI flags, ask any agent to *"Reconcile Azimuth with what I'm actually running right now."*
+- **Optional morning scout:** Want an automated daily brief? Copy the 1-line schedule prompt from the **Inbox** pop-up into Claude Code, Codex, or T3 Code to review `/api/intake.json` against your hardware every morning and clear triaged items with `azimuth ack`.
 - **Import receipts from anywhere:** `./azimuth import <file> --config-dir ~/azimuth/my-rig` works straight from any terminal or benchmark script with no chat required.
 
 ## Docs & Deployment
