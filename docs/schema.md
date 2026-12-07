@@ -174,10 +174,23 @@ If `router_config` is configured but missing, unreadable, or has no `[model]` se
 - If `lineage.yaml` or `tuneables.yaml` fails YAML parsing or schema validation (unknown knob, duplicate ID, dangling `parent` step ID, invalid state), Azimuth **preserves the last good `tree.json`** (on disk in `compile` mode, in memory in `serve` mode), writes the exact error into `status.json` (`validation_error`) and `health.json`, and sets `overall: "degraded"`.
 - Pass `--strict` in CI or pre-deploy scripts to exit with code `2` on validation errors.
 
-## Exporting Rig Cards & Recipes (`azimuth export`)
+## Zero-YAML Onboarding (`azimuth init`)
+
+`azimuth init --write my-rig` detects local GPUs, Apple Silicon, RAM, and installed engines and writes starter `tuneables.yaml`, `lineage.yaml`, and `AZIMUTH.md`. Pass one or both bridge flags to skip manual YAML editing:
+
+- `--from-llama-swap <config.yaml>`: Parses primary models (expanding global/model `macros:` without reading host `${env.*}`), maps launch flags into `base_config`, sets `model_id`, and wires `router_config` for automatic 2-second drift detection.
+- `--from-ledger <ledger.jsonl>`: Imports every row into `runs/` as immutable receipts and builds a hill-climb tree automatically (baseline -> kept improvements ending in `live`; failed checks or slower candidates attached as `pruned` branches).
+- `--family <id>`: Optional target family when attaching `--from-ledger` to a multi-model `llama-swap` config (or naming a ledger-only family).
+
+## Exporting Rig Cards, Recipes & Static Sites (`azimuth export`)
 
 Run `azimuth export <config-dir> [family-id]` (or `azimuth export <family-id> --config-dir my-rig`) offline with zero network calls to share a proven configuration:
 
-- `--format markdown` *(default)*: Outputs a Markdown Rig Card with hardware envelope, selected step's effective knobs (preferring `live` over staged `testing` steps), evidence-labeled evolution table (`[llama-bench]`, `[IFEval]`, `[bench]`, `[note]`, paired deltas, and `within noise` / comparability flags), drift warning if present, and rejected dead-end receipts.
+- `--format markdown` *(default)*: Outputs a Markdown Rig Card with hardware envelope, selected step's effective knobs (preferring `live` over staged `testing` steps), evidence-labeled evolution table (`[llama-bench]`, `[IFEval]`, `[bench]`, `[note]`, paired deltas, and `within noise` / comparability flags), drift warning if present, and rejected dead-end receipts. Pass `--base-url https://.../` to turn every step and rejected dead end into a clickable `#family/node` permalink.
 - `--format recipe`: Outputs an Azimuth recipe JSON (`schema_version`, `format: "azimuth-recipe"`, `model`, `state`, `weights`, `engine`, `hardware`, active `set` knobs, `proof` when evidence exists, and `rejected` dead ends).
-- Pass `--out <file>` to write to a file instead of stdout.
+- `--format site --out <dir>`: Compiles a self-contained static dashboard (`index.html`, `app.js`, `app.css`, `tokens.css`, `favicon.svg`, `.nojekyll`, and `/api/*.json`) using Azimuth's embedded web UI so any `go install` user can host their rig on GitHub Pages, Cloudflare Pages, Netlify, or S3 without cloning the repo.
+- Pass `--out <file>` to write `markdown` or `recipe` output to a file instead of stdout.
+
+### Deep-Link Permalinks
+
+The web UI keeps the URL hash in sync with the active view (`#overview`, `#<family-id>`, or `#<family-id>/<node-id>`). Opening a permalink jumps straight to that family (active or standby), selects the exact revision or rejected branch, and opens its Inspector. Use **Copy link** in the Inspector actions to copy the exact URL.

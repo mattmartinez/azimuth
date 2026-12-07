@@ -936,6 +936,81 @@ func sampleStdErr(vals []float64) *float64 {
 	return &se
 }
 
+// LedgerRowSummary describes one valid row in an inference-optimisation-skill ledger.jsonl file.
+type LedgerRowSummary struct {
+	Name   string
+	Time   string
+	OK     bool
+	Flags  []string
+	Decode *float64
+}
+
+// ListInferenceLedgerRows reads all valid rows from a ledger.jsonl file in chronological order,
+// deduplicating repeated names by keeping the latest occurrence at its position.
+func ListInferenceLedgerRows(path string) ([]LedgerRowSummary, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var all []LedgerRowSummary
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			continue
+		}
+		if !isInferenceLedgerObject(obj) {
+			continue
+		}
+		name := strings.TrimSpace(asString(obj["name"]))
+		if name == "" {
+			continue
+		}
+		okVal := true
+		if b, ok := obj["ok"].(bool); ok {
+			okVal = b
+		}
+		var flags []string
+		if rawFlags, ok := obj["flags"].([]any); ok {
+			for _, f := range rawFlags {
+				if fs := strings.TrimSpace(asString(f)); fs != "" {
+					flags = append(flags, fs)
+				}
+			}
+		}
+		var decode *float64
+		if c1, ok := asFloat(obj["c1_decode"]); ok {
+			v := c1
+			decode = &v
+		}
+		all = append(all, LedgerRowSummary{
+			Name:   name,
+			Time:   strings.TrimSpace(asString(obj["time"])),
+			OK:     okVal,
+			Flags:  flags,
+			Decode: decode,
+		})
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("no valid inference-optimisation ledger rows found in %s", path)
+	}
+	// Keep only the last occurrence of any duplicate name so ImportArtifact(RunName) matches 1:1.
+	lastIdx := map[string]int{}
+	for i, r := range all {
+		lastIdx[strings.ToLower(r.Name)] = i
+	}
+	dedup := make([]LedgerRowSummary, 0, len(lastIdx))
+	for i, r := range all {
+		if lastIdx[strings.ToLower(r.Name)] == i {
+			dedup = append(dedup, r)
+		}
+	}
+	return dedup, nil
+}
+
 func parseInferenceLedger(raw []byte, runName string) (*RunRecord, string, []string, error) {
 	type ledgerRow struct {
 		name string

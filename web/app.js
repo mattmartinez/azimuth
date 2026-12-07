@@ -290,11 +290,12 @@
   }
 
   function copyTextWithFeedback(btn, text) {
+    const labelTarget = btn.querySelector('[data-copy-label]') || btn;
     const markDone = (label) => {
-      const orig = btn.dataset.origLabel || btn.textContent;
+      const orig = btn.dataset.origLabel || labelTarget.textContent;
       btn.dataset.origLabel = orig;
-      btn.textContent = label;
-      setTimeout(() => { if (document.contains(btn)) btn.textContent = orig; }, 1800);
+      labelTarget.textContent = label;
+      setTimeout(() => { if (document.contains(btn)) labelTarget.textContent = orig; }, 1800);
     };
     const tryFallback = () => {
       const ok = fallbackCopyText(text);
@@ -1190,6 +1191,10 @@
             <span>↗</span>
           </button>
         ` : ''}
+        <button type="button" class="btn" data-action="copy-permalink" data-family="${esc(fam.id)}" data-node="${esc(item.id)}" title="Copy a direct link to this revision or experiment">
+          <span data-copy-label>Copy link</span>
+          <span>#</span>
+        </button>
         ${threadHref ? `
           <a class="btn" href="${esc(threadHref)}" target="_blank" rel="noopener noreferrer">
             <span>${threadHref.startsWith('t3-thread:') ? 'Discussed in T3' : 'Discussion Thread'}</span>
@@ -1919,12 +1924,124 @@
     }
   }
 
+  function buildPermalink(familyId, nodeId) {
+    const base = window.location.href.split('#')[0];
+    if (!familyId) return base;
+    if (nodeId) {
+      return `${base}#${encodeURIComponent(familyId)}/${encodeURIComponent(nodeId)}`;
+    }
+    return `${base}#${encodeURIComponent(familyId)}`;
+  }
+
+  function parseRouteHash() {
+    const raw = (window.location.hash || '').replace(/^#\/?/, '').trim();
+    if (!raw) return null;
+    if (raw.toLowerCase() === 'overview') {
+      return { mode: 'overview', familyId: null, nodeId: null };
+    }
+    if (raw.includes('=')) {
+      try {
+        const params = new URLSearchParams(raw);
+        const fam = params.get('family') || params.get('f');
+        const node = params.get('node') || params.get('n');
+        if (fam) return { mode: 'family', familyId: fam, nodeId: node || null };
+      } catch {
+        return null;
+      }
+      return null;
+    }
+    const slash = raw.indexOf('/');
+    try {
+      if (slash >= 0) {
+        const fam = decodeURIComponent(raw.slice(0, slash));
+        const node = decodeURIComponent(raw.slice(slash + 1));
+        return { mode: 'family', familyId: fam, nodeId: node || null };
+      }
+      return { mode: 'family', familyId: decodeURIComponent(raw), nodeId: null };
+    } catch {
+      return null;
+    }
+  }
+
+  function syncRouteHash() {
+    if (!DATA || typeof history === 'undefined' || !history.replaceState) return;
+    let nextHash = '';
+    if (viewMode === 'overview') {
+      nextHash = '#overview';
+    } else if (focusId) {
+      const fam = currentFamily();
+      const sel = fam && selectedNode ? selectedNode : null;
+      nextHash = sel
+        ? `#${encodeURIComponent(focusId)}/${encodeURIComponent(sel.id)}`
+        : `#${encodeURIComponent(focusId)}`;
+    }
+    if (!nextHash || window.location.hash === nextHash) return;
+    try {
+      history.replaceState(null, '', nextHash);
+    } catch {
+      // Ignore in restricted sandbox contexts.
+    }
+  }
+
+  function applyRouteFromHash() {
+    if (!DATA) return { matched: false, scrollNode: false };
+    const route = parseRouteHash();
+    if (!route) return { matched: false, scrollNode: false };
+    if (route.mode === 'overview') {
+      viewMode = 'overview';
+      selectedNode = null;
+      activeSubsystem = null;
+      openModal = null;
+      drawerOpen = false;
+      mobileMenuOpen = false;
+      return { matched: true, scrollNode: false };
+    }
+    const fam = (DATA.families || []).find((f) => f.id === route.familyId);
+    if (!fam) return { matched: false, scrollNode: false };
+    viewMode = 'family';
+    focusId = fam.id;
+    activeSubsystem = null;
+    openModal = null;
+    mobileMenuOpen = false;
+    if (route.nodeId) {
+      const step = (fam.steps || []).find((s) => s.id === route.nodeId);
+      if (step) {
+        selectedNode = { kind: 'step', id: step.id };
+        drawerOpen = isNarrowViewport();
+        return { matched: true, scrollNode: true };
+      }
+      const br = (fam.branches || []).find((b) => b.id === route.nodeId);
+      if (br) {
+        selectedNode = { kind: 'branch', id: br.id };
+        drawerOpen = isNarrowViewport();
+        return { matched: true, scrollNode: true };
+      }
+    }
+    selectedNode = null;
+    drawerOpen = false;
+    return { matched: true, scrollNode: false };
+  }
+
+  function scrollAndFlashSelectedNode() {
+    if (!selectedNode) return;
+    const targetSel = `.tree-pane [data-action="select-node"][data-kind="${cssEsc(selectedNode.kind)}"][data-id="${cssEsc(selectedNode.id)}"]`;
+    const targetEl = $(targetSel);
+    if (targetEl) {
+      targetEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      targetEl.classList.remove('impact-flash');
+      void targetEl.offsetWidth;
+      targetEl.classList.add('impact-flash');
+      setTimeout(() => targetEl.classList.remove('impact-flash'), 220);
+    }
+  }
+
   async function loadAll() {
     const [treeRes] = await Promise.all([
       fetch('./api/tree.json', { cache: 'no-store' }).then((v) => ({ status: 'fulfilled', value: v }), (reason) => ({ status: 'rejected', reason })),
       fetchStatusAndIntake(),
     ]);
 
+    let shouldScrollHashNode = false;
     if (treeRes.status === 'fulfilled' && treeRes.value.ok) {
       try {
         const parsed = await treeRes.value.json();
@@ -1938,6 +2055,8 @@
         const firstActive = activeFamilies()[0] || DATA.families[0];
         focusId = firstActive ? firstActive.id : null;
         selectedNode = null;
+        const routeRes = applyRouteFromHash();
+        shouldScrollHashNode = routeRes.scrollNode;
         treeError = null;
       } catch (e) {
         treeError = `tree.json parse/validation failed: ${e.message}`;
@@ -1948,6 +2067,7 @@
     }
 
     render();
+    if (shouldScrollHashNode) scrollAndFlashSelectedNode();
   }
 
   document.addEventListener('click', (ev) => {
@@ -1968,6 +2088,7 @@
       drawerOpen = false;
       mobileMenuOpen = false;
       render();
+      syncRouteHash();
     } else if (action === 'choose') {
       viewMode = 'family';
       focusId = btn.dataset.id;
@@ -1977,10 +2098,12 @@
       drawerOpen = false;
       mobileMenuOpen = false;
       render();
+      syncRouteHash();
     } else if (action === 'select-node') {
       selectedNode = { kind: btn.dataset.kind, id: btn.dataset.id };
       if (isNarrowViewport()) drawerOpen = true;
       updateSelectionInPlace();
+      syncRouteHash();
     } else if (action === 'jump-node') {
       viewMode = 'family';
       focusId = btn.dataset.family;
@@ -1990,15 +2113,11 @@
       mobileMenuOpen = false;
       drawerOpen = isNarrowViewport();
       render();
-      const targetSel = `.tree-pane [data-action="select-node"][data-kind="${cssEsc(selectedNode.kind)}"][data-id="${cssEsc(selectedNode.id)}"]`;
-      const targetEl = $(targetSel);
-      if (targetEl) {
-        targetEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        targetEl.classList.remove('impact-flash');
-        void targetEl.offsetWidth;
-        targetEl.classList.add('impact-flash');
-        setTimeout(() => targetEl.classList.remove('impact-flash'), 220);
-      }
+      syncRouteHash();
+      scrollAndFlashSelectedNode();
+    } else if (action === 'copy-permalink') {
+      const url = buildPermalink(btn.dataset.family || focusId, btn.dataset.node || '');
+      copyTextWithFeedback(btn, url);
     } else if (action === 'toggle-knob-help') {
       showKnobHelp = !showKnobHelp;
       if (openModal && openModal.kind === 'spec') {
@@ -2100,6 +2219,7 @@
       activeSubsystem = null;
       drawerOpen = false;
       render();
+      syncRouteHash();
     } else if (/^[1-9]$/.test(ev.key)) {
       const idx = Number(ev.key) - 1;
       const actives = activeFamilies();
@@ -2110,6 +2230,7 @@
         activeSubsystem = null;
         drawerOpen = false;
         render();
+        syncRouteHash();
       }
     } else if (ev.key === 'f' && viewMode === 'family') {
       lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -2140,6 +2261,14 @@
       else openInspSections.delete(det.dataset.sec);
     }
   }, true);
+
+  window.addEventListener('hashchange', () => {
+    const res = applyRouteFromHash();
+    if (res.matched) {
+      render();
+      if (res.scrollNode) scrollAndFlashSelectedNode();
+    }
+  });
 
   loadAll();
 })();

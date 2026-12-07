@@ -427,9 +427,103 @@ func parseCommandFlags(args []string) map[string]string {
 				}
 				i = ni
 			}
+		case "-m", "--model":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["model"] = v
+				i = ni
+			}
+		case "-hf", "--hf-repo":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["hf-repo"] = v
+				i = ni
+			}
 		}
 	}
 	return out
+}
+
+// LlamaSwapModelEntry holds a single primary model entry parsed from llama-swap config.yaml.
+type LlamaSwapModelEntry struct {
+	ID      string
+	Aliases []string
+	Binary  string
+	Command string
+	Flags   map[string]string
+}
+
+// ParseLlamaSwapModels parses primary model entries (without duplicating aliases as separate models)
+// from a llama-swap config.yaml file in deterministic sorted order.
+func ParseLlamaSwapModels(path string) ([]LlamaSwapModelEntry, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parsing llama-swap YAML: %w", err)
+	}
+	if doc == nil {
+		return nil, fmt.Errorf("llama-swap YAML is empty")
+	}
+	rawModels, ok := doc["models"].(map[string]any)
+	if !ok || len(rawModels) == 0 {
+		return nil, fmt.Errorf("llama-swap YAML has no 'models:' mapping")
+	}
+	globalMacros := extractMacroMap(doc["macros"])
+
+	modelIDs := make([]string, 0, len(rawModels))
+	for id := range rawModels {
+		modelIDs = append(modelIDs, id)
+	}
+	sort.Strings(modelIDs)
+
+	entries := make([]LlamaSwapModelEntry, 0, len(modelIDs))
+	for _, mid := range modelIDs {
+		entry, ok := rawModels[mid].(map[string]any)
+		if !ok {
+			continue
+		}
+		cmd := asString(entry["cmd"])
+		if strings.TrimSpace(cmd) == "" {
+			continue
+		}
+		effMacros := map[string]string{}
+		for k, v := range globalMacros {
+			effMacros[k] = v
+		}
+		for k, v := range extractMacroMap(entry["macros"]) {
+			effMacros[k] = v
+		}
+		expanded := expandLlamaSwapMacros(cmd, effMacros)
+		tokens := splitShellArgs(expanded)
+		binary := ""
+		for _, tok := range tokens {
+			if strings.HasPrefix(tok, "-") || strings.Contains(tok, "=") {
+				continue
+			}
+			binary = filepath.Base(tok)
+			break
+		}
+		var aliases []string
+		if rawAliases, ok := entry["aliases"].([]any); ok {
+			for _, a := range rawAliases {
+				if s := strings.TrimSpace(asString(a)); s != "" {
+					aliases = append(aliases, s)
+				}
+			}
+		}
+		entries = append(entries, LlamaSwapModelEntry{
+			ID:      mid,
+			Aliases: aliases,
+			Binary:  binary,
+			Command: expanded,
+			Flags:   parseCommandFlags(tokens),
+		})
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("llama-swap YAML contains no model entries with a 'cmd:' field")
+	}
+	return entries, nil
 }
 
 func parseLlamaSwapYAML(data []byte) (map[string]map[string]string, bool) {

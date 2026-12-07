@@ -82,4 +82,38 @@ func TestExportCLIPositionalConfigDir(t *testing.T) {
 	if rc := cmdExport([]string{"qwen4-moe", "--config-dir", exDir, "--format", "recipe", "--out", outJSON}); rc != 0 {
 		t.Fatalf("expected --config-dir + positional family-id export to succeed, got %d", rc)
 	}
+
+	// Static site export via CLI.
+	siteDir := filepath.Join(tmp, "site")
+	if rc := cmdExport([]string{exDir, "--format", "site", "--out", siteDir}); rc != 0 {
+		t.Fatalf("expected --format site export to succeed, got %d", rc)
+	}
+	if _, err := os.Stat(filepath.Join(siteDir, "index.html")); err != nil {
+		t.Fatalf("expected index.html in exported site: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(siteDir, "api", "tree.json")); err != nil {
+		t.Fatalf("expected api/tree.json in exported site: %v", err)
+	}
+}
+
+func TestInitZeroYAMLCLI(t *testing.T) {
+	tmp := t.TempDir()
+	ledgerPath := filepath.Join(tmp, "ledger.jsonl")
+	ledger := `{"name":"ctl-1","time":"2026-12-06T10:00:00","c1_decode":40.0,"c1_all":[39.8,40.0,40.2],"ok":true,"flags":[]}` + "\n"
+	if err := os.WriteFile(ledgerPath, []byte(ledger), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing --write with --from-ledger must fail with exit 2.
+	if rc := cmdInit([]string{"--from-ledger", ledgerPath}); rc != 2 {
+		t.Fatalf("expected exit 2 when --write is omitted with --from-ledger, got %d", rc)
+	}
+
+	outDir := filepath.Join(tmp, "rig")
+	if rc := cmdInit([]string{"--write", outDir, "--from-ledger", ledgerPath, "--family", "demo-hc"}); rc != 0 {
+		t.Fatalf("expected cmdInit --write --from-ledger to succeed, got %d", rc)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "lineage.yaml")); err != nil {
+		t.Fatalf("expected lineage.yaml to be written: %v", err)
+	}
 }

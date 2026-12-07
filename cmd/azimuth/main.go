@@ -75,20 +75,23 @@ func printUsage() {
 	fmt.Print(`Azimuth: local-LLM model lineage, config tree, and experiment tracker
 
 Usage:
-  azimuth init [--write my-rig] [--force]     Detect GPU/RAM/engines and scaffold starter configs
-  azimuth serve [config-dir] [flags]          Compile, watch, refresh hourly, and serve the web UI
-  azimuth ack [config-dir] [flags]            Inspect or acknowledge pending upstream inbox items
-  azimuth import <file> [flags]               Import a llama-bench, KLD, Inspect AI, ledger, or canonical run
-  azimuth export [config-dir] [family-id] [flags] Export a model family as a Markdown Rig Card or recipe JSON
-  azimuth compile [flags]                     Compile YAML configs into static /api/*.json files
-  azimuth healthcheck [--url <url>]           Probe /api/health.json (for Docker / k8s readiness)
-  azimuth version                             Show binary version
+  azimuth init [--write my-rig] [flags]         Detect GPU/RAM/engines and scaffold configs (supports --from-llama-swap & --from-ledger)
+  azimuth serve [config-dir] [flags]            Compile, watch, refresh hourly, and serve the web UI
+  azimuth ack [config-dir] [flags]              Inspect or acknowledge pending upstream inbox items
+  azimuth import <file> [flags]                 Import a llama-bench, KLD, Inspect AI, ledger, or canonical run
+  azimuth export [config-dir] [family] [flags]  Export Markdown Rig Card, recipe JSON, or self-contained static site (--format site)
+  azimuth compile [flags]                       Compile YAML configs into static /api/*.json files
+  azimuth healthcheck [--url <url>]             Probe /api/health.json (for Docker / k8s readiness)
+  azimuth version                               Show binary version
 
 Examples:
   azimuth init --write my-rig
+  azimuth init --write my-rig --from-llama-swap /etc/llama-swap/config.yaml --from-ledger ledger.jsonl
   azimuth serve my-rig --open
   azimuth ack my-rig --through 2026-04-12T12:00:00Z
   azimuth import bench.json --config-dir my-rig
+  azimuth export my-rig --format markdown --base-url https://you.github.io/rig/
+  azimuth export my-rig --format site --out ./dist
   azimuth serve examples --skip-network
 `)
 }
@@ -126,21 +129,36 @@ func cmdInit(args []string) int {
 	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
 	writeDir := fsFlags.String("write", "", "Scaffold tuneables.yaml, lineage.yaml, and AZIMUTH.md into this directory")
 	force := fsFlags.Bool("force", false, "Overwrite existing files when used with --write")
+	fromSwap := fsFlags.String("from-llama-swap", "", "Generate families and live drift wiring from an existing llama-swap config.yaml")
+	fromLedger := fsFlags.String("from-ledger", "", "Import an inference-optimisation-skill ledger.jsonl hill-climb into kept steps and rejected branches")
+	familyID := fsFlags.String("family", "", "Target family id/name when using --from-ledger")
 	if err := fsFlags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	if *writeDir == "" && (*fromSwap != "" || *fromLedger != "") {
+		fmt.Fprintln(os.Stderr, "azimuth init: --write <dir> is required when using --from-llama-swap or --from-ledger (e.g. azimuth init --write my-rig --from-llama-swap config.yaml)")
 		return 2
 	}
 
 	env := azimuth.DetectEnvironment()
 	if *writeDir != "" {
-		written, err := azimuth.WriteStarterDir(*writeDir, env, *force)
+		res, err := azimuth.WriteProjectFromOptions(azimuth.InitOptions{
+			OutDir:        *writeDir,
+			Env:           env,
+			Force:         *force,
+			FromLlamaSwap: *fromSwap,
+			FromLedger:    *fromLedger,
+			FamilyID:      *familyID,
+		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "azimuth init: %v\n", err)
 			return 1
 		}
-		out, _ := json.MarshalIndent(map[string]any{
-			"environment": env,
-			"written":     written,
-		}, "", "  ")
+		out, _ := json.MarshalIndent(res, "", "  ")
 		fmt.Println(string(out))
 		return 0
 	}
@@ -493,8 +511,9 @@ func cmdExport(args []string) int {
 	configDir := fsFlags.String("config-dir", "", "Config directory containing tuneables.yaml and lineage.yaml")
 	repoRoot := fsFlags.String("repo-root", "", "Optional repository root for relative router/workbench paths")
 	familyFlag := fsFlags.String("family", "", "Model family id to export (optional if only one active family exists)")
-	format := fsFlags.String("format", "markdown", "Export format: markdown | recipe")
-	outPath := fsFlags.String("out", "", "Optional output file path (defaults to stdout)")
+	format := fsFlags.String("format", "markdown", "Export format: markdown | recipe | site")
+	baseURL := fsFlags.String("base-url", "", "Optional hosted dashboard URL for clickable #family/node permalinks in Markdown")
+	outPath := fsFlags.String("out", "", "Output file path (markdown/recipe) or output directory (required for --format site)")
 
 	var positionals []string
 	filtered := make([]string, 0, len(args))
@@ -553,11 +572,28 @@ func cmdExport(args []string) int {
 		}
 	}
 
+	if strings.EqualFold(strings.TrimSpace(*format), "site") {
+		res, err := azimuth.ExportSite(azimuth.ExportSiteOptions{
+			ConfigDir: cfg,
+			RepoRoot:  *repoRoot,
+			OutDir:    *outPath,
+			WebFS:     azimuthroot.WebFS,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "azimuth export: %v\n", err)
+			return 1
+		}
+		out, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(out))
+		return 0
+	}
+
 	rendered, err := azimuth.ExportFamily(azimuth.ExportOptions{
 		ConfigDir: cfg,
 		RepoRoot:  *repoRoot,
 		FamilyID:  familyID,
 		Format:    *format,
+		BaseURL:   *baseURL,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "azimuth export: %v\n", err)
@@ -580,7 +616,7 @@ func needsExportValue(flagArg string) bool {
 		return false
 	}
 	switch strings.TrimLeft(flagArg, "-") {
-	case "config-dir", "repo-root", "family", "format", "out":
+	case "config-dir", "repo-root", "family", "format", "base-url", "out":
 		return true
 	default:
 		return false

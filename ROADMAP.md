@@ -36,14 +36,18 @@ Azimuth is a local-first **model lineage dashboard, experiment receipt store, an
 
 ---
 
-## Tier 3: Zero-Friction Onboarding & Permalinks (Next)
+## Tier 3: Zero-Friction Onboarding & Permalinks (Shipped in v0.8.0)
 
-6. **Zero-YAML first run (`azimuth init --from-llama-swap` / `--from-ledger`)**
-   - Point `azimuth init` at an existing `llama-swap` `config.yaml` and/or a multi-row `ledger.jsonl` hill-climb to generate families, steps, attached baseline receipts, and rejected branches in a single command.
+6. **Zero-YAML first run (`azimuth init --from-llama-swap` / `--from-ledger`)** *(Shipped)*
+   - Point `azimuth init --write my-rig` at an existing `llama-swap` `config.yaml` and/or a multi-row `ledger.jsonl` hill-climb to generate families, live drift wiring, kept steps, attached receipts, and rejected branches in a single command.
 
-7. **Shareable permalinks + static rig export (`#family/node` & `azimuth export --format site`)**
-   - Deep-link URL fragments so any shared Rig Card opens the exact step or rejected branch with its knob diff and receipts selected.
-   - Let any `go install` user emit a self-contained static dashboard directly from Azimuth's embedded web assets without cloning the repo.
+7. **Shareable permalinks + static rig export (`#family/node` & `azimuth export --format site`)** *(Shipped)*
+   - Deep-link URL fragments (`#<family>/<node>`) plus one-click **Copy link** in the Inspector and optional `--base-url` on Markdown Rig Cards so every shared receipt opens the exact step or rejected branch.
+   - `azimuth export <dir> --format site --out <dist>` emits a self-contained static dashboard directly from Azimuth's embedded web assets without cloning the repo.
+
+---
+
+## Tier 4: Quality Gates (Later)
 
 8. **Optional evidence-backed Qualification Gates (`load · chat · reason · tools · ctx · speed`)**
    - Optional pass/fail/untested gate strip imported from real evals or harness results so a fast quant that silently breaks tool calling or long-context recall never reads like a clean win. Never run synthetic evals inside Azimuth.

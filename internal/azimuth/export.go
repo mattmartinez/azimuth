@@ -3,6 +3,9 @@ package azimuth
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,6 +17,22 @@ type ExportOptions struct {
 	RepoRoot  string
 	FamilyID  string
 	Format    string // "markdown" | "md" | "recipe" | "json"
+	BaseURL   string // optional hosted dashboard URL for clickable #family/node permalinks in Markdown
+}
+
+// ExportSiteOptions configures `azimuth export --format site`.
+type ExportSiteOptions struct {
+	ConfigDir string
+	RepoRoot  string
+	OutDir    string
+	WebFS     fs.FS
+}
+
+// ExportSiteResult reports the generated static dashboard directory and files.
+type ExportSiteResult struct {
+	OutDir       string   `json:"out_dir"`
+	FilesWritten []string `json:"files_written"`
+	Families     int      `json:"families"`
 }
 
 // ExportProof captures measured evidence attached to an exported recipe's selected step.
@@ -88,7 +107,7 @@ func ExportFamily(opts ExportOptions) (string, error) {
 
 	format := strings.ToLower(strings.TrimSpace(opts.Format))
 	if format == "" || format == "markdown" || format == "md" {
-		return renderMarkdownRigCard(tree, fam), nil
+		return renderMarkdownRigCard(tree, fam, opts.BaseURL), nil
 	}
 	if format == "recipe" || format == "json" {
 		recipe := buildExportRecipe(tree, fam)
@@ -98,7 +117,101 @@ func ExportFamily(opts ExportOptions) (string, error) {
 		}
 		return string(data) + "\n", nil
 	}
-	return "", fmt.Errorf("unsupported export format %q (supported: markdown, recipe)", opts.Format)
+	return "", fmt.Errorf("unsupported export format %q (supported: markdown, recipe, site)", opts.Format)
+}
+
+// ExportSite compiles a self-contained static dashboard (embedded web UI + compiled /api/*.json + .nojekyll)
+// so any `go install` user can host their own rig on GitHub Pages, Cloudflare Pages, Netlify, or S3.
+func ExportSite(opts ExportSiteOptions) (*ExportSiteResult, error) {
+	outDir := strings.TrimSpace(opts.OutDir)
+	if outDir == "" {
+		return nil, fmt.Errorf("--out <dir> is required for --format site")
+	}
+	if opts.WebFS == nil {
+		return nil, fmt.Errorf("embedded web assets are unavailable")
+	}
+	resolvedRepo, resolvedCfg, err := resolvePaths(opts.RepoRoot, opts.ConfigDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(filepath.Join(outDir, "api"), 0o755); err != nil {
+		return nil, err
+	}
+
+	tmpDir, err := os.MkdirTemp("", "azimuth-site-state-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	rc, compiled, err := RunCollector(CompileOptions{
+		RepoRoot:    resolvedRepo,
+		ConfigDir:   resolvedCfg,
+		StatePath:   filepath.Join(tmpDir, "state.json"),
+		OutDir:      filepath.Join(outDir, "api"),
+		SkipNetwork: true,
+		Strict:      true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if rc != 0 {
+		return nil, fmt.Errorf("strict compile failed with exit code %d", rc)
+	}
+
+	written := []string{
+		filepath.Join(outDir, "api", "tree.json"),
+		filepath.Join(outDir, "api", "status.json"),
+		filepath.Join(outDir, "api", "intake.json"),
+		filepath.Join(outDir, "api", "health.json"),
+	}
+
+	subWeb, err := fs.Sub(opts.WebFS, "web")
+	if err != nil {
+		return nil, fmt.Errorf("reading embedded web assets: %w", err)
+	}
+	err = fs.WalkDir(subWeb, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if rel == "." {
+			return nil
+		}
+		dst := filepath.Join(outDir, filepath.FromSlash(rel))
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		data, rerr := fs.ReadFile(subWeb, rel)
+		if rerr != nil {
+			return rerr
+		}
+		if werr := os.WriteFile(dst, data, 0o644); werr != nil {
+			return werr
+		}
+		written = append(written, dst)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	nojekyll := filepath.Join(outDir, ".nojekyll")
+	if err := os.WriteFile(nojekyll, []byte{}, 0o644); err != nil {
+		return nil, err
+	}
+	written = append(written, nojekyll)
+	sort.Strings(written)
+
+	famCount := 0
+	if compiled != nil && compiled.Tree != nil {
+		famCount = len(compiled.Tree.Families)
+	}
+	return &ExportSiteResult{
+		OutDir:       outDir,
+		FilesWritten: written,
+		Families:     famCount,
+	}, nil
 }
 
 func selectFamilyForExport(families []CompiledFamily, want string) (*CompiledFamily, error) {
@@ -411,15 +524,36 @@ func formatStepEvidence(st CompiledStep, bench *BenchmarkEntry) string {
 	return "unmeasured"
 }
 
-func renderMarkdownRigCard(tree *TreePayload, fam *CompiledFamily) string {
+func nodePermalink(baseURL, familyID, nodeID string) string {
+	base := strings.TrimSpace(baseURL)
+	if base == "" {
+		return ""
+	}
+	if hash := strings.IndexByte(base, '#'); hash >= 0 {
+		base = base[:hash]
+	}
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		return ""
+	}
+	if nodeID == "" {
+		return fmt.Sprintf("%s#%s", base, url.PathEscape(familyID))
+	}
+	return fmt.Sprintf("%s#%s/%s", base, url.PathEscape(familyID), url.PathEscape(nodeID))
+}
+
+func renderMarkdownRigCard(tree *TreePayload, fam *CompiledFamily, baseURL string) string {
 	var b strings.Builder
 	selected := selectedStepOfFamily(fam)
 
 	hwLine, _ := hardwareSummaryForRole(tree.Rig, fam.HostRole)
+	heading := fam.Name
+	if famLink := nodePermalink(baseURL, fam.ID, ""); famLink != "" {
+		heading = fmt.Sprintf("[%s](%s)", fam.Name, famLink)
+	}
 	if hwLine != "" {
-		fmt.Fprintf(&b, "## %s (%s)\n\n", fam.Name, hwLine)
+		fmt.Fprintf(&b, "## %s (%s)\n\n", heading, hwLine)
 	} else {
-		fmt.Fprintf(&b, "## %s\n\n", fam.Name)
+		fmt.Fprintf(&b, "## %s\n\n", heading)
 	}
 
 	summary := strings.TrimSpace(fam.Summary)
@@ -532,7 +666,11 @@ func renderMarkdownRigCard(tree *TreePayload, fam *CompiledFamily) string {
 			result := formatStepEvidence(st, benchPtr)
 
 			tag := strings.ToUpper(st.State)
-			fmt.Fprintf(&b, "| %02d. %s | %s | %s | %s |\n", i+1, mdCell(st.Title), mdCell(tag), mdCell(chg), mdCell(result))
+			stepLabel := fmt.Sprintf("%02d. %s", i+1, mdCell(st.Title))
+			if link := nodePermalink(baseURL, fam.ID, st.ID); link != "" {
+				stepLabel = fmt.Sprintf("[%s](%s)", stepLabel, link)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", stepLabel, mdCell(tag), mdCell(chg), mdCell(result))
 		}
 		b.WriteString("\n")
 	}
@@ -547,10 +685,14 @@ func renderMarkdownRigCard(tree *TreePayload, fam *CompiledFamily) string {
 		b.WriteString("### Rejected Dead Ends\n\n")
 		for _, br := range rejected {
 			why := truncateRunes(strings.TrimSpace(br.Why), 200)
+			title := strings.TrimSpace(br.Title)
+			if link := nodePermalink(baseURL, fam.ID, br.ID); link != "" {
+				title = fmt.Sprintf("[%s](%s)", title, link)
+			}
 			if why == "" {
-				fmt.Fprintf(&b, "- **%s**\n", strings.TrimSpace(br.Title))
+				fmt.Fprintf(&b, "- **%s**\n", title)
 			} else {
-				fmt.Fprintf(&b, "- **%s:** %s\n", strings.TrimSpace(br.Title), why)
+				fmt.Fprintf(&b, "- **%s:** %s\n", title, why)
 			}
 		}
 		b.WriteString("\n")

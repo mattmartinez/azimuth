@@ -1611,3 +1611,183 @@ families:
 		t.Fatalf("expected planned state and nil proof when no evidence exists, got %+v", recPlanned)
 	}
 }
+
+func TestZeroYAMLInitFromLlamaSwapAndLedger(t *testing.T) {
+	tmp := t.TempDir()
+	swapPath := filepath.Join(tmp, "llama-swap.yaml")
+	swapYAML := `macros:
+  "llama": "/usr/local/bin/llama-server --port ${PORT} -ctk q8_0 -ctv q8_0 --no-mmproj"
+models:
+  "qwen4-coder":
+    aliases: ["coder"]
+    cmd: |
+      ${llama} -hf unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M -c 65536 --temp 0.6 --top-k 20 --top-p 0.95 --min-p 0.05 --reasoning-budget -1
+  "gemma-fast":
+    cmd: |
+      ${llama} -m /models/Gemma-4-12B-IQ4_NL.gguf -c 32768 --temp 0.8 --reasoning-budget 0
+`
+	if err := os.WriteFile(swapPath, []byte(swapYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ledgerPath := filepath.Join(tmp, "ledger.jsonl")
+	ledger := strings.Join([]string{
+		`{"name":"ctl-base","time":"2026-12-06T10:00:00","c1_decode":44.0,"c1_all":[43.6,44.0,44.4],"prefill_4096":1100.0,"ok":true,"flags":[]}`,
+		`{"name":"exp-slower","time":"2026-12-06T10:20:00","c1_decode":41.5,"c1_all":[41.2,41.5,41.8],"prefill_4096":1080.0,"ok":true,"flags":[]}`,
+		`{"name":"exp-mtp3","time":"2026-12-06T10:40:00","c1_decode":54.2,"c1_all":[53.8,54.2,54.6],"prefill_4096":1540.0,"ok":true,"flags":[]}`,
+		`{"name":"exp-bad-loop","time":"2026-12-06T11:00:00","c1_decode":60.0,"c1_all":[59.0,60.0,61.0],"ok":false,"flags":["LOOP","MEM_CAP"]}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(ledgerPath, []byte(ledger), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	vram := 16
+	ram := 64
+	env := azimuth.EnvironmentInfo{
+		Hostname: "rtxbox",
+		OS:       "Linux",
+		Arch:     "x86_64",
+		RAMGiB:   &ram,
+		PrimaryGPU: &azimuth.GPUInfo{
+			Vendor: "nvidia", Name: "NVIDIA RTX 5070 Ti", VRAMGiB: &vram, CUDAArch: "sm120a",
+		},
+		DetectedEngines: []string{"llama-server"},
+	}
+
+	// 1. Combined --from-llama-swap + --from-ledger targeting qwen4-coder
+	rigCombined := filepath.Join(tmp, "rig-combined")
+	res, err := azimuth.WriteProjectFromOptions(azimuth.InitOptions{
+		OutDir:        rigCombined,
+		Env:           env,
+		FromLlamaSwap: swapPath,
+		FromLedger:    ledgerPath,
+		FamilyID:      "qwen4-coder",
+	})
+	if err != nil {
+		t.Fatalf("WriteProjectFromOptions combined failed: %v", err)
+	}
+	if len(res.Families) != 2 || res.ImportedRuns != 4 || res.KeptSteps != 2 || res.PrunedCount != 2 || res.RouterConfig == "" {
+		t.Fatalf("unexpected combined InitResult: %+v", res)
+	}
+
+	// Strictly compile generated project and verify zero initial drift + 2 kept steps + 2 pruned branches.
+	outCombined := filepath.Join(tmp, "api-combined")
+	rc, compiled, err := azimuth.RunCollector(azimuth.CompileOptions{
+		RepoRoot:    rigCombined,
+		ConfigDir:   rigCombined,
+		StatePath:   filepath.Join(tmp, "st1.json"),
+		OutDir:      outCombined,
+		SkipNetwork: true,
+		Strict:      true,
+	})
+	if err != nil || rc != 0 || compiled == nil || compiled.Tree == nil {
+		t.Fatalf("generated combined rig failed strict compile: rc=%d err=%v", rc, err)
+	}
+	if compiled.Tree.Counts.ConfigDrifts != 0 {
+		t.Fatalf("expected 0 initial config drifts after llama-swap init, got %d (%+v)", compiled.Tree.Counts.ConfigDrifts, compiled.Tree.Families)
+	}
+	var coderFam *azimuth.CompiledFamily
+	for i := range compiled.Tree.Families {
+		if compiled.Tree.Families[i].ID == "qwen4-coder" {
+			coderFam = &compiled.Tree.Families[i]
+		}
+	}
+	if coderFam == nil {
+		t.Fatalf("missing qwen4-coder family in compiled tree")
+	}
+	if coderFam.HFRepo == nil || *coderFam.HFRepo != "unsloth/Qwen4-35B-A3B-GGUF" {
+		t.Fatalf("expected hf_repo inferred from -hf flag, got %v", coderFam.HFRepo)
+	}
+	if len(coderFam.Steps) != 2 || coderFam.Steps[0].State != "sup" || coderFam.Steps[1].State != "live" || len(coderFam.Steps[1].RunResults) != 1 {
+		t.Fatalf("expected 2 hill-climb steps (sup -> live) with imported receipts, got %+v", coderFam.Steps)
+	}
+	if len(coderFam.Branches) != 2 || coderFam.Branches[0].State != "pruned" || coderFam.Branches[1].State != "pruned" {
+		t.Fatalf("expected 2 pruned branches (slower + failed LOOP/MEM_CAP), got %+v", coderFam.Branches)
+	}
+
+	// Mutating llama-swap.yaml afterwards must immediately trigger live drift detection!
+	driftedSwap := strings.Replace(swapYAML, "-c 65536", "-c 131072", 1)
+	if err := os.WriteFile(swapPath, []byte(driftedSwap), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, compiledAfter, err := azimuth.RunCollector(azimuth.CompileOptions{
+		RepoRoot:    rigCombined,
+		ConfigDir:   rigCombined,
+		StatePath:   filepath.Join(tmp, "st1.json"),
+		OutDir:      outCombined,
+		SkipNetwork: true,
+		Strict:      true,
+	})
+	if err != nil || compiledAfter == nil || compiledAfter.Tree.Counts.ConfigDrifts == 0 {
+		t.Fatalf("expected live drift after editing llama-swap.yaml, got err=%v drifts=%d", err, compiledAfter.Tree.Counts.ConfigDrifts)
+	}
+
+	// 2. Ledger-only init (zero llama-swap)
+	rigLedger := filepath.Join(tmp, "rig-ledger")
+	resL, err := azimuth.WriteProjectFromOptions(azimuth.InitOptions{
+		OutDir:     rigLedger,
+		Env:        env,
+		FromLedger: ledgerPath,
+		FamilyID:   "qwen4-hillclimb",
+	})
+	if err != nil {
+		t.Fatalf("WriteProjectFromOptions ledger-only failed: %v", err)
+	}
+	if len(resL.Families) != 1 || resL.Families[0] != "qwen4-hillclimb" || resL.ImportedRuns != 4 || resL.KeptSteps != 2 || resL.PrunedCount != 2 {
+		t.Fatalf("unexpected ledger-only InitResult: %+v", resL)
+	}
+}
+
+func TestExportBaseURLPermalinksAndStaticSite(t *testing.T) {
+	exDir := filepath.Join(repoRoot(t), "examples")
+
+	md, err := azimuth.ExportFamily(azimuth.ExportOptions{
+		ConfigDir: exDir,
+		RepoRoot:  exDir,
+		FamilyID:  "qwen4-moe",
+		Format:    "markdown",
+		BaseURL:   "https://example.test/azimuth/",
+	})
+	if err != nil {
+		t.Fatalf("ExportFamily with BaseURL failed: %v", err)
+	}
+	for _, want := range []string{
+		"## [Qwen4-35B-A3B](https://example.test/azimuth/#qwen4-moe)",
+		"[05. Sampling tune](https://example.test/azimuth/#qwen4-moe/s5)",
+		"**[UD-IQ4_NL GGUF](https://example.test/azimuth/#qwen4-moe/b-iq4nl):**",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("expected permalink %q in Markdown export, got:\n%s", want, md)
+		}
+	}
+
+	siteDir := filepath.Join(t.TempDir(), "dist")
+	siteRes, err := azimuth.ExportSite(azimuth.ExportSiteOptions{
+		ConfigDir: exDir,
+		RepoRoot:  exDir,
+		OutDir:    siteDir,
+		WebFS:     azimuthroot.WebFS,
+	})
+	if err != nil {
+		t.Fatalf("ExportSite failed: %v", err)
+	}
+	if siteRes.Families != 3 || len(siteRes.FilesWritten) < 10 {
+		t.Fatalf("unexpected ExportSite result: %+v", siteRes)
+	}
+	for _, rel := range []string{
+		"index.html",
+		"app.js",
+		"app.css",
+		"tokens.css",
+		"favicon.svg",
+		".nojekyll",
+		filepath.Join("api", "tree.json"),
+		filepath.Join("api", "status.json"),
+		filepath.Join("api", "intake.json"),
+		filepath.Join("api", "health.json"),
+	} {
+		if _, err := os.Stat(filepath.Join(siteDir, rel)); err != nil {
+			t.Fatalf("expected static site file %s to exist: %v", rel, err)
+		}
+	}
+}

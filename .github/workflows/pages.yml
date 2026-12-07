@@ -34,20 +34,12 @@ jobs:
       - name: Compile static demo site from examples/
         run: |
           go build -o /tmp/azimuth ./cmd/azimuth
-          mkdir -p _site/api /tmp/demo-cfg
+          mkdir -p /tmp/demo-cfg
           cp -r examples/. /tmp/demo-cfg/
           SHORT_SHA="${GITHUB_SHA:0:7}"
           COMMIT_DATE="$(git show -s --format=%cs HEAD)"
           printf '{"commit":"%s","date":"%s","dirty":false}\n' "$SHORT_SHA" "$COMMIT_DATE" > /tmp/demo-cfg/snapshot.json
-          /tmp/azimuth compile \
-            --repo-root /tmp/demo-cfg \
-            --config-dir /tmp/demo-cfg \
-            --state /tmp/demo-state.json \
-            --out-dir _site/api \
-            --skip-network \
-            --strict
-          cp -r web/. _site/
-          touch _site/.nojekyll
+          /tmp/azimuth export /tmp/demo-cfg --repo-root /tmp/demo-cfg --format site --out _site
           ls -la _site _site/api
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
