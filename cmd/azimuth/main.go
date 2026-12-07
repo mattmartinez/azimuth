@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,16 @@ import (
 )
 
 var version = "dev"
+
+func resolvedVersion() string {
+	if version != "" && version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
+}
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -39,6 +50,8 @@ func run(args []string) int {
 		return cmdCompile(args[1:])
 	case "import":
 		return cmdImport(args[1:])
+	case "export":
+		return cmdExport(args[1:])
 	case "ack":
 		return cmdAck(args[1:])
 	case "init":
@@ -46,7 +59,7 @@ func run(args []string) int {
 	case "healthcheck":
 		return cmdHealthcheck(args[1:])
 	case "version", "--version", "-v":
-		fmt.Printf("azimuth %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("azimuth %s (%s/%s)\n", resolvedVersion(), runtime.GOOS, runtime.GOARCH)
 		return 0
 	case "help", "-h", "--help":
 		printUsage()
@@ -65,7 +78,8 @@ Usage:
   azimuth init [--write my-rig] [--force]     Detect GPU/RAM/engines and scaffold starter configs
   azimuth serve [config-dir] [flags]          Compile, watch, refresh hourly, and serve the web UI
   azimuth ack [config-dir] [flags]            Inspect or acknowledge pending upstream inbox items
-  azimuth import <file> [flags]               Import a llama-bench, KLD, Inspect AI, or canonical run
+  azimuth import <file> [flags]               Import a llama-bench, KLD, Inspect AI, ledger, or canonical run
+  azimuth export [config-dir] [family-id] [flags] Export a model family as a Markdown Rig Card or recipe JSON
   azimuth compile [flags]                     Compile YAML configs into static /api/*.json files
   azimuth healthcheck [--url <url>]           Probe /api/health.json (for Docker / k8s readiness)
   azimuth version                             Show binary version
@@ -468,6 +482,105 @@ func needsImportValue(flagArg string) bool {
 	}
 	switch strings.TrimLeft(flagArg, "-") {
 	case "config-dir", "format", "run", "rig", "model", "dataset", "reference", "ctx", "command":
+		return true
+	default:
+		return false
+	}
+}
+
+func cmdExport(args []string) int {
+	fsFlags := flag.NewFlagSet("export", flag.ContinueOnError)
+	configDir := fsFlags.String("config-dir", "", "Config directory containing tuneables.yaml and lineage.yaml")
+	repoRoot := fsFlags.String("repo-root", "", "Optional repository root for relative router/workbench paths")
+	familyFlag := fsFlags.String("family", "", "Model family id to export (optional if only one active family exists)")
+	format := fsFlags.String("format", "markdown", "Export format: markdown | recipe")
+	outPath := fsFlags.String("out", "", "Optional output file path (defaults to stdout)")
+
+	var positionals []string
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") && (i == 0 || !needsExportValue(args[i-1])) {
+			positionals = append(positionals, args[i])
+			continue
+		}
+		filtered = append(filtered, args[i])
+	}
+	if err := fsFlags.Parse(filtered); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	positionals = append(positionals, fsFlags.Args()...)
+
+	cfg := *configDir
+	familyID := *familyFlag
+
+	if cfg != "" {
+		if len(positionals) > 1 {
+			fmt.Fprintf(os.Stderr, "azimuth export: expected at most 1 family id when --config-dir is set, got %d (%s)\n", len(positionals), strings.Join(positionals, ", "))
+			return 2
+		}
+		if len(positionals) == 1 && familyID == "" {
+			familyID = positionals[0]
+		}
+	} else {
+		if len(positionals) > 2 {
+			fmt.Fprintf(os.Stderr, "azimuth export: expected [config-dir] [family-id], got %d arguments (%s)\n", len(positionals), strings.Join(positionals, ", "))
+			return 2
+		}
+		if len(positionals) >= 1 {
+			if st, err := os.Stat(positionals[0]); err == nil && st.IsDir() {
+				cfg = positionals[0]
+				if len(positionals) == 2 && familyID == "" {
+					familyID = positionals[1]
+				}
+			} else if len(positionals) == 1 && familyID == "" {
+				familyID = positionals[0]
+			} else {
+				fmt.Fprintf(os.Stderr, "azimuth export: %q is not a directory (usage: azimuth export <config-dir> [family-id])\n", positionals[0])
+				return 2
+			}
+		}
+	}
+
+	if cfg == "" {
+		if _, err := os.Stat(filepath.Join("my-rig", "lineage.yaml")); err == nil {
+			cfg = "my-rig"
+		} else {
+			fmt.Fprintln(os.Stderr, "azimuth export: config directory is required when ./my-rig/lineage.yaml does not exist (e.g. azimuth export my-rig [family-id])")
+			return 2
+		}
+	}
+
+	rendered, err := azimuth.ExportFamily(azimuth.ExportOptions{
+		ConfigDir: cfg,
+		RepoRoot:  *repoRoot,
+		FamilyID:  familyID,
+		Format:    *format,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "azimuth export: %v\n", err)
+		return 1
+	}
+
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, []byte(rendered), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "azimuth export: writing %s: %v\n", *outPath, err)
+			return 1
+		}
+		return 0
+	}
+	fmt.Print(rendered)
+	return 0
+}
+
+func needsExportValue(flagArg string) bool {
+	if !strings.HasPrefix(flagArg, "-") || strings.Contains(flagArg, "=") {
+		return false
+	}
+	switch strings.TrimLeft(flagArg, "-") {
+	case "config-dir", "repo-root", "family", "format", "out":
 		return true
 	default:
 		return false

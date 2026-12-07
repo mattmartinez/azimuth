@@ -63,3 +63,23 @@ func TestResolveStatePathAndAckCLI(t *testing.T) {
 	}
 	_ = os.Remove(stPath)
 }
+
+func TestExportCLIPositionalConfigDir(t *testing.T) {
+	tmp := t.TempDir()
+	outFile := filepath.Join(tmp, "card.md")
+	exDir := filepath.Join("..", "..", "examples")
+
+	if rc := cmdExport([]string{exDir, "qwen4-moe", "--format", "markdown", "--out", outFile}); rc != 0 {
+		t.Fatalf("expected positional config-dir + family-id export to succeed, got %d", rc)
+	}
+	data, err := os.ReadFile(outFile)
+	if err != nil || len(data) == 0 {
+		t.Fatalf("expected written markdown card, err=%v len=%d", err, len(data))
+	}
+
+	// Also works with --config-dir and positional family-id.
+	outJSON := filepath.Join(tmp, "recipe.json")
+	if rc := cmdExport([]string{"qwen4-moe", "--config-dir", exDir, "--format", "recipe", "--out", outJSON}); rc != 0 {
+		t.Fatalf("expected --config-dir + positional family-id export to succeed, got %d", rc)
+	}
+}

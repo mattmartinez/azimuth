@@ -300,11 +300,14 @@ func splitShellArgs(cmd string) []string {
 
 func parseCommandFlags(args []string) map[string]string {
 	out := map[string]string{}
+	isNegNum := func(s string) bool {
+		return len(s) >= 2 && s[0] == '-' && s[1] >= '0' && s[1] <= '9'
+	}
 	takeVal := func(i int, eqVal string, hasEq bool) (string, int, bool) {
 		if hasEq {
 			return eqVal, i, true
 		}
-		if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+		if i+1 < len(args) && (!strings.HasPrefix(args[i+1], "-") || isNegNum(args[i+1])) {
 			return args[i+1], i + 1, true
 		}
 		return "", i, false

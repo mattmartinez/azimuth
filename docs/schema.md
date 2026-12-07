@@ -173,3 +173,11 @@ If `router_config` is configured but missing, unreadable, or has no `[model]` se
 
 - If `lineage.yaml` or `tuneables.yaml` fails YAML parsing or schema validation (unknown knob, duplicate ID, dangling `parent` step ID, invalid state), Azimuth **preserves the last good `tree.json`** (on disk in `compile` mode, in memory in `serve` mode), writes the exact error into `status.json` (`validation_error`) and `health.json`, and sets `overall: "degraded"`.
 - Pass `--strict` in CI or pre-deploy scripts to exit with code `2` on validation errors.
+
+## Exporting Rig Cards & Recipes (`azimuth export`)
+
+Run `azimuth export <config-dir> [family-id]` (or `azimuth export <family-id> --config-dir my-rig`) offline with zero network calls to share a proven configuration:
+
+- `--format markdown` *(default)*: Outputs a Markdown Rig Card with hardware envelope, selected step's effective knobs (preferring `live` over staged `testing` steps), evidence-labeled evolution table (`[llama-bench]`, `[IFEval]`, `[bench]`, `[note]`, paired deltas, and `within noise` / comparability flags), drift warning if present, and rejected dead-end receipts.
+- `--format recipe`: Outputs an Azimuth recipe JSON (`schema_version`, `format: "azimuth-recipe"`, `model`, `state`, `weights`, `engine`, `hardware`, active `set` knobs, `proof` when evidence exists, and `rejected` dead ends).
+- Pass `--out <file>` to write to a file instead of stdout.

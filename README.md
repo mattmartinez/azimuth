@@ -2,11 +2,12 @@
 
 [![CI](https://github.com/mattmartinez/azimuth/actions/workflows/ci.yml/badge.svg)](https://github.com/mattmartinez/azimuth/actions/workflows/ci.yml)
 [![Agent Security](https://github.com/mattmartinez/azimuth/actions/workflows/agent-security.yml/badge.svg)](https://github.com/mattmartinez/azimuth/actions/workflows/agent-security.yml)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-ff6b1a)](https://mattmartinez.github.io/azimuth/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **Everything is a hypothesis.**
 
-Azimuth is a local-first model lineage dashboard and experiment tracker for running local LLMs. It tracks what you're running, what changed at each step, what you already tested and rejected, and watches GitHub and Hugging Face for updates that fit your hardware. Ships as a single static Go binary with zero runtime dependencies.
+Azimuth is a local-first model lineage dashboard and experiment tracker for running local LLMs. It tracks what you're running, what changed at each step, what you already tested and rejected, and watches GitHub and Hugging Face for updates that fit your hardware. Ships as a single static Go binary with zero runtime dependencies. **[Try the live demo (example snapshot) ->](https://mattmartinez.github.io/azimuth/)**
 
 <p align="center">
   <img src="assets/azimuth-preview-desktop.png" alt="Azimuth UI preview" width="100%">
@@ -25,7 +26,7 @@ what I'm running (or what fits on my hardware), get Azimuth
 running, and open the dashboard in my browser once it's done.
 ```
 
-> **Audit before running:** Your agent reads ~150 lines of plain markdown ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)), with no remote install scripts and no hidden Unicode. Scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) and [scripts/check-unicode.py](scripts/check-unicode.py).
+> **Audit before running:** Your agent reads two small plain-markdown files ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)), with no remote install scripts and no hidden Unicode. Scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) and [scripts/check-unicode.py](scripts/check-unicode.py).
 
 ### With Docker
 
@@ -44,12 +45,12 @@ docker compose up --build -d
 
 ### Single Binary (No Docker)
 
-Download the binary for your OS/arch from [Releases](https://github.com/mattmartinez/azimuth/releases) (or build from source with `go build -o azimuth ./cmd/azimuth`):
+Install with Go (`go 1.24+`) or download a prebuilt binary from [Releases](https://github.com/mattmartinez/azimuth/releases):
 
 ```bash
-chmod +x azimuth-* && mv azimuth-* azimuth
-./azimuth init --write my-rig
-./azimuth serve my-rig --open
+go install github.com/mattmartinez/azimuth/cmd/azimuth@latest
+azimuth init --write my-rig
+azimuth serve my-rig --open
 ```
 
 ## What It Tracks
@@ -65,6 +66,7 @@ chmod +x azimuth-* && mv azimuth-* azimuth
 - **Point any future chat at Azimuth:** During setup, let your agent add a 2-line pointer (with your absolute `~/azimuth/my-rig` path) to your global `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md` so edits made in other threads get logged too.
 - **Reconcile manual tweaks:** Edit your INI preset directly and Azimuth flags drift within 2 seconds; for Ollama, LM Studio, vLLM, or CLI flags, ask any agent to *"Reconcile Azimuth with what I'm actually running right now."*
 - **Optional morning scout:** Want an automated daily brief? Copy the 1-line schedule prompt from the **Inbox** pop-up into Claude Code, Codex, or T3 Code to review `/api/intake.json` against your hardware every morning and clear triaged items with `azimuth ack`.
+- **Shareable exports (`azimuth export`):** Run `azimuth export my-rig --format markdown` for a Markdown Rig Card (hardware, selected knobs, measured evolution with paired deltas, and rejected dead ends) or `--format recipe` for Azimuth recipe JSON.
 - **Import receipts from anywhere:** `./azimuth import <file> --config-dir ~/azimuth/my-rig` works straight from any terminal or benchmark script with no chat required.
 
 ## Docs & Deployment

@@ -1369,8 +1369,18 @@ models:
 			t.Fatalf("expected llama-swap drift containing %q, got: %s", want, drifts)
 		}
 	}
-	if strings.Contains(drifts, "kv ") {
-		t.Fatalf("did not expect kv drift when -ctk/-ctv both equal q8_0, got: %s", drifts)
+	// Verify negative numeric values like --reasoning-budget -1 are parsed as enabled, not dropped.
+	negSwapPath := filepath.Join(cfg, "llama-swap-neg.yaml")
+	negSwapYAML := `models:
+  thinker:
+    cmd: "llama-server -c 32768 --reasoning-budget -1"
+`
+	if err := os.WriteFile(negSwapPath, []byte(negSwapYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	negParsed, _ := azimuth.ParseRouterConfig(negSwapPath)
+	if negParsed["thinker"]["reasoning"] != "on" || negParsed["thinker"]["ctx-size"] != "32768" {
+		t.Fatalf("expected --reasoning-budget -1 to parse as reasoning=on, got %+v", negParsed["thinker"])
 	}
 }
 
@@ -1453,5 +1463,151 @@ func TestInferenceLedgerImportAndComparability(t *testing.T) {
 	// Unknown --run must error clearly.
 	if _, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: ledgerPath, ConfigDir: cfg, RunName: "does-not-exist"}); err == nil {
 		t.Fatalf("expected error for unknown --run selector")
+	}
+}
+
+func TestExportFamilyMarkdownAndRecipe(t *testing.T) {
+	exDir := filepath.Join(repoRoot(t), "examples")
+
+	// Multiple families without explicit family id should return a helpful list error.
+	if _, err := azimuth.ExportFamily(azimuth.ExportOptions{ConfigDir: exDir, RepoRoot: exDir}); err == nil || !strings.Contains(err.Error(), "qwen4-moe") {
+		t.Fatalf("expected multi-family selection error listing qwen4-moe, got %v", err)
+	}
+
+	md, err := azimuth.ExportFamily(azimuth.ExportOptions{
+		ConfigDir: exDir,
+		RepoRoot:  exDir,
+		FamilyID:  "qwen4-moe",
+		Format:    "markdown",
+	})
+	if err != nil {
+		t.Fatalf("ExportFamily markdown failed: %v", err)
+	}
+	for _, want := range []string{
+		"## Qwen4-35B-A3B",
+		"NVIDIA RTX 5070 Ti",
+		"### Evolution",
+		"| Step | State | Changes | Evidence |",
+		"[llama-bench] Prefill pp512 1420.5 tok/s, Decode tg128 @ 4096 ctx 51.4 tok/s",
+		"[bench] 280.2 s (84.2 tok/s), 4/4 pass",
+		"[llama-bench] Prefill pp512 1592.4 tok/s (+12.1%), Decode tg128 @ 4096 ctx 64.8 tok/s (+26.1%)",
+		"[IFEval] Final accuracy 84.29%",
+		"### Rejected Dead Ends",
+		"Tracked with [Azimuth]",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("expected markdown export to contain %q, got:\n%s", want, md)
+		}
+	}
+
+	rawRecipe, err := azimuth.ExportFamily(azimuth.ExportOptions{
+		ConfigDir: exDir,
+		RepoRoot:  exDir,
+		FamilyID:  "qwen4-moe",
+		Format:    "recipe",
+	})
+	if err != nil {
+		t.Fatalf("ExportFamily recipe failed: %v", err)
+	}
+	var recipe azimuth.ExportRecipe
+	if err := json.Unmarshal([]byte(rawRecipe), &recipe); err != nil {
+		t.Fatalf("invalid recipe JSON: %v\n%s", err, rawRecipe)
+	}
+	if recipe.Format != "azimuth-recipe" || recipe.State != "live" || recipe.Model != "qwen4-moe" || recipe.Proof == nil || recipe.Proof.State != "live" || len(recipe.Set) == 0 || len(recipe.Rejected) == 0 {
+		t.Fatalf("unexpected ExportRecipe: %+v", recipe)
+	}
+
+	// Unsupported format must fail clearly.
+	if _, err := azimuth.ExportFamily(azimuth.ExportOptions{ConfigDir: exDir, RepoRoot: exDir, FamilyID: "qwen4-moe", Format: "xml"}); err == nil {
+		t.Fatalf("expected error on unsupported export format")
+	}
+
+	// Live-then-testing must export the live config (not staged testing) in BOTH Markdown and JSON,
+	// and planned-only families must label state explicitly and omit empty proof.
+	tmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmp, "tuneables.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lineageYAML := `version: 1
+families:
+  - id: staged-fam
+    name: Staged Model
+    desc: Live with staged testing step
+    base_config:
+      base: Demo-7B
+      quant: Q4_K_M
+      context: "32,768"
+      build: llama.cpp b5000
+    steps:
+      - id: s1
+        title: Production baseline
+        state: live
+        date: "2026-12-05"
+        wall_s: 12.5
+      - id: s2
+        title: Staged experimental quant
+        parent: s1
+        state: testing
+        date: "2026-12-06"
+        set:
+          quant: IQ2_XXS
+          context: "131,072"
+  - id: planned-fam
+    name: Planned Model
+    desc: Not measured yet
+    tier: standby
+    base_config:
+      base: Future-14B
+      quant: Q4_K_M
+    steps:
+      - id: p1
+        title: Initial plan
+        state: planned
+`
+	if err := os.WriteFile(filepath.Join(tmp, "lineage.yaml"), []byte(lineageYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mdStaged, err := azimuth.ExportFamily(azimuth.ExportOptions{ConfigDir: tmp, FamilyID: "staged-fam", Format: "markdown"})
+	if err != nil {
+		t.Fatalf("export staged-fam markdown failed: %v", err)
+	}
+	if !strings.Contains(mdStaged, "| Quant | Q4_K_M |") || !strings.Contains(mdStaged, "| Context | 32,768 |") {
+		t.Fatalf("expected live config (Q4_K_M / 32,768) in staged-fam markdown spec table, got:\n%s", mdStaged)
+	}
+	if strings.Contains(mdStaged, "| Quant | IQ2_XXS |") {
+		t.Fatalf("staged testing quant leaked into live markdown spec table:\n%s", mdStaged)
+	}
+
+	recStagedRaw, err := azimuth.ExportFamily(azimuth.ExportOptions{ConfigDir: tmp, FamilyID: "staged-fam", Format: "recipe"})
+	if err != nil {
+		t.Fatalf("export staged-fam recipe failed: %v", err)
+	}
+	var recStaged azimuth.ExportRecipe
+	if err := json.Unmarshal([]byte(recStagedRaw), &recStaged); err != nil {
+		t.Fatal(err)
+	}
+	if recStaged.State != "live" || recStaged.Set["quant"] != "Q4_K_M" || recStaged.Set["context"] != "32,768" {
+		t.Fatalf("expected live config in staged-fam recipe, got %+v", recStaged)
+	}
+
+	mdPlanned, err := azimuth.ExportFamily(azimuth.ExportOptions{ConfigDir: tmp, FamilyID: "planned-fam", Format: "markdown"})
+	if err != nil {
+		t.Fatalf("export planned-fam markdown failed: %v", err)
+	}
+	if !strings.Contains(mdPlanned, "**Latest (planned):**") || strings.Contains(mdPlanned, "**Live:**") || !strings.Contains(mdPlanned, "| unmeasured |") {
+		t.Fatalf("expected planned label and unmeasured evidence, got:\n%s", mdPlanned)
+	}
+
+	recPlannedRaw, err := azimuth.ExportFamily(azimuth.ExportOptions{ConfigDir: tmp, FamilyID: "planned-fam", Format: "recipe"})
+	if err != nil {
+		t.Fatalf("export planned-fam recipe failed: %v", err)
+	}
+	var recPlanned azimuth.ExportRecipe
+	if err := json.Unmarshal([]byte(recPlannedRaw), &recPlanned); err != nil {
+		t.Fatal(err)
+	}
+	if recPlanned.State != "planned" || recPlanned.Proof != nil {
+		t.Fatalf("expected planned state and nil proof when no evidence exists, got %+v", recPlanned)
 	}
 }

@@ -1,0 +1,57 @@
+name: Deploy Demo to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "examples/**"
+      - "cmd/**"
+      - "internal/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+      - name: Compile static demo site from examples/
+        run: |
+          go build -o /tmp/azimuth ./cmd/azimuth
+          mkdir -p _site/api /tmp/demo-cfg
+          cp -r examples/. /tmp/demo-cfg/
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          COMMIT_DATE="$(git show -s --format=%cs HEAD)"
+          printf '{"commit":"%s","date":"%s","dirty":false}\n' "$SHORT_SHA" "$COMMIT_DATE" > /tmp/demo-cfg/snapshot.json
+          /tmp/azimuth compile \
+            --repo-root /tmp/demo-cfg \
+            --config-dir /tmp/demo-cfg \
+            --state /tmp/demo-state.json \
+            --out-dir _site/api \
+            --skip-network \
+            --strict
+          cp -r web/. _site/
+          touch _site/.nojekyll
+          ls -la _site _site/api
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5
