@@ -1220,6 +1220,49 @@ img { display: block; }
 .bench-footnote code { color: var(--text); }
 
 /* ---- Upstream Inbox Modal ---- */
+.export-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-hair);
+}
+.export-tabs, .export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.export-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 4px;
+  user-select: none;
+}
+.export-check input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.export-preview {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-hair);
+  background: rgba(5, 7, 11, 0.72);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 58vh;
+  white-space: pre;
+}
+
 .inbox-empty {
   border: 1px solid var(--line-hair);
   background: var(--surface);

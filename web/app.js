@@ -108,7 +108,20 @@
   let focusId = null;
   let selectedNode = null; // { kind: 'step'|'branch', id: string }
   let activeSubsystem = null; // optional group title filter in loadout bar
-  let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' } | { kind: 'benchmarks' } | { kind: 'inbox' }
+  let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' } | { kind: 'benchmarks' } | { kind: 'inbox' } | { kind: 'export' }
+  let exportFormat = 'markdown'; // 'markdown' | 'recipe'
+  let exportIncludeLinks = (() => {
+    try {
+      const { protocol, hostname } = window.location;
+      if (protocol !== 'https:') return false;
+      if (!hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') return false;
+      if (hostname.endsWith('.lan') || hostname.endsWith('.local')) return false;
+      if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(hostname)) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  })();
   let lastModalTrigger = null;
   let drawerOpen = false; // slide-over inspector drawer on <=1120px viewports
   let mobileMenuOpen = false; // collapsible model rail on <=820px viewports
@@ -585,6 +598,7 @@
         <span class="topbar-sub">/ ${esc(fam.desc)} · ${fam.tier === 'active' ? 'ACTIVE' : 'STANDBY'}</span>
         <div class="topbar-actions">
           ${inboxBtn}
+          <button type="button" class="btn" data-action="open-export">Export ↗</button>
           <button type="button" class="btn" data-action="open-spec">Full Spec (${totalKnobs}) ↗</button>
           <button type="button" class="btn" data-action="open-benchmarks">Benchmarks ↗</button>
           <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health ↗</button>
@@ -1717,6 +1731,322 @@
     `;
   }
 
+  function selectedStepForExport(fam) {
+    const steps = fam.steps || [];
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].state === 'live') return steps[i];
+    }
+    return steps.length ? steps[steps.length - 1] : null;
+  }
+
+  function selectedValuesForExport(fam, selected) {
+    if (selected && selected.effective_config && Object.keys(selected.effective_config).length) {
+      return selected.effective_config;
+    }
+    return fam.values || {};
+  }
+
+  function hardwareSummaryForExport(hostRole) {
+    const raw = DATA?.rig?.[hostRole];
+    if (!raw || typeof raw !== 'object') return { line: '', clean: null };
+    const clean = {};
+    const parts = [];
+    if (raw.gpu && String(raw.gpu).trim()) {
+      const v = String(raw.gpu).trim();
+      parts.push(v);
+      clean.gpu = v;
+    }
+    if (raw.chip && String(raw.chip).trim()) {
+      const v = String(raw.chip).trim();
+      parts.push(v);
+      clean.chip = v;
+    }
+    if (Number(raw.vram_gib) > 0) {
+      parts.push(`${Number(raw.vram_gib)} GB VRAM`);
+      clean.vram_gib = Number(raw.vram_gib);
+    }
+    if (Number(raw.unified_memory_gib) > 0) {
+      parts.push(`${Number(raw.unified_memory_gib)} GB unified`);
+      clean.unified_memory_gib = Number(raw.unified_memory_gib);
+    }
+    if (Number(raw.ram_gib) > 0) {
+      parts.push(`${Number(raw.ram_gib)} GB RAM`);
+      clean.ram_gib = Number(raw.ram_gib);
+    }
+    if (raw.cuda_arch && String(raw.cuda_arch).trim()) {
+      clean.cuda_arch = String(raw.cuda_arch).trim();
+    }
+    return { line: parts.join(' · '), clean: Object.keys(clean).length ? clean : null };
+  }
+
+  function mdCell(s) {
+    const clean = String(s ?? '').trim().replace(/\n+/g, ' ').replace(/\|/g, '\\|');
+    return clean || '-';
+  }
+
+  function formatExportMetricVal(v, unit) {
+    const num = Number(v);
+    const valStr = Number.isFinite(num) ? String(num) : String(v ?? '');
+    if (unit === '%') return `${valStr}%`;
+    if (!unit) return valStr;
+    return `${valStr} ${unit}`;
+  }
+
+  function formatStepEvidenceForExport(st, bench) {
+    const runs = st.run_results || [];
+    if (runs.length) {
+      return runs.slice(0, 2).map((r) => {
+        const src = String(r.suite_label || r.suite || 'run').trim();
+        const deltas = r.deltas || [];
+        if (deltas.length) {
+          const parts = deltas.slice(0, 2).map((d) => {
+            let piece = `${d.label} ${formatExportMetricVal(d.after, d.unit)}`;
+            if (d.delta_pct != null && Number.isFinite(Number(d.delta_pct))) {
+              const pct = Number(d.delta_pct);
+              const sign = pct < 0 ? '' : '+';
+              piece += ` (${sign}${pct.toFixed(1)}%${d.within_noise ? ', within noise' : ''})`;
+            } else if (d.within_noise) {
+              piece += ' (within noise)';
+            }
+            return piece;
+          });
+          return `[${src}] ${parts.join(', ')}`;
+        }
+        const metrics = r.metrics || [];
+        if (metrics.length) {
+          const parts = metrics.slice(0, 2).map((m) => `${m.label} ${formatExportMetricVal(m.value, m.unit)}`);
+          let piece = `[${src}] ${parts.join(', ')}`;
+          if (r.baseline_run_id && !r.comparable && (r.mismatch_reasons || []).length) {
+            piece += ` (not comparable: ${r.mismatch_reasons[0]})`;
+          }
+          return piece;
+        }
+        return r.status ? `[${src}] ${r.status}` : `[${src}]`;
+      }).join('; ');
+    }
+    if (st.wall_s != null && Number.isFinite(Number(st.wall_s))) {
+      let out = `[bench] ${Number(st.wall_s).toFixed(1)} s`;
+      if (bench?.avg_tok_s != null && Number.isFinite(Number(bench.avg_tok_s))) {
+        out += ` (${Number(bench.avg_tok_s).toFixed(1)} tok/s)`;
+      }
+      if (bench?.pass_rate && String(bench.pass_rate).trim()) {
+        out += `, ${String(bench.pass_rate).trim()} pass`;
+      }
+      return out;
+    }
+    const ms = st.metrics || [];
+    if (ms.length && ms[0].length >= 3 && String(ms[0][2] || '').trim()) {
+      const lbl = String(ms[0][0] || '').trim();
+      const val = String(ms[0][2] || '').trim();
+      return lbl ? `[note] ${lbl}: ${val}` : `[note] ${val}`;
+    }
+    return 'unmeasured';
+  }
+
+  function buildMarkdownRigCard(fam, includeLinks) {
+    const selected = selectedStepForExport(fam);
+    const { line: hwLine } = hardwareSummaryForExport(fam.host_role);
+    const linkFor = (nodeId) => (includeLinks ? buildPermalink(fam.id, nodeId) : '');
+    const heading = includeLinks ? `[${fam.name}](${linkFor('')})` : fam.name;
+    const lines = [];
+    lines.push(hwLine ? `## ${heading} (${hwLine})` : `## ${heading}`);
+    lines.push('');
+
+    const summary = String(fam.summary || '').trim();
+    if (selected && selected.state === 'live') {
+      lines.push(`**Live:** ${summary || selected.title}`);
+      lines.push('');
+    } else if (selected) {
+      lines.push(`**Latest (${selected.state}):** ${summary || selected.title}`);
+      lines.push('');
+    } else if (summary) {
+      lines.push(`**Status (${fam.tier}):** ${summary}`);
+      lines.push('');
+    }
+
+    const driftCount = (fam.config_drift || []).length;
+    if (driftCount > 0) {
+      lines.push(`> Warning: live router config drift detected (${driftCount} mismatch(es)).`);
+      lines.push('');
+    }
+
+    const na = new Set(fam.na || []);
+    const vals = selectedValuesForExport(fam, selected);
+    const specOrder = [
+      ['base', 'Base'],
+      ['quant', 'Quant'],
+      ['format', 'Format'],
+      ['build', 'Engine'],
+      ['context', 'Context'],
+      ['kv', 'KV Cache'],
+      ['cache', 'GPU Cache'],
+      ['draft', 'Draft'],
+      ['tokens', 'Draft Tokens'],
+    ];
+    const specRows = [];
+    if (fam.hf_repo && String(fam.hf_repo).trim()) {
+      const repo = String(fam.hf_repo).trim();
+      specRows.push(['HF Repo', `[${repo}](https://huggingface.co/${repo})`]);
+    }
+    for (const [k, label] of specOrder) {
+      if (na.has(k)) continue;
+      const v = String(vals[k] ?? '').trim();
+      if (!v || v === '-' || v.toLowerCase() === 'none') continue;
+      specRows.push([label, v]);
+    }
+    const t = String(vals.temp ?? '').trim();
+    if (t && t !== '-') {
+      const sp = [`temp=${t}`];
+      const mp = String(vals.minp ?? '').trim();
+      const tk = String(vals.topk ?? '').trim();
+      const tp = String(vals.topp ?? '').trim();
+      if (mp && mp !== '-') sp.push(`min_p=${mp}`);
+      if (tk && tk !== '-') sp.push(`top_k=${tk}`);
+      if (tp && tp !== '-') sp.push(`top_p=${tp}`);
+      specRows.push(['Sampling', sp.join(', ')]);
+    }
+    if (specRows.length) {
+      lines.push('| Setting | Value |', '|---|---|');
+      for (const [k, v] of specRows) {
+        lines.push(`| ${mdCell(k)} | ${mdCell(v)} |`);
+      }
+      lines.push('');
+    }
+
+    const benchByStep = new Map();
+    for (const be of fam.benchmarks || []) {
+      if (be.kind === 'step') benchByStep.set(be.id, be);
+    }
+    const steps = fam.steps || [];
+    if (steps.length) {
+      lines.push('### Evolution', '', '| Step | State | Changes | Evidence |', '|---|---|---|---|');
+      steps.forEach((st, idx) => {
+        const ckeys = Object.keys(st.changes || {}).sort();
+        const chg = ckeys.length
+          ? ckeys.map((k) => `\`${k}\`: ${st.changes[k][0]} -> ${st.changes[k][1]}`).join('; ')
+          : 'baseline';
+        const ev = formatStepEvidenceForExport(st, benchByStep.get(st.id));
+        const num = String(idx + 1).padStart(2, '0');
+        let label = `${num}. ${mdCell(st.title)}`;
+        if (includeLinks) label = `[${label}](${linkFor(st.id)})`;
+        lines.push(`| ${label} | ${mdCell(String(st.state || '').toUpperCase())} | ${mdCell(chg)} | ${mdCell(ev)} |`);
+      });
+      lines.push('');
+    }
+
+    const rejected = (fam.branches || []).filter((b) => b.state === 'pruned');
+    if (rejected.length) {
+      lines.push('### Rejected Dead Ends', '');
+      for (const br of rejected) {
+        const whyRaw = String(br.why || '').trim();
+        const why = whyRaw.length > 200 ? `${whyRaw.slice(0, 199)}…` : whyRaw;
+        const titleRaw = String(br.title || '').trim();
+        const title = includeLinks ? `[${titleRaw}](${linkFor(br.id)})` : titleRaw;
+        lines.push(why ? `- **${title}:** ${why}` : `- **${title}**`);
+      }
+      lines.push('');
+    }
+
+    lines.push('_Tracked with [Azimuth](https://github.com/mattmartinez/azimuth)_');
+    return `${lines.join('\n')}\n`;
+  }
+
+  function buildRecipeJsonText(fam) {
+    const selected = selectedStepForExport(fam);
+    const na = new Set(fam.na || []);
+    const vals = selectedValuesForExport(fam, selected);
+    const setObj = {};
+    for (const k of Object.keys(vals).sort()) {
+      if (na.has(k)) continue;
+      const v = String(vals[k] ?? '').trim();
+      if (!v || v === '-' || v.toLowerCase() === 'none') continue;
+      setObj[k] = v;
+    }
+    const weights = (fam.hf_repo && String(fam.hf_repo).trim()) || (vals.base && vals.base !== '-' ? String(vals.base).trim() : '');
+    const { clean: hw } = hardwareSummaryForExport(fam.host_role);
+    const recipe = {
+      schema_version: 1,
+      format: 'azimuth-recipe',
+      model: fam.id,
+      name: fam.name,
+      host_role: fam.host_role,
+      state: selected?.state || fam.tier,
+    };
+    if (weights) recipe.weights = weights;
+    if (vals.build && String(vals.build).trim()) recipe.engine = String(vals.build).trim();
+    if ((fam.config_drift || []).length) recipe.drift_count = fam.config_drift.length;
+    if (hw) recipe.hardware = hw;
+    recipe.set = setObj;
+
+    if (selected) {
+      const bench = (fam.benchmarks || []).find((be) => be.kind === 'step' && be.id === selected.id);
+      const hasEv = selected.wall_s != null || bench?.pass_rate || bench?.avg_tok_s != null || (selected.metrics || []).length > 0 || (selected.run_results || []).length > 0;
+      if (hasEv) {
+        const proof = { step_id: selected.id, title: selected.title, state: selected.state };
+        if (selected.date) proof.date = selected.date;
+        if (selected.wall_s != null) proof.wall_s = selected.wall_s;
+        if (bench?.pass_rate) proof.pass_rate = bench.pass_rate;
+        if (bench?.avg_tok_s != null) proof.avg_tok_s = bench.avg_tok_s;
+        if ((selected.metrics || []).length) proof.metrics = selected.metrics;
+        if ((selected.run_results || []).length) proof.runs = selected.run_results;
+        recipe.proof = proof;
+      }
+    }
+    const rejected = (fam.branches || []).filter((b) => b.state === 'pruned').map((br) => {
+      const whyRaw = String(br.why || '').trim();
+      const out = { id: br.id, key: br.key, title: br.title };
+      if (whyRaw) out.why = whyRaw.length > 200 ? `${whyRaw.slice(0, 199)}…` : whyRaw;
+      return out;
+    });
+    if (rejected.length) recipe.rejected = rejected;
+    return `${JSON.stringify(recipe, null, 2)}\n`;
+  }
+
+  function currentExportContent(fam) {
+    if (!fam) return '';
+    return exportFormat === 'recipe'
+      ? buildRecipeJsonText(fam)
+      : buildMarkdownRigCard(fam, exportIncludeLinks);
+  }
+
+  function renderExportModal(fam) {
+    if (!fam) return '';
+    const text = currentExportContent(fam);
+    const isMd = exportFormat !== 'recipe';
+    return `
+      <div class="modal-backdrop" data-action="close-backdrop">
+        <div class="modal" role="dialog" aria-modal="true" aria-label="Export ${esc(fam.name)}">
+          <div class="modal-head">
+            <div class="modal-title-wrap">
+              <h2>Export · ${esc(fam.name)}</h2>
+              <span class="modal-sub">One-click shareable tuning receipt (matches <code>azimuth export</code>, generated locally in your browser)</span>
+            </div>
+            <button type="button" class="btn" data-action="close-modal">Esc / Close ×</button>
+          </div>
+          <div class="modal-body">
+            <div class="export-toolbar">
+              <div class="export-tabs" role="tablist" aria-label="Export format">
+                <button type="button" class="btn ${isMd ? 'primary' : ''}" role="tab" aria-selected="${isMd}" data-action="export-format" data-format="markdown">Markdown Rig Card</button>
+                <button type="button" class="btn ${!isMd ? 'primary' : ''}" role="tab" aria-selected="${!isMd}" data-action="export-format" data-format="recipe">Recipe JSON</button>
+              </div>
+              <div class="export-actions">
+                ${isMd ? `
+                  <label class="export-check" title="Include clickable #family/node links pointing to this dashboard URL">
+                    <input type="checkbox" data-action="toggle-export-links" ${exportIncludeLinks ? 'checked' : ''}>
+                    <span>Include deep links</span>
+                  </label>
+                ` : ''}
+                <button type="button" class="btn" data-action="download-export">Download ${isMd ? '.md' : '.json'}</button>
+                <button type="button" class="btn primary" data-action="copy-export">Copy ${isMd ? 'Markdown' : 'Recipe JSON'}</button>
+              </div>
+            </div>
+            <pre class="export-preview">${esc(text)}</pre>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderOverlay() {
     const el = $('#overlay');
     if (!openModal || !DATA) {
@@ -1735,6 +2065,8 @@
       el.innerHTML = renderBenchmarksModal();
     } else if (openModal.kind === 'inbox') {
       el.innerHTML = renderInboxModal();
+    } else if (openModal.kind === 'export') {
+      el.innerHTML = renderExportModal(currentFamily());
     }
     const closeBtn = el.querySelector('[data-action="close-modal"]');
     if (closeBtn) closeBtn.focus();
@@ -2168,6 +2500,34 @@
       lastModalTrigger = btn;
       openModal = { kind: 'spec', stepId: btn.dataset.step || null };
       renderOverlay();
+    } else if (action === 'open-export') {
+      lastModalTrigger = btn;
+      openModal = { kind: 'export' };
+      renderOverlay();
+    } else if (action === 'export-format') {
+      exportFormat = btn.dataset.format === 'recipe' ? 'recipe' : 'markdown';
+      renderOverlay();
+    } else if (action === 'toggle-export-links') {
+      exportIncludeLinks = Boolean(btn.checked);
+      renderOverlay();
+    } else if (action === 'copy-export') {
+      const fam = currentFamily();
+      if (fam) copyTextWithFeedback(btn, currentExportContent(fam));
+    } else if (action === 'download-export') {
+      const fam = currentFamily();
+      if (fam) {
+        const isMd = exportFormat !== 'recipe';
+        const content = currentExportContent(fam);
+        const blob = new Blob([content], { type: isMd ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8' });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `${fam.id || 'azimuth'}-${isMd ? 'rig-card.md' : 'recipe.json'}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+      }
     } else if (action === 'open-health') {
       lastModalTrigger = btn;
       openModal = { kind: 'health' };
@@ -2235,6 +2595,10 @@
     } else if (ev.key === 'f' && viewMode === 'family') {
       lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       openModal = { kind: 'spec', stepId: null };
+      renderOverlay();
+    } else if (ev.key === 'e' && viewMode === 'family') {
+      lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      openModal = { kind: 'export' };
       renderOverlay();
     } else if (ev.key === 'b') {
       lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
