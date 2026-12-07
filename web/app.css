@@ -386,13 +386,43 @@ img { display: block; }
   border-color: var(--accent);
   color: var(--accent-ink);
 }
+.tier-socket.origin {
+  border: 1px dashed var(--line-strong);
+  background: var(--bg);
+  color: var(--muted);
+}
 .tier-wire-bot {
   width: 2px;
   flex: 1;
   min-height: 8px;
   background: var(--accent);
 }
+.tier-wire-bot.origin {
+  background: var(--line-strong);
+}
 .tier-row:last-child .tier-wire-bot { background: transparent; }
+.tnode.origin {
+  width: 100%;
+  border: 1px dashed var(--line);
+  background: var(--surface);
+  cursor: default;
+}
+.tnode.origin:hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+.origin-link {
+  color: var(--text);
+  text-decoration: none;
+}
+.origin-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.tnode-tag.origin {
+  border-color: var(--line);
+  color: var(--muted);
+}
 
 /* Main Revision Node Cell */
 .tier-main {

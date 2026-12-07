@@ -30,7 +30,7 @@ Use this when the user asks you to install or set up Azimuth for their machine.
    - If the user has an INI-style router preset (`ninfer-serve` or `llama-server --models-preset`, including systemd drop-ins wrapping `echo "..."`) or a `llama-swap` `config.yaml`, set `router_config` (relative or absolute path; inside `my-rig/` if running in Docker) and matching `model_id` on each family. Ollama, LM Studio, and standalone CLI servers rely on Workflow 5 reconciliation.
    - If the user has a legacy benchmark JSONL log, set `workbench_results` under `rig.workstation` or `rig.laptop`.
    - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby/planned model (`tier: standby`, using `state: planned` on the baseline step if not downloaded yet).
-   - Always set `hf_repo: "owner/repo"` on steps/branches that come from Hugging Face so Azimuth automatically walks `base_model` provenance and quant metadata.
+   - Always set `hf_repo: "owner/repo"` on steps/branches that come from Hugging Face so Azimuth automatically walks `base_model` provenance, quant metadata, and renders the `00 UPSTREAM BASE` origin node at the top of the Lineage Tree. If you also benchmarked the stock upstream base locally, log it as step `01` (`base_config`) so wall-clock deltas track progress from stock.
    - Only include genuinely measured numbers in `metrics:`. Leave `hero: "-"` if no benchmark has been run yet.
 4. **Start Azimuth (Docker-first, native Go binary fallback) and open the browser:**
    - **Preferred (Docker / Colima / OrbStack)** (check `docker info >/dev/null 2>&1`):

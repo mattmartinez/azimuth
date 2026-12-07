@@ -818,6 +818,72 @@
     `;
   }
 
+  function renderUpstreamOriginRow(fam, hasAnyBranches) {
+    const steps = fam.steps || [];
+    const chain = (fam.hf_lineage && fam.hf_lineage.length)
+      ? fam.hf_lineage
+      : ((steps[0] && steps[0].hf_lineage) || []);
+    if (!chain.length) return '';
+
+    const root = chain[0];
+    const rootId = String(root.repo_id || '').trim();
+    if (!rootId) return '';
+
+    const firstStepRepo = String((steps[0] && steps[0].hf_repo) || '').trim().toLowerCase();
+    if (firstStepRepo && firstStepRepo === rootId.toLowerCase()) return '';
+
+    const rootHref = safeHttpsUrl(root.url || `https://huggingface.co/${rootId}`);
+    const rootLink = rootHref
+      ? `<a class="origin-link" href="${esc(rootHref)}" target="_blank" rel="noopener noreferrer">${esc(rootId)} ↗</a>`
+      : esc(rootId);
+
+    // Collect intermediate upstream hops between root and step 01 (if step 01 starts downstream).
+    const firstStepChain = (steps[0] && steps[0].hf_lineage) || [];
+    const viaChain = firstStepChain.length >= 2 ? firstStepChain : chain;
+    const intermediate = [];
+    for (let i = 1; i < viaChain.length; i += 1) {
+      const hopId = String(viaChain[i].repo_id || '').trim();
+      if (!hopId) continue;
+      if (firstStepRepo && hopId.toLowerCase() === firstStepRepo) break;
+      if (i === viaChain.length - 1 && !firstStepRepo) break;
+      intermediate.push(hopId);
+    }
+
+    const chips = [];
+    if (root.license) {
+      chips.push(`<span class="tchip"><span class="tchip-k">License</span> ${esc(root.license)}</span>`);
+    }
+    if (intermediate.length) {
+      const shown = intermediate.slice(0, 2).join(' → ');
+      const extra = intermediate.length > 2 ? ` +${intermediate.length - 2} more` : '';
+      chips.push(`<span class="tchip" title="${esc(intermediate.join(' → '))}"><span class="tchip-k">Via</span> ${esc(shown)}${esc(extra)}</span>`);
+    } else {
+      chips.push('<span class="tchip"><span class="tchip-k">Origin</span> Upstream foundation model</span>');
+    }
+
+    return `
+      <div class="tier-row origin-row ${hasAnyBranches ? '' : 'no-branches'}" data-origin-repo="${esc(rootId)}">
+        <div class="tier-rail">
+          <div class="tier-wire-top"></div>
+          <div class="tier-socket origin" title="Upstream base model (${esc(rootId)})">00</div>
+          <div class="tier-wire-bot origin"></div>
+        </div>
+        <div class="tier-main">
+          <div class="tnode compact origin">
+            <div class="tnode-top">
+              <span class="tnode-title">${rootLink}</span>
+              <span class="tnode-right">
+                <span class="tnode-tag origin">UPSTREAM BASE</span>
+              </span>
+            </div>
+            <div class="tnode-chips">${chips.join('')}</div>
+          </div>
+        </div>
+        ${hasAnyBranches ? '<div class="tier-branches"></div>' : ''}
+      </div>
+    `;
+  }
+
   function renderLineageTreePane(fam) {
     const steps = fam.steps || [];
     const branches = fam.branches || [];
@@ -860,6 +926,7 @@
         ` : ''}
 
         <div class="lineage-tree">
+          ${renderUpstreamOriginRow(fam, hasAnyBranches)}
           ${steps.map((s, idx) => {
             const attached = byParent.get(s.id) || [];
             const isSel = sel && sel.kind === 'step' && sel.id === s.id;
