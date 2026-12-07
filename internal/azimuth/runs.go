@@ -39,6 +39,15 @@ func DefaultSuites() []SuiteMeta {
 			URL:           "https://github.com/ggml-org/llama.cpp/tree/master/tools/llama-bench",
 		},
 		{
+			ID:            "inference-opt",
+			Label:         "Inference Optimisation",
+			Category:      "speed",
+			PrimaryMetric: "c1_decode",
+			Direction:     "higher",
+			Description:   "Hill-climb serving benchmark (c1/cN decode, cold prefill, TTFT, startup, peak memory, long-context retrieval).",
+			URL:           "https://github.com/sybil-solutions/inference-optimisation-skill",
+		},
+		{
 			ID:            "kld",
 			Label:         "KL Divergence (KLD)",
 			Category:      "fidelity",

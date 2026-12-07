@@ -27,7 +27,7 @@ Use this when the user asks you to install or set up Azimuth for their machine.
    - If nothing is running yet, suggest 1-2 realistic open-weight models that comfortably fit their detected GPU VRAM or unified memory and add them with `state: planned`.
 3. **Populate `my-rig/tuneables.yaml` and `my-rig/lineage.yaml` with real data:**
    - Set exact GPU/Apple Silicon specs, RAM, and relevant upstream GitHub/Hugging Face sources in `my-rig/tuneables.yaml`.
-   - If the user has an INI-style router preset (`ninfer-serve` or `llama-server --models-preset`, including systemd drop-ins wrapping `echo "..."`), set `router_config` (relative or absolute path; inside `my-rig/` if running in Docker) and matching `model_id` on each family. Only `ninfer-serve` and `llama-server` INI keys are drift-checked automatically; Ollama, LM Studio, vLLM, and CLI-only servers rely on Workflow 5 reconciliation.
+   - If the user has an INI-style router preset (`ninfer-serve` or `llama-server --models-preset`, including systemd drop-ins wrapping `echo "..."`) or a `llama-swap` `config.yaml`, set `router_config` (relative or absolute path; inside `my-rig/` if running in Docker) and matching `model_id` on each family. Ollama, LM Studio, and standalone CLI servers rely on Workflow 5 reconciliation.
    - If the user has a legacy benchmark JSONL log, set `workbench_results` under `rig.workstation` or `rig.laptop`.
    - In `my-rig/lineage.yaml`, create one `families[]` entry per active model (`tier: active`) and standby/planned model (`tier: standby`, using `state: planned` on the baseline step if not downloaded yet).
    - Always set `hf_repo: "owner/repo"` on steps/branches that come from Hugging Face so Azimuth automatically walks `base_model` provenance and quant metadata.
@@ -96,7 +96,7 @@ Never invent toy code puzzles when a respected open benchmark fits the knob bein
 ### Importing & attaching real benchmark receipts (`azimuth import`)
 Always import raw harness outputs instead of hand-typing scores:
 ```bash
-# Supports llama-bench JSON, llama-perplexity KLD text, Inspect AI (.eval / .json), and canonical JSON:
+# Supports llama-bench JSON, llama-perplexity KLD text, Inspect AI (.eval / .json), inference-optimisation ledger.jsonl (--run <name>), and canonical JSON:
 ./azimuth import <result-file> --config-dir my-rig
 # Or if building from source with Go:
 go run ./cmd/azimuth import <result-file> --config-dir my-rig

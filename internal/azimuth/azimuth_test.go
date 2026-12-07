@@ -1276,3 +1276,182 @@ func TestUntrustedIntakeSanitization(t *testing.T) {
 		t.Fatalf("HF README summary leaked Unicode tag characters: %q", got)
 	}
 }
+
+func TestLlamaSwapYAMLDriftAndMacros(t *testing.T) {
+	t.Setenv("SECRET_ENV_SHOULD_NOT_EXPAND", "leaked-value")
+	cfg := t.TempDir()
+	swapPath := filepath.Join(cfg, "llama-swap.yaml")
+	swapYAML := `macros:
+  "llama_bin": "/usr/local/bin/llama-server --port ${PORT}"
+  "default_ctx": 65536
+  "base_flags": "-c ${default_ctx} -ctk q8_0 -ctv q8_0"
+  "secret_macro": "${env.SECRET_ENV_SHOULD_NOT_EXPAND}"
+
+models:
+  "qwen4-coder":
+    aliases:
+      - "coder-live"
+    macros:
+      "default_ctx": 32768
+      "temp": 0.4
+    cmd: |
+      # Comment line should be ignored
+      ${llama_bin} \
+        ${base_flags} \
+        --model "/models/qwen4 coder.gguf" \
+        --temp ${temp} \
+        --top-k=40 \
+        --top-p 0.90 \
+        --min-p 0.05 \
+        --draft-max 4 \
+        --no-mmproj \
+        --reasoning-budget 0 \
+        --alias "${secret_macro}"
+`
+	if err := os.WriteFile(swapPath, []byte(swapYAML), 0o644); err != nil {
+		t.Fatalf("write llama-swap.yaml: %v", err)
+	}
+
+	parsed, _ := azimuth.ParseRouterConfig(swapPath)
+	flags, ok := parsed["qwen4-coder"]
+	if !ok {
+		t.Fatalf("expected qwen4-coder in parsed llama-swap models, got %+v", parsed)
+	}
+	if _, aliasOK := parsed["coder-live"]; !aliasOK {
+		t.Fatalf("expected alias coder-live in parsed llama-swap models, got %+v", parsed)
+	}
+	if flags["ctx-size"] != "32768" || flags["cache-type-k"] != "q8_0" || flags["cache-type-v"] != "q8_0" || flags["temp"] != "0.4" || flags["draft-max"] != "4" || flags["no-mmproj"] != "true" || flags["reasoning"] != "off" {
+		t.Fatalf("unexpected parsed llama-swap flags: %+v", flags)
+	}
+	for _, v := range flags {
+		if strings.Contains(v, "leaked-value") {
+			t.Fatalf("host env variable leaked into parsed llama-swap flags: %+v", flags)
+		}
+	}
+
+	lineage := map[string]any{
+		"version": 1,
+		"families": []any{
+			map[string]any{
+				"id": "q4", "name": "Qwen4", "desc": "Test", "model_id": "coder-live",
+				"base_config": map[string]any{
+					"context": "65,536",
+					"kv":      "q8_0",
+					"vision":  "on",
+					"tokens":  "2",
+					"temp":    "0.8",
+					"topk":    "20",
+					"topp":    "0.95",
+					"minp":    "0.10",
+					"reason":  "on",
+				},
+				"steps": []any{
+					map[string]any{"id": "s1", "title": "Live", "state": "live", "date": "2026-12-06"},
+				},
+			},
+		},
+	}
+	tune := map[string]any{
+		"version": 1,
+		"rig": map[string]any{
+			"workstation": map[string]any{
+				"router_config": "llama-swap.yaml",
+			},
+		},
+	}
+	tree, err := azimuth.BuildTreeJSON(cfg, cfg, tune, lineage, nil)
+	if err != nil {
+		t.Fatalf("BuildTreeJSON with llama-swap.yaml failed: %v", err)
+	}
+	drifts := strings.Join(tree.Families[0].ConfigDrift, " | ")
+	for _, want := range []string{"context ", "vision ", "draft tokens ", "temp ", "topk ", "topp ", "minp ", "reason "} {
+		if !strings.Contains(drifts, want) {
+			t.Fatalf("expected llama-swap drift containing %q, got: %s", want, drifts)
+		}
+	}
+	if strings.Contains(drifts, "kv ") {
+		t.Fatalf("did not expect kv drift when -ctk/-ctv both equal q8_0, got: %s", drifts)
+	}
+}
+
+func TestInferenceLedgerImportAndComparability(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := filepath.Join(tmp, "rig")
+	if err := os.MkdirAll(cfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ledgerPath := filepath.Join(tmp, "ledger.jsonl")
+	ledger := strings.Join([]string{
+		`{"name":"ctl-a","time":"2026-12-06T10:00:00","startup_s":113.0,"ttft_short_ms":180.5,"c1_decode":43.6,"c1_all":[43.1,43.5,43.6,43.7,43.9,44.0],"c4_aggregate":84.7,"prefill_4096":1037.0,"prefill_4096_tokens":4100,"prefill_32768":620.0,"long":{"prompt_tokens":131072,"prefill":297.0,"decode":28.6,"retrieval":"3/3"},"mem_peak_gib":15.2,"ok":true,"flags":[]}`,
+		`{"name":"exp-mtp-3","time":"2026-12-06T11:00:00","startup_s":43.0,"ttft_short_ms":121.0,"c1_decode":53.0,"c1_all":[52.6,52.9,53.0,53.1,53.2,53.4],"c4_aggregate":103.0,"prefill_4096":1660.0,"prefill_4096_tokens":4100,"prefill_32768":910.0,"long":{"prompt_tokens":131072,"prefill":628.0,"decode":41.0,"retrieval":"3/3"},"mem_peak_gib":14.8,"ok":true,"flags":[]}`,
+		`{"name":"exp-broken","time":"2026-12-06T12:00:00","c1_decode":61.0,"c1_all":[60.0,61.0,62.0],"ok":false,"flags":["LOOP","MEM_CAP"]}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(ledgerPath, []byte(ledger), 0o644); err != nil {
+		t.Fatalf("write ledger.jsonl: %v", err)
+	}
+
+	// Import baseline by --run name
+	rBase, err := azimuth.ImportArtifact(azimuth.ImportOptions{
+		InputPath: ledgerPath,
+		ConfigDir: cfg,
+		RunName:   "ctl-a",
+		Rig:       "RTX 5070 Ti",
+	})
+	if err != nil {
+		t.Fatalf("import ctl-a failed: %v", err)
+	}
+	if rBase.Record.Suite != "inference-opt" || rBase.Record.Source != "imported" || rBase.Record.Task != "hill-climb" {
+		t.Fatalf("unexpected ledger metadata: %+v", rBase.Record)
+	}
+	if len(rBase.AvailableRuns) != 3 {
+		t.Fatalf("expected 3 available runs, got %v", rBase.AvailableRuns)
+	}
+	if len(rBase.Record.Metrics) < 8 || rBase.Record.Metrics[0].Key != "c1_decode" || rBase.Record.Metrics[0].Stderr == nil || *rBase.Record.Metrics[0].Stderr <= 0 {
+		t.Fatalf("expected c1_decode with computed SEM + full metric set, got %+v", rBase.Record.Metrics)
+	}
+
+	// Import winner by --run name (must produce distinct RunID from same ledger file!)
+	rWin, err := azimuth.ImportArtifact(azimuth.ImportOptions{
+		InputPath: ledgerPath,
+		ConfigDir: cfg,
+		RunName:   "exp-mtp-3",
+		Rig:       "RTX 5070 Ti",
+	})
+	if err != nil {
+		t.Fatalf("import exp-mtp-3 failed: %v", err)
+	}
+	if rWin.Record.RunID == rBase.Record.RunID {
+		t.Fatalf("expected distinct RunIDs for different rows in ledger.jsonl, both got %s", rWin.Record.RunID)
+	}
+
+	comp, reasons, deltas := azimuth.CompareRuns(&rBase.Record, &rWin.Record)
+	if !comp || len(reasons) != 0 || len(deltas) < 6 {
+		t.Fatalf("expected comparable inference-opt runs, got comp=%v reasons=%v deltas=%+v", comp, reasons, deltas)
+	}
+	if deltas[0].Key != "c1_decode" || !deltas[0].Improved || deltas[0].WithinNoise {
+		t.Fatalf("expected significant c1_decode improvement (43.6->53.0), got %+v", deltas[0])
+	}
+
+	// Default (no --run) selects the last row (exp-broken), which must be status=failed and non-comparable.
+	rBroken, err := azimuth.ImportArtifact(azimuth.ImportOptions{
+		InputPath: ledgerPath,
+		ConfigDir: cfg,
+		Rig:       "RTX 5070 Ti",
+	})
+	if err != nil {
+		t.Fatalf("import latest row failed: %v", err)
+	}
+	if rBroken.Record.Status != "failed" || rBroken.Record.Conditions.Extra["flags"] != "LOOP,MEM_CAP" {
+		t.Fatalf("expected failed status with LOOP,MEM_CAP flags, got status=%s extra=%+v", rBroken.Record.Status, rBroken.Record.Conditions.Extra)
+	}
+	compBroken, reasonsBroken, _ := azimuth.CompareRuns(&rBase.Record, &rBroken.Record)
+	if compBroken || len(reasonsBroken) == 0 {
+		t.Fatalf("expected failed ledger run to block comparability, got comp=%v reasons=%v", compBroken, reasonsBroken)
+	}
+
+	// Unknown --run must error clearly.
+	if _, err := azimuth.ImportArtifact(azimuth.ImportOptions{InputPath: ledgerPath, ConfigDir: cfg, RunName: "does-not-exist"}); err == nil {
+		t.Fatalf("expected error for unknown --run selector")
+	}
+}

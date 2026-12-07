@@ -122,7 +122,10 @@ func LoadWorkbenchAggregates(resultsPath string) map[string]WorkbenchAgg {
 	return out
 }
 
-// ParseRouterConfig parses an INI-style router preset (or systemd drop-in wrapping echo "...").
+var llamaSwapMacroRe = regexp.MustCompile(`\$\{([A-Za-z0-9_.-]+)\}`)
+
+// ParseRouterConfig parses an INI-style router preset (ninfer-serve, llama-server --models-preset,
+// systemd drop-ins wrapping echo "...") or a llama-swap config.yaml (models.<id>.cmd + macros).
 func ParseRouterConfig(routerConf string) (map[string]map[string]string, map[string]string) {
 	data, err := os.ReadFile(routerConf)
 	if err != nil {
@@ -134,6 +137,14 @@ func ParseRouterConfig(routerConf string) (map[string]map[string]string, map[str
 		meta["build_tag"] = m[1]
 		if len(m) >= 3 && m[2] != "" {
 			meta["gpu_target"] = strings.ToUpper(m[2])
+		}
+	}
+
+	// Check for llama-swap YAML config (top-level `models:` mapping with `cmd:` entries).
+	ext := strings.ToLower(filepath.Ext(routerConf))
+	if ext == ".yaml" || ext == ".yml" || (!strings.Contains(text, "[") && strings.Contains(text, "models:")) {
+		if parsed, ok := parseLlamaSwapYAML(data); ok {
+			return parsed, meta
 		}
 	}
 
@@ -185,6 +196,297 @@ func ParseRouterConfig(routerConf string) (map[string]map[string]string, map[str
 		merged[mid] = eff
 	}
 	return merged, meta
+}
+
+func extractMacroMap(raw any) map[string]string {
+	out := map[string]string{}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return out
+	}
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		out[k] = strings.TrimSpace(fmt.Sprintf("%v", v))
+	}
+	return out
+}
+
+func expandLlamaSwapMacros(input string, macros map[string]string) string {
+	cur := input
+	for pass := 0; pass < 4; pass++ {
+		changed := false
+		next := llamaSwapMacroRe.ReplaceAllStringFunc(cur, func(match string) string {
+			sub := llamaSwapMacroRe.FindStringSubmatch(match)
+			if len(sub) != 2 {
+				return match
+			}
+			key := sub[1]
+			// Never expand ${env.*} from Azimuth's host environment.
+			if strings.HasPrefix(key, "env.") {
+				return match
+			}
+			if val, ok := macros[key]; ok {
+				changed = true
+				return val
+			}
+			return match
+		})
+		cur = next
+		if !changed {
+			break
+		}
+	}
+	return cur
+}
+
+func splitShellArgs(cmd string) []string {
+	// Strip comment lines (# ...) and backslash line continuations, matching llama-swap cmd parsing.
+	var cleaned []string
+	for _, rawLine := range strings.Split(cmd, "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		cleaned = append(cleaned, strings.TrimSuffix(trimmed, `\`))
+	}
+	joined := strings.Join(cleaned, " ")
+
+	var args []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	hasToken := false
+
+	for _, r := range joined {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			hasToken = true
+			continue
+		}
+		if r == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if r == '\'' && !inDouble {
+			inSingle = !inSingle
+			hasToken = true
+			continue
+		}
+		if r == '"' && !inSingle {
+			inDouble = !inDouble
+			hasToken = true
+			continue
+		}
+		if !inSingle && !inDouble && (r == ' ' || r == '\t' || r == '\r' || r == '\n') {
+			if hasToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				hasToken = false
+			}
+			continue
+		}
+		cur.WriteRune(r)
+		hasToken = true
+	}
+	if hasToken {
+		args = append(args, cur.String())
+	}
+	return args
+}
+
+func parseCommandFlags(args []string) map[string]string {
+	out := map[string]string{}
+	takeVal := func(i int, eqVal string, hasEq bool) (string, int, bool) {
+		if hasEq {
+			return eqVal, i, true
+		}
+		if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			return args[i+1], i + 1, true
+		}
+		return "", i, false
+	}
+
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if !strings.HasPrefix(tok, "-") || tok == "-" || tok == "--" {
+			continue
+		}
+		flagName := tok
+		eqVal := ""
+		hasEq := false
+		if idx := strings.IndexByte(tok, '='); idx > 0 {
+			flagName = tok[:idx]
+			eqVal = tok[idx+1:]
+			hasEq = true
+		}
+
+		switch flagName {
+		case "-c", "--ctx-size", "--max-context", "--max-model-len":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["ctx-size"] = v
+				i = ni
+			}
+		case "-ctk", "--cache-type-k":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["cache-type-k"] = v
+				i = ni
+			}
+		case "-ctv", "--cache-type-v":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["cache-type-v"] = v
+				i = ni
+			}
+		case "--kv-dtype", "--kv-cache-dtype":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["kv-dtype"] = v
+				i = ni
+			}
+		case "--host-kv-mib":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["host-kv-mib"] = v
+				i = ni
+			}
+		case "--no-mmproj":
+			if hasEq {
+				out["no-mmproj"] = eqVal
+			} else {
+				out["no-mmproj"] = "true"
+			}
+		case "--mmproj":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["mmproj"] = v
+				i = ni
+			}
+		case "--vision":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["vision"] = v
+				i = ni
+			} else {
+				out["vision"] = "true"
+			}
+		case "--expert-residency":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["expert-residency"] = v
+				i = ni
+			}
+		case "--expert-cache-mib":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["expert-cache-mib"] = v
+				i = ni
+			}
+		case "--expert-cache-adaptive":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["expert-cache-adaptive"] = v
+				i = ni
+			} else {
+				out["expert-cache-adaptive"] = "true"
+			}
+		case "--draft-max", "--spec-draft-n-max", "--draft-tokens", "--num-speculative-tokens":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["draft-max"] = v
+				i = ni
+			}
+		case "--temp", "--temperature":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["temp"] = v
+				i = ni
+			}
+		case "--top-k":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["top-k"] = v
+				i = ni
+			}
+		case "--top-p":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["top-p"] = v
+				i = ni
+			}
+		case "--min-p":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["min-p"] = v
+				i = ni
+			}
+		case "--reasoning", "--reasoning-loop":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				out["reasoning"] = v
+				i = ni
+			}
+		case "--reasoning-budget":
+			if v, ni, ok := takeVal(i, eqVal, hasEq); ok {
+				if strings.TrimSpace(v) == "0" {
+					out["reasoning"] = "off"
+				} else {
+					out["reasoning"] = "on"
+				}
+				i = ni
+			}
+		}
+	}
+	return out
+}
+
+func parseLlamaSwapYAML(data []byte) (map[string]map[string]string, bool) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil || doc == nil {
+		return nil, false
+	}
+	rawModels, ok := doc["models"].(map[string]any)
+	if !ok || len(rawModels) == 0 {
+		return nil, false
+	}
+	globalMacros := extractMacroMap(doc["macros"])
+
+	modelIDs := make([]string, 0, len(rawModels))
+	for id := range rawModels {
+		modelIDs = append(modelIDs, id)
+	}
+	sort.Strings(modelIDs)
+
+	merged := map[string]map[string]string{}
+	aliasesPending := map[string]map[string]string{}
+	for _, mid := range modelIDs {
+		entry, ok := rawModels[mid].(map[string]any)
+		if !ok {
+			continue
+		}
+		cmd := asString(entry["cmd"])
+		if strings.TrimSpace(cmd) == "" {
+			continue
+		}
+		effMacros := map[string]string{}
+		for k, v := range globalMacros {
+			effMacros[k] = v
+		}
+		for k, v := range extractMacroMap(entry["macros"]) {
+			effMacros[k] = v
+		}
+		expanded := expandLlamaSwapMacros(cmd, effMacros)
+		flags := parseCommandFlags(splitShellArgs(expanded))
+		merged[mid] = flags
+
+		if rawAliases, ok := entry["aliases"].([]any); ok {
+			for _, a := range rawAliases {
+				alias := strings.TrimSpace(asString(a))
+				if alias != "" {
+					aliasesPending[alias] = flags
+				}
+			}
+		}
+	}
+	for alias, flags := range aliasesPending {
+		if _, exists := merged[alias]; !exists {
+			copyMap := map[string]string{}
+			for k, v := range flags {
+				copyMap[k] = v
+			}
+			merged[alias] = copyMap
+		}
+	}
+	return merged, len(merged) > 0
 }
 
 func parseIntFromText(val string) (int, bool) {

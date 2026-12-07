@@ -371,7 +371,8 @@ func cmdServe(args []string) int {
 func cmdImport(args []string) int {
 	fsFlags := flag.NewFlagSet("import", flag.ContinueOnError)
 	configDir := fsFlags.String("config-dir", "", "Config directory containing lineage.yaml (writes into <config-dir>/runs/)")
-	format := fsFlags.String("format", "auto", "Input format: auto | llama-bench | kld | inspect | canonical")
+	format := fsFlags.String("format", "auto", "Input format: auto | llama-bench | kld | inspect | inference-ledger | canonical")
+	runName := fsFlags.String("run", "", "Optional run name selector for multi-run ledgers (e.g. inference-optimisation ledger.jsonl)")
 	rig := fsFlags.String("rig", "", "Optional hardware/rig label (e.g. 'RTX 5070 Ti' or 'Apple M5 Pro')")
 	model := fsFlags.String("model", "", "Optional model identifier override")
 	dataset := fsFlags.String("dataset", "", "Optional dataset/corpus name (useful for KLD logs)")
@@ -427,6 +428,7 @@ func cmdImport(args []string) int {
 		InputPath: inputPath,
 		ConfigDir: cfg,
 		Format:    *format,
+		RunName:   *runName,
 		Rig:       *rig,
 		Model:     *model,
 		Dataset:   *dataset,
@@ -440,7 +442,7 @@ func cmdImport(args []string) int {
 		return 1
 	}
 
-	out, _ := json.MarshalIndent(map[string]any{
+	summary := map[string]any{
 		"run_id":         res.Record.RunID,
 		"suite":          res.Record.Suite,
 		"task":           res.Record.Task,
@@ -451,7 +453,11 @@ func cmdImport(args []string) int {
 		"duplicate":      res.Duplicate,
 		"updated":        res.Updated,
 		"attach_hint":    fmt.Sprintf("runs: [%s]", res.Record.RunID),
-	}, "", "  ")
+	}
+	if len(res.AvailableRuns) > 1 {
+		summary["available_runs"] = res.AvailableRuns
+	}
+	out, _ := json.MarshalIndent(summary, "", "  ")
 	fmt.Println(string(out))
 	return 0
 }
@@ -461,7 +467,7 @@ func needsImportValue(flagArg string) bool {
 		return false
 	}
 	switch strings.TrimLeft(flagArg, "-") {
-	case "config-dir", "format", "rig", "model", "dataset", "reference", "ctx", "command":
+	case "config-dir", "format", "run", "rig", "model", "dataset", "reference", "ctx", "command":
 		return true
 	default:
 		return false

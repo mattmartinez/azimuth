@@ -56,8 +56,8 @@ chmod +x azimuth-* && mv azimuth-* azimuth
 
 - **Lineage & knob diffs:** Declare `base_config` once and record only what changed (`set:`) at each step, with plain-English explanations for every knob.
 - **Hugging Face provenance:** Add `hf_repo: "owner/repo"` to trace derived checkpoints back to their root model, weight format, quant scheme, and model card summary.
-- **Verified benchmark receipts (`azimuth import`):** Import real outputs from `llama-bench`, `llama-perplexity --kl-divergence`, `inspect-ai` (IFEval, BFCL, LiveCodeBench), or custom JSON into immutable `runs/` receipts with `±` error bars, `IMPORTED` / `CUSTOM` / `DECLARED` badges, and mechanical apples-to-apples comparability checks. Keep rejected experiments (`pruned`) as receipts so you don't re-test them.
-- **Live config drift:** Watches `ninfer-serve` and `llama-server` INI presets (`router_config`) every 2 seconds and flashes an amber `CONFIG DRIFT` banner with a one-click reconcile prompt whenever a manual edit diverges from `lineage.yaml`.
+- **Verified benchmark receipts (`azimuth import`):** Import real outputs from `llama-bench`, `llama-perplexity --kl-divergence`, `inspect-ai` (IFEval, BFCL, LiveCodeBench), `inference-optimisation-skill` (`ledger.jsonl`), or custom JSON into immutable `runs/` receipts with `±` error bars, `IMPORTED` / `CUSTOM` / `DECLARED` badges, and mechanical apples-to-apples comparability checks. Keep rejected experiments (`pruned`) as receipts so you don't re-test them.
+- **Live config drift:** Watches `ninfer-serve`, `llama-server` INI presets, and `llama-swap` `config.yaml` (`router_config`) every 2 seconds and flashes an amber `CONFIG DRIFT` banner with a one-click reconcile prompt whenever a manual edit diverges from `lineage.yaml`.
 - **Upstream release watch & Inbox:** Polls allowlisted GitHub repos and Hugging Face orgs hourly with ETag caching, per-source auto-baselining, and 3-strike health checks. Click **Inbox (N)** in the topbar (or press `i`) to inspect new releases, copy a safe agent triage prompt, or clear triaged items with `./azimuth ack my-rig --through <timestamp>`.
 
 ### Keeping It Fresh (Outside One Chat)
@@ -70,6 +70,7 @@ chmod +x azimuth-* && mv azimuth-* azimuth
 ## Docs & Deployment
 
 - Schema reference: [docs/schema.md](docs/schema.md)
+- Roadmap & non-goals: [ROADMAP.md](ROADMAP.md)
 - Kubernetes manifest: [examples/k8s/azimuth.yaml](examples/k8s/azimuth.yaml)
 - Run tests: `go test -race ./...`
 

@@ -89,6 +89,7 @@ Run `azimuth import <artifact> --config-dir my-rig` to import native outputs fro
 - **`llama-bench -o json`** (prefill `pp`, decode `tg`, and combined `pg` sweeps across occupied context depths; converts `stddev_ts` to standard error of the mean `stddev / sqrt(n)`)
 - **`llama-perplexity --kl-divergence`** (mean/median/p99 KLD, same-top-1 %, PPL)
 - **`inspect-ai` logs** (`.eval` zip or `.json`: IFEval, BFCL, LiveCodeBench, etc. with exact `*_stderr` pairing or binomial `±` error bars)
+- **`inference-optimisation-skill` `ledger.jsonl`** (pass `--run <name>` to pick a specific hill-climb run or omit for the latest row; imports `c1_decode` with SEM from `c1_all`, `cN_aggregate`, cold `prefill_<L>`, `ttft_short_ms`, `startup_s`, `mem_peak_gib`, `long` retrieval, and `LOOP`/`MEM_CAP`/`ON_BATTERY` flags)
 - **Canonical JSON** (any custom runner like `llama-benchy`, `RULER`, or private agent evals; always badged `CUSTOM`)
 
 Example canonical JSON input for `azimuth import custom.json --config-dir my-rig`:
@@ -119,7 +120,12 @@ Stamps Git provenance into `tree.json` when the collector runs outside a `.git` 
 
 ### 5. Router Drift Checks
 
-When `router_config` is configured under `rig.workstation` or `rig.laptop` (relative to `--repo-root`, or an absolute path) and a family declares a matching `model_id`, Azimuth parses `[*]` defaults plus `[<model_id>]` overrides for `ninfer-serve` and `llama-server --models-preset` INI files (including systemd drop-ins wrapping `echo "..."`). Both `azimuth serve` and `azimuth compile --interval` watch the resolved `router_config` and `workbench_results` files every 2 seconds and recompile immediately on edits.
+When `router_config` is configured under `rig.workstation` or `rig.laptop` (relative to `--repo-root`, or an absolute path) and a family declares a matching `model_id`, Azimuth parses either:
+
+- `ninfer-serve` / `llama-server --models-preset` INI files (`[*]` defaults plus `[<model_id>]` overrides, including systemd drop-ins wrapping `echo "..."`), or
+- `llama-swap` `config.yaml` files (`models.<id>.cmd` CLI flags, `aliases`, and global/model `macros:` expansion without reading host `${env.*}`).
+
+Both `azimuth serve` and `azimuth compile --interval` watch the resolved `router_config` and `workbench_results` files every 2 seconds and recompile immediately on edits.
 
 Checked keys:
 

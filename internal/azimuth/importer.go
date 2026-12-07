@@ -21,7 +21,8 @@ import (
 type ImportOptions struct {
 	InputPath string
 	ConfigDir string
-	Format    string // "auto" | "llama-bench" | "kld" | "inspect" | "canonical"
+	Format    string // "auto" | "llama-bench" | "kld" | "inspect" | "inference-ledger" | "canonical"
+	RunName   string // optional row selector for multi-run ledgers (e.g. inference-optimisation ledger.jsonl)
 	Rig       string
 	Model     string
 	Dataset   string
@@ -33,10 +34,11 @@ type ImportOptions struct {
 
 // ImportResult reports what `azimuth import` parsed and wrote.
 type ImportResult struct {
-	Record     RunRecord `json:"record"`
-	OutputPath string    `json:"output_path"`
-	Duplicate  bool      `json:"duplicate"`
-	Updated    bool      `json:"updated"`
+	Record        RunRecord `json:"record"`
+	OutputPath    string    `json:"output_path"`
+	Duplicate     bool      `json:"duplicate"`
+	Updated       bool      `json:"updated"`
+	AvailableRuns []string  `json:"available_runs,omitempty"`
 }
 
 // ImportArtifact parses a supported benchmark output file and writes an immutable RunRecord under `<config-dir>/runs/`.
@@ -57,6 +59,7 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 	}
 
 	var rec *RunRecord
+	var availableRuns []string
 	switch format {
 	case "llama-bench":
 		rec, err = parseLlamaBenchJSON(raw)
@@ -64,10 +67,17 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 		rec, err = parseLlamaPerplexityKLD(raw)
 	case "inspect":
 		rec, err = parseInspectLog(raw)
+	case "inference-ledger", "ledger":
+		format = "inference-ledger"
+		var rowSHA string
+		rec, rowSHA, availableRuns, err = parseInferenceLedger(raw, opts.RunName)
+		if rowSHA != "" {
+			shaHex = rowSHA
+		}
 	case "canonical":
 		rec, err = parseCanonicalRunJSON(raw)
 	default:
-		return nil, fmt.Errorf("unrecognized benchmark format %q (supported: llama-bench, kld, inspect, canonical)", format)
+		return nil, fmt.Errorf("unrecognized benchmark format %q (supported: llama-bench, kld, inspect, inference-ledger, canonical)", format)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s as %s: %w", filepath.Base(opts.InputPath), format, err)
@@ -122,10 +132,11 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 		var existing RunRecord
 		if json.Unmarshal(existingBytes, &existing) == nil && recordsEqualIgnoringImportedAt(existing, *rec) {
 			return &ImportResult{
-				Record:     existing,
-				OutputPath: outPath,
-				Duplicate:  true,
-				Updated:    false,
+				Record:        existing,
+				OutputPath:    outPath,
+				Duplicate:     true,
+				Updated:       false,
+				AvailableRuns: availableRuns,
 			}, nil
 		}
 		if !opts.Force {
@@ -138,10 +149,11 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 		return nil, fmt.Errorf("writing run record %s: %w", outPath, err)
 	}
 	return &ImportResult{
-		Record:     *rec,
-		OutputPath: outPath,
-		Duplicate:  false,
-		Updated:    updated,
+		Record:        *rec,
+		OutputPath:    outPath,
+		Duplicate:     false,
+		Updated:       updated,
+		AvailableRuns: availableRuns,
 	}, nil
 }
 
@@ -178,6 +190,22 @@ func detectArtifactFormat(path string, raw []byte) string {
 				if _, hasMetrics := obj["metrics"]; hasMetrics {
 					return "canonical"
 				}
+			}
+			if isInferenceLedgerObject(obj) {
+				return "inference-ledger"
+			}
+		} else {
+			// Check newline-delimited JSONL (e.g. inference-optimisation-skill ledger.jsonl).
+			for _, line := range bytes.Split(trimmed, []byte("\n")) {
+				line = bytes.TrimSpace(line)
+				if len(line) == 0 || line[0] != '{' {
+					continue
+				}
+				var row map[string]any
+				if json.Unmarshal(line, &row) == nil && isInferenceLedgerObject(row) {
+					return "inference-ledger"
+				}
+				break
 			}
 		}
 	}
@@ -862,4 +890,303 @@ func parseCanonicalRunJSON(raw []byte) (*RunRecord, error) {
 		}
 	}
 	return &rec, nil
+}
+
+// --- 5. inference-optimisation-skill ledger.jsonl importer ---
+
+var (
+	ledgerCNRe        = regexp.MustCompile(`^c(\d+)_aggregate$`)
+	ledgerPrefillRe   = regexp.MustCompile(`^prefill_(\d+)$`)
+	ledgerRetrievalRe = regexp.MustCompile(`^(\d+)\s*/\s*(\d+)$`)
+)
+
+func isInferenceLedgerObject(obj map[string]any) bool {
+	if _, hasName := obj["name"]; !hasName {
+		return false
+	}
+	for k := range obj {
+		switch k {
+		case "c1_decode", "c1_all", "ttft_short_ms", "startup_s", "mem_peak_gib":
+			return true
+		default:
+			if ledgerCNRe.MatchString(k) || ledgerPrefillRe.MatchString(k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sampleStdErr(vals []float64) *float64 {
+	if len(vals) < 2 {
+		return nil
+	}
+	sum := 0.0
+	for _, v := range vals {
+		sum += v
+	}
+	mean := sum / float64(len(vals))
+	varSq := 0.0
+	for _, v := range vals {
+		d := v - mean
+		varSq += d * d
+	}
+	sd := math.Sqrt(varSq / float64(len(vals)-1))
+	se := math.Round((sd/math.Sqrt(float64(len(vals))))*1000) / 1000
+	return &se
+}
+
+func parseInferenceLedger(raw []byte, runName string) (*RunRecord, string, []string, error) {
+	type ledgerRow struct {
+		name string
+		raw  []byte
+		obj  map[string]any
+	}
+	var rows []ledgerRow
+	seenNames := map[string]bool{}
+	var available []string
+
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			continue
+		}
+		if !isInferenceLedgerObject(obj) {
+			continue
+		}
+		name := strings.TrimSpace(asString(obj["name"]))
+		if name == "" {
+			continue
+		}
+		rows = append(rows, ledgerRow{name: name, raw: trimmed, obj: obj})
+		if !seenNames[name] {
+			seenNames[name] = true
+			available = append(available, name)
+		}
+	}
+	if len(rows) == 0 {
+		return nil, "", nil, fmt.Errorf("no valid inference-optimisation ledger rows found")
+	}
+
+	var chosen *ledgerRow
+	want := strings.TrimSpace(runName)
+	if want != "" {
+		for i := len(rows) - 1; i >= 0; i-- {
+			if strings.EqualFold(rows[i].name, want) {
+				chosen = &rows[i]
+				break
+			}
+		}
+		if chosen == nil {
+			return nil, "", available, fmt.Errorf("run %q not found in ledger (available: %s)", want, strings.Join(available, ", "))
+		}
+	} else {
+		chosen = &rows[len(rows)-1]
+	}
+
+	rowSum := sha256.Sum256(chosen.raw)
+	rowSHA := hex.EncodeToString(rowSum[:])
+
+	obj := chosen.obj
+	rec := &RunRecord{
+		SchemaVersion: SchemaVersion,
+		Source:        "imported",
+		Status:        "completed",
+		Suite:         "inference-opt",
+		SuiteLabel:    LookupSuite("inference-opt").Label,
+		Task:          "hill-climb",
+		Harness:       RunHarness{Name: "inference-optimisation-skill"},
+		ExecutedAt:    strings.TrimSpace(asString(obj["time"])),
+		Subject: RunSubject{
+			Flags: chosen.name,
+		},
+		Conditions: RunConditions{
+			Extra: map[string]string{},
+		},
+	}
+
+	var metrics []RunMetric
+
+	// 1. c1_decode (primary metric) + optional SEM from c1_all replicates
+	var c1Samples []float64
+	if rawAll, ok := obj["c1_all"].([]any); ok {
+		for _, v := range rawAll {
+			if f, ok := asFloat(v); ok {
+				c1Samples = append(c1Samples, f)
+			}
+		}
+	}
+	if c1, ok := asFloat(obj["c1_decode"]); ok {
+		m := RunMetric{
+			Key:       "c1_decode",
+			Label:     "c1 decode",
+			Value:     c1,
+			Unit:      "tok/s",
+			Direction: "higher",
+		}
+		if len(c1Samples) > 0 {
+			n := len(c1Samples)
+			m.SampleCount = &n
+			rec.Conditions.SampleCount = &n
+			m.Stderr = sampleStdErr(c1Samples)
+		}
+		metrics = append(metrics, m)
+	}
+
+	// 2. Concurrent c<N>_aggregate metrics (sorted by N)
+	type numberedKey struct {
+		n   int
+		key string
+	}
+	var cnKeys, pfKeys []numberedKey
+	for k := range obj {
+		if m := ledgerCNRe.FindStringSubmatch(k); len(m) == 2 {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				cnKeys = append(cnKeys, numberedKey{n: n, key: k})
+			}
+		} else if m := ledgerPrefillRe.FindStringSubmatch(k); len(m) == 2 {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				pfKeys = append(pfKeys, numberedKey{n: n, key: k})
+			}
+		}
+	}
+	sort.Slice(cnKeys, func(i, j int) bool { return cnKeys[i].n < cnKeys[j].n })
+	sort.Slice(pfKeys, func(i, j int) bool { return pfKeys[i].n < pfKeys[j].n })
+
+	for _, nk := range cnKeys {
+		if val, ok := asFloat(obj[nk.key]); ok {
+			metrics = append(metrics, RunMetric{
+				Key:       nk.key,
+				Label:     fmt.Sprintf("c%d aggregate", nk.n),
+				Value:     val,
+				Unit:      "tok/s",
+				Direction: "higher",
+			})
+		}
+	}
+
+	// 3. Cold prefill_<L> metrics (sorted by prompt length)
+	for _, nk := range pfKeys {
+		if val, ok := asFloat(obj[nk.key]); ok {
+			m := RunMetric{
+				Key:       nk.key,
+				Label:     fmt.Sprintf("prefill %d", nk.n),
+				Value:     val,
+				Unit:      "tok/s",
+				Direction: "higher",
+			}
+			if tokCnt, tokOK := asFloat(obj[nk.key+"_tokens"]); tokOK && tokCnt > 0 {
+				m.Dimensions = map[string]string{"prompt_tokens": strconv.Itoa(int(tokCnt))}
+			}
+			metrics = append(metrics, m)
+		}
+	}
+
+	// 4. TTFT, startup, peak memory
+	if ttft, ok := asFloat(obj["ttft_short_ms"]); ok {
+		metrics = append(metrics, RunMetric{
+			Key:       "ttft_short_ms",
+			Label:     "TTFT (short)",
+			Value:     ttft,
+			Unit:      "ms",
+			Direction: "lower",
+		})
+	}
+	if startup, ok := asFloat(obj["startup_s"]); ok {
+		metrics = append(metrics, RunMetric{
+			Key:       "startup_s",
+			Label:     "Startup",
+			Value:     startup,
+			Unit:      "s",
+			Direction: "lower",
+		})
+	}
+	if mem, ok := asFloat(obj["mem_peak_gib"]); ok {
+		metrics = append(metrics, RunMetric{
+			Key:       "mem_peak_gib",
+			Label:     "Peak memory",
+			Value:     mem,
+			Unit:      "GiB",
+			Direction: "lower",
+		})
+	}
+
+	// 5. Optional long-context retrieval check
+	if longObj, ok := obj["long"].(map[string]any); ok {
+		if lp, ok := asFloat(longObj["prefill"]); ok {
+			metrics = append(metrics, RunMetric{
+				Key:       "long_prefill",
+				Label:     "Long-ctx prefill",
+				Value:     lp,
+				Unit:      "tok/s",
+				Direction: "higher",
+			})
+		}
+		if ld, ok := asFloat(longObj["decode"]); ok {
+			metrics = append(metrics, RunMetric{
+				Key:       "long_decode",
+				Label:     "Long-ctx decode",
+				Value:     ld,
+				Unit:      "tok/s",
+				Direction: "higher",
+			})
+		}
+		if ret := strings.TrimSpace(asString(longObj["retrieval"])); ret != "" {
+			if m := ledgerRetrievalRe.FindStringSubmatch(ret); len(m) == 3 {
+				hit, _ := strconv.Atoi(m[1])
+				tot, _ := strconv.Atoi(m[2])
+				if tot > 0 {
+					pct := math.Round((float64(hit)*100.0/float64(tot))*100) / 100
+					n := tot
+					metrics = append(metrics, RunMetric{
+						Key:         "long_retrieval",
+						Label:       "Long-ctx retrieval",
+						Value:       pct,
+						Unit:        "%",
+						Direction:   "higher",
+						SampleCount: &n,
+					})
+				}
+			}
+		}
+		if ltoks, ok := asFloat(longObj["prompt_tokens"]); ok && ltoks > 0 {
+			rec.Conditions.Extra["long_prompt_tokens"] = strconv.Itoa(int(ltoks))
+		}
+	}
+
+	// Status & flags (LOOP, REQ_FAIL, MEM_CAP, ON_BATTERY)
+	var flags []string
+	if rawFlags, ok := obj["flags"].([]any); ok {
+		for _, f := range rawFlags {
+			if s := strings.TrimSpace(asString(f)); s != "" {
+				flags = append(flags, s)
+			}
+		}
+	}
+	if len(flags) > 0 {
+		sort.Strings(flags)
+		rec.Conditions.Extra["flags"] = strings.Join(flags, ",")
+	}
+	okVal := true
+	if rawOK, hasOK := obj["ok"].(bool); hasOK {
+		okVal = rawOK
+	}
+	if !okVal {
+		rec.Status = "failed"
+	} else if len(flags) > 0 {
+		rec.Status = "partial"
+	}
+	if len(rec.Conditions.Extra) == 0 {
+		rec.Conditions.Extra = nil
+	}
+
+	if len(metrics) == 0 {
+		return nil, rowSHA, available, fmt.Errorf("ledger row %q has no measurable metrics", chosen.name)
+	}
+	rec.Metrics = metrics
+	return rec, rowSHA, available, nil
 }
