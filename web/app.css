@@ -682,6 +682,12 @@ img { display: block; }
   display: flex;
   flex-direction: column;
 }
+.insp-top-action {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-hair);
+  flex: none;
+}
+.insp-top-action .btn { width: 100%; justify-content: space-between; padding: 7px 10px; }
 .insp-head {
   padding: 12px 14px;
   border-bottom: 1px solid var(--line-hair);

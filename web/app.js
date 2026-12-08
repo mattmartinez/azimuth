@@ -1179,6 +1179,15 @@
     const calloutCls = isDecisionFrame ? 'decision' : st;
 
     return `
+      ${!isBranch ? `
+        <div class="insp-top-action">
+          <button type="button" class="btn primary" data-action="open-spec" data-step="${esc(item.id)}">
+            <span>Inspect Full Snapshot @ R${String(stepIdx + 1).padStart(2, '0')}</span>
+            <span>↗</span>
+          </button>
+        </div>
+      ` : ''}
+
       <div class="insp-head">
         <div class="insp-kicker ${esc(isBranch ? bMeta.tagCls : st)}" title="${esc(statusExplain)}">
           <span>${esc(kickerText)}</span>
@@ -1216,7 +1225,7 @@
         </div>
         ${diffItems.length
           ? renderKnobDiffTable(diffItems)
-          : '<p class="insp-prose muted">Foundation baseline: starting point for this model family. Open Full Snapshot below to inspect every knob.</p>'}
+          : '<p class="insp-prose muted">Foundation baseline: starting point for this model family. Open Full Snapshot above to inspect every knob.</p>'}
       </div>
 
       ${renderRunReceipts(item)}
@@ -1266,12 +1275,6 @@
       ` : ''}
 
       <div class="insp-actions">
-        ${!isBranch ? `
-          <button type="button" class="btn primary" data-action="open-spec" data-step="${esc(item.id)}">
-            <span>Inspect Full Snapshot @ R${String(stepIdx + 1).padStart(2, '0')}</span>
-            <span>↗</span>
-          </button>
-        ` : ''}
         <button type="button" class="btn" data-action="copy-permalink" data-family="${esc(fam.id)}" data-node="${esc(item.id)}" title="Copy a direct link to this revision or experiment">
           <span data-copy-label>Copy link</span>
           <span>#</span>
