@@ -721,6 +721,24 @@ img { display: block; }
   border: 1px solid var(--line-strong);
   background: var(--surface);
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.insp-callout-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.insp-callout-lbl { color: var(--muted); }
+.insp-callout-delta { color: var(--muted); font-weight: 600; }
+.insp-callout-delta.good { color: var(--green); }
+.insp-callout-delta.bad { color: var(--danger); }
+.insp-callout-main {
+  display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
@@ -736,8 +754,10 @@ img { display: block; }
 .insp-callout.live strong { color: var(--green); }
 .insp-callout.pruned strong { color: var(--text); }
 .insp-callout.decision strong,
-.insp-callout.decision span { color: var(--accent-ink); }
-.insp-callout span { font-size: 11px; color: var(--muted); text-align: right; }
+.insp-callout.decision .insp-callout-lbl,
+.insp-callout.decision .insp-callout-delta,
+.insp-callout.decision .insp-callout-sub { color: var(--accent-ink); }
+.insp-callout-sub { font-size: 11px; color: var(--muted); text-align: right; }
 
 .insp-sec {
   padding: 12px 14px;
@@ -876,8 +896,49 @@ img { display: block; }
 .run-delta.good  { color: var(--green); }
 .run-delta.bad   { color: var(--danger); }
 .run-delta.noise { color: var(--quiet); font-weight: 400; text-transform: uppercase; font-size: 9px; letter-spacing: 0.06em; }
-.insp-prose { font-size: 12px; line-height: 1.55; color: var(--text); }
+.insp-prose { font-size: 12px; line-height: 1.55; color: var(--muted); }
 .insp-prose.muted { color: var(--muted); }
+.insp-why-lead {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+  padding-left: 9px;
+  border-left: 2px solid var(--accent);
+}
+.insp-why-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.insp-why-list li {
+  position: relative;
+  padding-left: 13px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.insp-why-list li::before {
+  content: "›";
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: var(--accent);
+  font-weight: 700;
+}
+.why-num { color: var(--text); font-weight: 600; }
+.why-hi { color: var(--text); font-weight: 600; }
+.why-delta { color: var(--green); font-weight: 600; }
+.why-ref { color: var(--accent); }
+.why-code {
+  font-size: 11px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-hair);
+  padding: 0 4px;
+}
 .insp-block-alert {
   padding: 7px 9px;
   border: 1px solid var(--warn);

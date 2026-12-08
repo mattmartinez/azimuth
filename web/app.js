@@ -437,6 +437,11 @@
     return metrics[0];
   }
 
+  function parseSecondsVal(s) {
+    const m = String(s || '').match(/(\d+(?:\.\d+)?)\s*s\b/i);
+    return m ? parseFloat(m[1]) : null;
+  }
+
   function deriveCallout(item, state) {
     const runResults = item?.run_results || [];
     if (runResults.length) {
@@ -445,26 +450,125 @@
       if (m) {
         const primary = formatMetricVal(m.value, m.unit, m.stderr);
         const d = (rr.deltas || []).find((x) => x.key === m.key);
-        const sub = d
-          ? `${rr.suite_label}${d.within_noise ? ' · within noise' : (d.delta_pct != null ? ` · ${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : '')}`
-          : `${rr.suite_label}${rr.source === 'imported' ? ' · IMPORTED' : ''}`;
-        return [primary, sub];
+        const deltaStr = d
+          ? (d.within_noise ? 'within noise' : (d.delta_pct != null ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : ''))
+          : (rr.source === 'imported' ? 'IMPORTED' : '');
+        const sub = d && !d.within_noise && d.delta_pct != null
+          ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}% vs baseline`
+          : (rr.source === 'imported' ? 'IMPORTED' : '');
+        return {
+          label: `${rr.suite_label || 'BENCHMARK'}${m.label ? ` · ${m.label}` : ''}`,
+          value: primary,
+          sub: sub || rr.suite_label || '',
+          delta: deltaStr,
+          deltaCls: d && !d.within_noise && d.delta_pct != null ? (d.improved ? 'good' : 'bad') : '',
+        };
       }
     }
     const metrics = item?.metrics || [];
     const bench = metrics.find(([m]) => /benchmark/i.test(m));
     if (bench && !isUnset(bench[2])) {
-      const sub = !isUnset(bench[1])
+      const hasBefore = !isUnset(bench[1]);
+      let delta = '';
+      let deltaCls = '';
+      if (hasBefore) {
+        const bVal = parseSecondsVal(bench[1]);
+        const aVal = parseSecondsVal(bench[2]);
+        if (bVal && aVal && bVal > 0) {
+          const pct = ((aVal - bVal) / bVal) * 100;
+          if (Math.abs(pct) >= 0.5) {
+            delta = `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%${pct < 0 ? ' faster' : ' slower'}`;
+            deltaCls = pct < 0 ? 'good' : 'bad';
+          }
+        }
+      }
+      const sub = hasBefore
         ? `${bench[1]} → ${bench[2]}${state === 'pruned' ? ' · REJECTED' : ''}`
-        : `${bench[0]}${state === 'pruned' ? ' · REJECTED' : ''}`;
-      return [bench[2], sub];
+        : `${state === 'pruned' ? 'REJECTED' : 'Measured wall-clock'}`;
+      return {
+        label: String(bench[0] || 'Benchmark time'),
+        value: String(bench[2]),
+        sub,
+        delta,
+        deltaCls,
+      };
     }
     for (const row of metrics) {
       if (!isUnset(row[2]) && /[+-]\d/.test(String(row[2]))) {
-        return [row[2], row[0]];
+        return {
+          label: String(row[0] || 'Delta'),
+          value: String(row[2]),
+          sub: !isUnset(row[1]) ? `${row[1]} → ${row[2]}` : '',
+          delta: '',
+          deltaCls: '',
+        };
       }
     }
     return null;
+  }
+
+  function highlightWhyInline(raw) {
+    let html = esc(raw);
+    // Inline code ticks and markdown bold first
+    html = html.replace(/`([^`]+)`/g, '<code class="why-code">$1</code>');
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong class="why-hi">$1</strong>');
+    // Highlight key metrics/numbers only in plain text segments (never inside HTML tags)
+    const tokenRe = /(\$\d+(?:\.\d+)?|\b\d+m\d+s\b|[+-]\d+(?:\.\d+)?%|\b\d+(?:\.\d+)?%|\b\d+\/\d+\b|\b\d+(?:,\d+)*(?:\.\d+)?\s?(?:tok\/s|GiB|MiB|GB|MB|ms|s)\b|\b\d+(?:\.\d+)?[x×]\b|\bKL[= ]\d+(?:\.\d+)?\b|#[0-9]{2,5}\b)/g;
+    return html.split(/(<[^>]+>)/g).map((part) => {
+      if (!part || part.startsWith('<')) return part;
+      return part.replace(tokenRe, (m) => {
+        if (m.startsWith('#')) return `<span class="why-ref">${m}</span>`;
+        if (m.startsWith('+') || m.startsWith('-')) return `<span class="why-delta">${m}</span>`;
+        return `<span class="why-num">${m}</span>`;
+      });
+    }).join('');
+  }
+
+  function renderWhyProse(raw) {
+    const text = String(raw || '').trim();
+    if (!text || text === '-') return '<p class="insp-prose muted">-</p>';
+
+    // Respect explicit bullet lines if present
+    const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 1 && lines.some((l) => /^[-*•]\s+/.test(l))) {
+      const lead = [];
+      const bullets = [];
+      for (const l of lines) {
+        if (/^[-*•]\s+/.test(l)) bullets.push(l.replace(/^[-*•]\s+/, ''));
+        else if (!bullets.length) lead.push(l);
+        else bullets.push(l);
+      }
+      return `
+        ${lead.length ? `<p class="insp-why-lead">${highlightWhyInline(lead.join(' '))}</p>` : ''}
+        ${bullets.length ? `<ul class="insp-why-list">${bullets.map((b) => `<li>${highlightWhyInline(b)}</li>`).join('')}</ul>` : ''}
+      `;
+    }
+
+    // Split dense prose into lead sentence + scannable bullet points (avoiding decimals/e.g./vs.)
+    const collapsed = text.replace(/\s+/g, ' ');
+    const sentences = [];
+    let cur = '';
+    const parts = collapsed.split(/([.!?])\s+(?=[A-Z0-9#`–—-])/);
+    for (let i = 0; i < parts.length; i += 2) {
+      const seg = parts[i] + (parts[i + 1] || '');
+      cur = cur ? `${cur} ${seg}` : seg;
+      if (!/(?:\b(?:vs|e\.g|i\.e|rev|no)\.)\s*$/i.test(cur)) {
+        sentences.push(cur.trim());
+        cur = '';
+      }
+    }
+    if (cur.trim()) sentences.push(cur.trim());
+
+    if (sentences.length <= 1) {
+      return `<p class="insp-why-lead">${highlightWhyInline(collapsed)}</p>`;
+    }
+    const [first, ...rest] = sentences;
+    return `
+      <p class="insp-why-lead">${highlightWhyInline(first)}</p>
+      <ul class="insp-why-list">
+        ${rest.map((s) => `<li>${highlightWhyInline(s)}</li>`).join('')}
+      </ul>
+    `;
   }
 
   function fmtHeroMeta(hero) {
@@ -1202,8 +1306,14 @@
 
       ${callout ? `
         <div class="insp-callout ${esc(calloutCls)}">
-          <strong>${esc(callout[0])}</strong>
-          <span>${esc(callout[1])}</span>
+          <div class="insp-callout-top">
+            <span class="insp-callout-lbl">${esc(callout.label)}</span>
+            ${callout.delta ? `<span class="insp-callout-delta ${esc(callout.deltaCls)}">${esc(callout.delta)}</span>` : ''}
+          </div>
+          <div class="insp-callout-main">
+            <strong>${esc(callout.value)}</strong>
+            ${callout.sub ? `<span class="insp-callout-sub">${esc(callout.sub)}</span>` : ''}
+          </div>
         </div>
       ` : ''}
 
@@ -1215,7 +1325,7 @@
 
       <div class="insp-sec">
         <h3>${st === 'pruned' ? 'Why It Was Rejected' : st === 'queued' ? 'What It Is & Why Watch It' : st === 'testing' ? 'Benchmark Takeaways' : 'Why This Change Was Kept'}</h3>
-        <p class="insp-prose">${esc(item.why || '-')}</p>
+        ${renderWhyProse(item.why)}
       </div>
 
       <div class="insp-sec">
