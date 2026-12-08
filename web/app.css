@@ -59,17 +59,19 @@ img { display: block; }
   color: var(--quiet);
 }
 .rail-label:first-child { margin-top: 2px; }
-.rail nav { display: grid; gap: 1px; }
+.rail nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
 
 .rail-btn {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   min-height: 30px;
   padding: 6px 12px;
   color: var(--muted);
   border-left: 2px solid transparent;
+  overflow: hidden;
 }
 .rail-btn:hover { background: var(--hover); color: var(--text); }
 .rail-btn[aria-pressed="true"] {
