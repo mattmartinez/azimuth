@@ -1119,12 +1119,12 @@
         0
       );
       const foldedWalls = foldedSteps
-        .map((s) => (typeof s.wall_s === 'number' && s.wall_s > 0 ? s.wall_s : null))
+        .map((s) => (typeof s.wall_s === 'number' && Number.isFinite(s.wall_s) && s.wall_s > 0 ? s.wall_s : null))
         .filter((v) => v !== null);
       const wallSpan = foldedWalls.length >= 2
-        ? `${fmtNum(foldedWalls[0], 1)} s → ${fmtNum(foldedWalls[foldedWalls.length - 1], 1)} s`
+        ? `${foldedWalls[0].toFixed(1)} s → ${foldedWalls[foldedWalls.length - 1].toFixed(1)} s`
         : foldedWalls.length === 1
-          ? `${fmtNum(foldedWalls[0], 1)} s`
+          ? `${foldedWalls[0].toFixed(1)} s`
           : null;
       const metaChips = [
         `R01–R${String(foldCutoff).padStart(2, '0')}`,
