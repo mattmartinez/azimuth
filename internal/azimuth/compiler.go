@@ -1188,11 +1188,15 @@ func loadSnapshotProvenance(configDir, repoRoot string) map[string]any {
 		}
 		var parsed map[string]any
 		if err := json.Unmarshal(data, &parsed); err == nil && parsed != nil {
-			return map[string]any{
+			out := map[string]any{
 				"commit": parsed["commit"],
 				"date":   parsed["date"],
 				"dirty":  asBool(parsed["dirty"]),
 			}
+			if asBool(parsed["demo"]) {
+				out["demo"] = true
+			}
+			return out
 		}
 	}
 

@@ -1790,4 +1790,28 @@ func TestExportBaseURLPermalinksAndStaticSite(t *testing.T) {
 			t.Fatalf("expected static site file %s to exist: %v", rel, err)
 		}
 	}
+
+	intakeData, err := os.ReadFile(filepath.Join(siteDir, "api", "intake.json"))
+	if err != nil {
+		t.Fatalf("reading exported intake.json: %v", err)
+	}
+	var intake azimuth.IntakePayload
+	if err := json.Unmarshal(intakeData, &intake); err != nil {
+		t.Fatalf("parsing exported intake.json: %v", err)
+	}
+	if intake.Count < 4 || intake.PriorityCount < 3 {
+		t.Fatalf("expected ExportSite to preserve seeded demo inbox items, got count=%d priority=%d", intake.Count, intake.PriorityCount)
+	}
+
+	treeData, err := os.ReadFile(filepath.Join(siteDir, "api", "tree.json"))
+	if err != nil {
+		t.Fatalf("reading exported tree.json: %v", err)
+	}
+	var tree azimuth.TreePayload
+	if err := json.Unmarshal(treeData, &tree); err != nil {
+		t.Fatalf("parsing exported tree.json: %v", err)
+	}
+	if tree.Counts.ConfigDrifts < 1 {
+		t.Fatalf("expected ExportSite demo snapshot to showcase >=1 config drift, got %d", tree.Counts.ConfigDrifts)
+	}
 }

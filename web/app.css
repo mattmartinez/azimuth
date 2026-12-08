@@ -89,6 +89,7 @@ img { display: block; }
 .rail-btn[aria-pressed="true"] .nav-meta { color: var(--muted); }
 .rail-btn .nav-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-btn .nav-meta { flex: none; font-size: 10px; color: var(--quiet); }
+.rail-btn .nav-meta.warn { color: var(--warn); font-weight: 600; }
 
 .rail-standby { margin-top: 12px; border-top: 1px solid var(--line-hair); padding-top: 8px; }
 .rail-standby summary {
@@ -217,6 +218,7 @@ img { display: block; }
   padding: 2px 8px;
 }
 .impact-banner .btn:hover { background: var(--accent-ink); color: var(--text); }
+.alarm-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 /* ---- Active Subsystem Loadout Strip (Single clean row, scrolls horizontally if tight) ---- */
 .loadout-bar {
@@ -510,8 +512,8 @@ img { display: block; }
 .tnode.pruned:hover { background: rgba(154, 162, 177, 0.08); border-color: var(--line-strong); }
 .tnode.queued { border: 1px dashed var(--line); }
 .tnode.queued.untested { border: 1px dashed var(--line-strong); }
-.tnode.dimmed { opacity: 0.30; }
-.tnode.matched { border-color: var(--accent); }
+.tnode.dimmed { opacity: 0.18; filter: saturate(0.25); }
+.tnode.matched { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
 /* Selection cursor: never erases LIVE green or TESTING Impact Frame */
 .tnode[aria-pressed="true"] {
@@ -1044,6 +1046,78 @@ img { display: block; }
 
 /* ---- Overview View ---- */
 .overview-page { display: flex; flex-direction: column; }
+
+.demo-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 9px;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+.demo-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1 1 360px;
+}
+.demo-banner-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.demo-banner-head h2 {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  letter-spacing: .02em;
+}
+.demo-banner-copy p {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.demo-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.demo-install {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 2px 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  max-width: 100%;
+}
+.demo-install code {
+  font-size: 10.5px;
+  color: var(--text);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.demo-install .btn {
+  border: 0;
+  border-left: 1px solid var(--line);
+  min-height: 24px;
+}
 .kpi-strip {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

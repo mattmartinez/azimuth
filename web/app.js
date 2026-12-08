@@ -104,11 +104,18 @@
   let statusError = null;
   let intakeError = null;
 
-  let viewMode = 'family'; // 'family' | 'overview'
+  let viewMode = 'overview'; // 'overview' | 'family'
   let focusId = null;
   let selectedNode = null; // { kind: 'step'|'branch', id: string }
   let activeSubsystem = null; // optional group title filter in loadout bar
   let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' } | { kind: 'benchmarks' } | { kind: 'inbox' } | { kind: 'export' }
+  let demoBannerDismissed = (() => {
+    try {
+      return sessionStorage.getItem('azimuth_demo_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  })();
   let exportFormat = 'markdown'; // 'markdown' | 'recipe'
   let exportIncludeLinks = (() => {
     try {
@@ -247,6 +254,15 @@
   function isBadSource(src) {
     const st = String(src?.state || 'unknown').toLowerCase();
     return ['degraded', 'broken', 'quiet', 'needs_auth', 'error', 'stale'].includes(st) || Boolean(src?.last_error);
+  }
+
+  function isDemoMode() {
+    return Boolean(DATA?.snapshot?.demo);
+  }
+
+  function isOfflineSnapshot() {
+    const sources = STATUS?.sources || [];
+    return sources.length > 0 && sources.every((s) => String(s.state || '').toLowerCase() === 'skipped');
   }
 
   function healthLevel() {
@@ -586,8 +602,13 @@
     const hLvl = healthLevel();
     const okCnt = okSourceCount();
     const totSrc = (STATUS?.sources || []).length;
-    const hText = statusError ? 'STATUS ERR' : `SOURCES ${okCnt}/${totSrc}`;
-    const standbyOpen = viewMode === 'family' && standbys.some((f) => f.id === focusId);
+    const hText = statusError
+      ? 'STATUS ERR'
+      : isOfflineSnapshot()
+        ? 'OFFLINE SNAPSHOT'
+        : `SOURCES ${okCnt}/${totSrc}`;
+    const standbyHasDrift = standbys.some((f) => (f.config_drift || []).length > 0);
+    const standbyOpen = (viewMode === 'family' && standbys.some((f) => f.id === focusId)) || standbyHasDrift;
     const curFam = currentFamily();
     const activeLabel = viewMode === 'overview' ? 'Overview & Queue' : (curFam?.name || 'Models');
 
@@ -597,7 +618,7 @@
           <img class="brand-mark" src="azimuth-mark.svg" alt="Azimuth">
           <div class="brand-text">
             <strong>Azimuth</strong>
-            <small>Model lineage</small>
+            <small>${isDemoMode() ? 'Demo snapshot' : 'Model lineage'}</small>
           </div>
           <button type="button" class="btn mobile-menu-btn" data-action="toggle-mobile-menu" aria-expanded="${mobileMenuOpen}">
             ${mobileMenuOpen ? 'Close ×' : `${esc(activeLabel)} ▾`}
@@ -610,25 +631,28 @@
               <button type="button" class="rail-btn" data-action="overview" aria-pressed="${viewMode === 'overview'}">
                 <span class="digit">0</span>
                 <span class="nav-name">Overview &amp; Queue</span>
-                <span class="nav-meta">${benchCount > 0 ? `${benchCount} DEC` : untestedCount > 0 ? `${untestedCount} NEW` : `${DATA.counts?.queued || 0} ◇`}</span>
+                <span class="nav-meta">${benchCount > 0 ? `${benchCount} DEC` : untestedCount > 0 ? `${untestedCount} READY` : `${DATA.counts?.queued || 0} ◇`}</span>
               </button>
             </nav>
 
             <p class="rail-label">Active rig (${actives.length})</p>
             <nav aria-label="Active models">
               ${actives.map((f, idx) => {
+                const hasDrift = (f.config_drift || []).length > 0;
                 const bCount = (f.branches || []).filter((b) => b.state === 'testing' || b.state === 'queued').length;
                 const heroMeta = fmtHeroMeta(f.hero);
-                const meta = heroMeta
-                  ? heroMeta
-                  : bCount > 0
-                    ? `${bCount} ◇`
-                    : f.host_role === 'laptop' ? 'LAPTOP' : 'LIVE';
+                const meta = hasDrift
+                  ? 'DRIFT'
+                  : heroMeta
+                    ? heroMeta
+                    : bCount > 0
+                      ? `${bCount} ◇`
+                      : f.host_role === 'laptop' ? 'LAPTOP' : 'LIVE';
                 return `
                   <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
                     <span class="digit">${idx + 1}</span>
                     <span class="nav-name">${esc(f.name)}</span>
-                    <span class="nav-meta">${esc(meta)}</span>
+                    <span class="nav-meta ${hasDrift ? 'warn' : ''}">${esc(meta)}</span>
                   </button>
                 `;
               }).join('')}
@@ -642,12 +666,13 @@
                 </summary>
                 <nav aria-label="Standby models">
                   ${standbys.map((f) => {
+                    const hasDrift = (f.config_drift || []).length > 0;
                     const heroMeta = fmtHeroMeta(f.hero);
                     return `
                     <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
                       <span class="digit">·</span>
                       <span class="nav-name">${esc(f.name)}</span>
-                      <span class="nav-meta">${esc(heroMeta || 'STBY')}</span>
+                      <span class="nav-meta ${hasDrift ? 'warn' : ''}">${esc(hasDrift ? 'DRIFT' : (heroMeta || 'STBY'))}</span>
                     </button>
                   `;
                   }).join('')}
@@ -658,7 +683,6 @@
           <div class="rail-foot">
             <button type="button" class="rail-health ${hLvl !== 'ok' ? hLvl : ''}" data-action="open-health">
               <span>${hLvl === 'ok' ? '●' : '▲'} ${esc(hText)}</span>
-              <span>↗</span>
             </button>
           </div>
         </div>
@@ -671,7 +695,11 @@
     const lap = DATA.rig?.laptop || {};
     const pendingCnt = pendingIntakeCount();
     const prioCnt = priorityIntakeCount();
-    const inboxBtn = `<button type="button" class="btn ${prioCnt > 0 ? 'inbox-prio' : ''}" data-action="open-inbox">Inbox (${pendingCnt}) ↗</button>`;
+    const inboxBtn = `<button type="button" class="btn ${prioCnt > 0 ? 'inbox-prio' : ''}" data-action="open-inbox">Inbox (${pendingCnt})</button>`;
+    const demoPill = isDemoMode() ? '<span class="demo-pill" title="Interactive sample dataset">DEMO</span>' : '';
+    const ghCta = isDemoMode()
+      ? '<a class="btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">★ GitHub ↗</a>'
+      : '';
     if (viewMode === 'overview') {
       const rigSub = [
         ws.gpu,
@@ -682,11 +710,13 @@
       return `
         <header class="topbar">
           <h1>Overview &amp; Queue</h1>
+          ${demoPill}
           <span class="topbar-sub">/ ${esc(rigSub || 'Local LLM rig')}</span>
           <div class="topbar-actions">
             ${inboxBtn}
-            <button type="button" class="btn" data-action="open-benchmarks">Benchmarks ↗</button>
-            <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health ↗</button>
+            <button type="button" class="btn" data-action="open-benchmarks">Benchmarks</button>
+            <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health</button>
+            ${ghCta}
           </div>
         </header>
       `;
@@ -699,13 +729,15 @@
     return `
       <header class="topbar">
         <h1>${esc(fam.name)}</h1>
+        ${demoPill}
         <span class="topbar-sub">/ ${esc(fam.desc)} · ${fam.tier === 'active' ? 'ACTIVE' : 'STANDBY'}</span>
         <div class="topbar-actions">
           ${inboxBtn}
-          <button type="button" class="btn" data-action="open-export">Export ↗</button>
-          <button type="button" class="btn" data-action="open-spec">Full Spec (${totalKnobs}) ↗</button>
-          <button type="button" class="btn" data-action="open-benchmarks">Benchmarks ↗</button>
-          <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health ↗</button>
+          <button type="button" class="btn" data-action="open-export">Export</button>
+          <button type="button" class="btn" data-action="open-spec">Full Spec (${totalKnobs})</button>
+          <button type="button" class="btn" data-action="open-benchmarks">Benchmarks</button>
+          <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health</button>
+          ${ghCta}
         </div>
       </header>
     `;
@@ -973,7 +1005,7 @@
           <div class="tier-wire-bot origin"></div>
         </div>
         <div class="tier-main">
-          <div class="tnode compact origin">
+          <div class="tnode compact origin ${activeSubsystem ? (activeSubsystem === 'Model & weights' ? 'matched' : 'dimmed') : ''}">
             <div class="tnode-top">
               <span class="tnode-title">${rootLink}</span>
               <span class="tnode-right">
@@ -1006,6 +1038,10 @@
     const untestedCount = branches.filter((b) => b.state === 'queued').length;
     const hasAnyBranches = branches.length > 0;
     const famBench = [...(fam.benchmarks || [])].sort((a, b) => a.wall_s - b.wall_s);
+    const filterMatchCount = activeSubsystem
+      ? steps.filter((s) => (s.subsystems || []).includes(activeSubsystem)).length
+        + branches.filter((b) => ((b.subsystems && b.subsystems[0]) || groupForKnob(b.key)) === activeSubsystem).length
+      : 0;
 
     const summaryParts = [
       `${steps.length} kept step${steps.length === 1 ? '' : 's'}`,
@@ -1018,7 +1054,7 @@
       <section class="tree-pane" aria-label="Model lineage tree">
         <div class="pane-head">
           <div class="pane-title">Lineage Tree · ${esc(summaryParts)}</div>
-          ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} ×</button>` : ''}
+          ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} (${filterMatchCount} match${filterMatchCount === 1 ? '' : 'es'}) ×</button>` : ''}
         </div>
 
         ${hasAnyBranches ? `
@@ -1287,7 +1323,6 @@
         <div class="insp-top-action">
           <button type="button" class="btn primary" data-action="open-spec" data-step="${esc(item.id)}">
             <span>Inspect Full Snapshot @ R${String(stepIdx + 1).padStart(2, '0')}</span>
-            <span>↗</span>
           </button>
         </div>
       ` : ''}
@@ -1457,8 +1492,31 @@
     const rank = (b) => (b.state === 'testing' ? 2 : isUntestedRunnable(b) ? 1 : 0);
     allCandidates.sort((a, b) => rank(b.br) - rank(a.br));
 
+    const offline = isOfflineSnapshot();
+    const installCmd = 'go install github.com/mattmartinez/azimuth/cmd/azimuth@latest';
+    const demoBannerHtml = (isDemoMode() && !demoBannerDismissed) ? `
+      <section class="demo-banner" aria-label="About this demo">
+        <div class="demo-banner-copy">
+          <div class="demo-banner-head">
+            <span class="demo-pill">DEMO SNAPSHOT</span>
+            <h2>Track every change to your local LLM setup, with receipts.</h2>
+          </div>
+          <p>Sample workstation + laptop rig showing kept revisions, rejected dead ends, live config drift, and upstream release triage. Single static Go binary, zero accounts.</p>
+        </div>
+        <div class="demo-banner-actions">
+          <div class="demo-install">
+            <code>${esc(installCmd)}</code>
+            <button type="button" class="btn" data-action="copy-inbox-text" data-text="${esc(installCmd)}">Copy</button>
+          </div>
+          <a class="btn primary" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">★ Star on GitHub ↗</a>
+          <button type="button" class="btn" data-action="dismiss-demo" aria-label="Dismiss demo banner">Dismiss ×</button>
+        </div>
+      </section>
+    ` : '';
+
     return `
       <div class="overview-page">
+        ${demoBannerHtml}
         <section class="kpi-strip">
           <div class="kpi-tile">
             <span class="kpi-lbl">Active rig</span>
@@ -1487,8 +1545,8 @@
           </div>
           <div class="kpi-tile">
             <span class="kpi-lbl">Watchlist sources</span>
-            <span class="kpi-val ${hLvl === 'ok' ? '' : hLvl === 'warning' ? 'warn' : 'danger'}">${statusError ? 'ERR' : `${okCnt}/${totSrc}`}</span>
-            <span class="kpi-note">${esc(fmtTs(STATUS?.collector_last_run))}</span>
+            <span class="kpi-val ${offline ? '' : hLvl === 'ok' ? '' : hLvl === 'warning' ? 'warn' : 'danger'}">${statusError ? 'ERR' : offline ? `${totSrc} cfg` : `${okCnt}/${totSrc}`}</span>
+            <span class="kpi-note">${offline ? 'Offline snapshot' : esc(fmtTs(STATUS?.collector_last_run))}</span>
           </div>
         </section>
 
@@ -1611,6 +1669,12 @@
 
   function renderHealthModal() {
     const sources = STATUS?.sources || [];
+    const offline = isOfflineSnapshot();
+    const healthSummary = statusError
+      ? esc(statusError)
+      : offline
+        ? `Offline snapshot (polling disabled) · Snapshot compiled: ${esc(fmtTs(STATUS.collector_last_run))} · Intake pending: ${esc(STATUS.pending_intake_count ?? 0)}`
+        : `Overall: ${esc(STATUS.overall)} · Last run: ${esc(fmtTs(STATUS.collector_last_run))} · Intake pending: ${esc(STATUS.pending_intake_count ?? 0)}`;
     return `
       <div class="modal-back" data-action="close-backdrop">
         <section class="modal" role="dialog" aria-modal="true" aria-label="Collector health">
@@ -1618,9 +1682,7 @@
             <h2>Collector Health</h2>
             <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
-          <div class="modal-sub">
-            ${statusError ? esc(statusError) : `Overall: ${esc(STATUS.overall)} · Last run: ${esc(fmtTs(STATUS.collector_last_run))} · Intake pending: ${esc(STATUS.pending_intake_count ?? 0)}`}
-          </div>
+          <div class="modal-sub">${healthSummary}</div>
           <div class="modal-body">
             ${STATUS?.validation_error ? `<div class="insp-block-alert">VALIDATION ERROR (serving last good tree.json): ${esc(STATUS.validation_error)}</div>` : ''}
             <div class="health-grid">
@@ -1881,7 +1943,18 @@
       return { level: 'warn', label: 'CONFIG DRIFT', detail: fam.config_drift.join('; '), familyName: fam.name };
     }
     if ((DATA?.counts?.config_drifts || 0) > 0) {
-      return { level: 'warn', label: 'CONFIG DRIFT', detail: `${DATA.counts.config_drifts} live config mismatch${DATA.counts.config_drifts === 1 ? '' : 'es'} across active families` };
+      const drifted = (DATA?.families || []).filter((f) => (f.config_drift || []).length > 0);
+      const first = drifted[0];
+      const detail = drifted.length === 1 && first
+        ? `${first.name}: ${first.config_drift.join('; ')}`
+        : `${DATA.counts.config_drifts} live config mismatch${DATA.counts.config_drifts === 1 ? '' : 'es'} across ${drifted.length} model${drifted.length === 1 ? '' : 's'}`;
+      return {
+        level: 'warn',
+        label: 'CONFIG DRIFT',
+        detail,
+        familyId: first ? first.id : '',
+        familyName: first ? first.name : '',
+      };
     }
     return null;
   }
@@ -1904,8 +1977,8 @@
         <span class="status-right">
           <span class="status-motto">EVERYTHING IS A HYPOTHESIS.</span>
           <a class="status-btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">GITHUB ↗</a>
-          <button type="button" class="status-btn status-bench-btn" data-action="open-benchmarks">BENCHMARKS ↗</button>
-          <button type="button" class="status-btn" data-action="open-health">HEALTH ↗</button>
+          <button type="button" class="status-btn status-bench-btn" data-action="open-benchmarks">BENCHMARKS</button>
+          <button type="button" class="status-btn" data-action="open-health">HEALTH</button>
         </span>
       </footer>
     `;
@@ -2194,14 +2267,14 @@
     const text = currentExportContent(fam);
     const isMd = exportFormat !== 'recipe';
     return `
-      <div class="modal-backdrop" data-action="close-backdrop">
-        <div class="modal" role="dialog" aria-modal="true" aria-label="Export ${esc(fam.name)}">
+      <div class="modal-back" data-action="close-backdrop">
+        <section class="modal" role="dialog" aria-modal="true" aria-label="Export ${esc(fam.name)}">
           <div class="modal-head">
-            <div class="modal-title-wrap">
-              <h2>Export · ${esc(fam.name)}</h2>
-              <span class="modal-sub">One-click shareable tuning receipt (matches <code>azimuth export</code>, generated locally in your browser)</span>
-            </div>
-            <button type="button" class="btn" data-action="close-modal">Esc / Close ×</button>
+            <h2>Export · ${esc(fam.name)}</h2>
+            <button type="button" class="btn" data-action="close-modal">Close ×</button>
+          </div>
+          <div class="modal-sub">
+            One-click shareable tuning receipt (matches <code>azimuth export</code>, generated locally in your browser)
           </div>
           <div class="modal-body">
             <div class="export-toolbar">
@@ -2222,7 +2295,7 @@
             </div>
             <pre class="export-preview">${esc(text)}</pre>
           </div>
-        </div>
+        </section>
       </div>
     `;
   }
@@ -2294,8 +2367,8 @@
     const alarm = activeAlarmState(viewMode === 'family' ? fam : null);
     const alarmAction = alarm
       ? (alarm.level === 'danger'
-        ? '<button type="button" class="btn" data-action="open-health">Health ↗</button>'
-        : `<button type="button" class="btn" data-action="copy-reconcile" data-detail="${esc(alarm.detail)}" data-family-name="${esc(alarm.familyName || '')}">Copy reconcile prompt</button>`)
+        ? '<button type="button" class="btn" data-action="open-health">Health</button>'
+        : `<span class="alarm-actions">${alarm.familyId && viewMode === 'overview' ? `<button type="button" class="btn" data-action="choose" data-id="${esc(alarm.familyId)}">Inspect ${esc(alarm.familyName || 'drift')}</button>` : ''}<button type="button" class="btn" data-action="copy-reconcile" data-detail="${esc(alarm.detail)}" data-family-name="${esc(alarm.familyName || '')}">Copy reconcile prompt</button></span>`)
       : '';
     const alarmHtml = alarm
       ? `<div class="impact-banner ${esc(alarm.level)}" role="alert">
@@ -2414,14 +2487,18 @@
     const pendingCnt = pendingIntakeCount();
     const prioCnt = priorityIntakeCount();
     document.querySelectorAll('[data-action="open-inbox"]').forEach((el) => {
-      el.textContent = `Inbox (${pendingCnt}) ↗`;
+      el.textContent = `Inbox (${pendingCnt})`;
       el.classList.toggle('inbox-prio', prioCnt > 0);
     });
 
     const hLvl = healthLevel();
     const okCnt = okSourceCount();
     const totSrc = (STATUS?.sources || []).length;
-    const hText = statusError ? 'STATUS ERR' : `SOURCES ${okCnt}/${totSrc}`;
+    const hText = statusError
+      ? 'STATUS ERR'
+      : isOfflineSnapshot()
+        ? 'OFFLINE SNAPSHOT'
+        : `SOURCES ${okCnt}/${totSrc}`;
     const railHealth = $('.rail-health');
     if (railHealth) {
       railHealth.className = `rail-health ${hLvl !== 'ok' ? hLvl : ''}`;
@@ -2729,6 +2806,14 @@
       const famName = btn.dataset.familyName ? ` for ${btn.dataset.familyName}` : '';
       const prompt = `Reconcile Azimuth${famName}: inspect my running local LLM config, compare it against my Azimuth lineage.yaml, resolve this drift (${detail}), and ask me why for any undocumented change before logging a new step.`;
       copyTextWithFeedback(btn, prompt);
+    } else if (action === 'dismiss-demo') {
+      demoBannerDismissed = true;
+      try {
+        sessionStorage.setItem('azimuth_demo_banner_dismissed', '1');
+      } catch {
+        // Ignore in restricted sandbox contexts.
+      }
+      render();
     } else if (action === 'close-modal') {
       openModal = null;
       renderOverlay();

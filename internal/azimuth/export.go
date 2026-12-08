@@ -145,10 +145,21 @@ func ExportSite(opts ExportSiteOptions) (*ExportSiteResult, error) {
 	}
 	defer os.RemoveAll(tmpDir)
 
+	statePath := filepath.Join(tmpDir, "state.json")
+	for _, cand := range []string{
+		filepath.Join(resolvedCfg, ".state", "azimuth-state.json"),
+		filepath.Join(resolvedCfg, "demo-state.json"),
+	} {
+		if existingState, rerr := os.ReadFile(cand); rerr == nil && len(existingState) > 0 {
+			_ = os.WriteFile(statePath, existingState, 0o600)
+			break
+		}
+	}
+
 	rc, compiled, err := RunCollector(CompileOptions{
 		RepoRoot:    resolvedRepo,
 		ConfigDir:   resolvedCfg,
-		StatePath:   filepath.Join(tmpDir, "state.json"),
+		StatePath:   statePath,
 		OutDir:      filepath.Join(outDir, "api"),
 		SkipNetwork: true,
 		Strict:      true,

@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "sources": {
+    "gh_llamacpp_releases": {
+      "source_id": "gh_llamacpp_releases",
+      "kind": "github_releases",
+      "target": "ggml-org/llama.cpp",
+      "consecutive_failures": 0,
+      "state": "skipped"
+    },
+    "gh_ninfer_prs": {
+      "source_id": "gh_ninfer_prs",
+      "kind": "github_prs",
+      "target": "iamwavecut/ninfer-all",
+      "consecutive_failures": 0,
+      "state": "skipped"
+    },
+    "gh_ninfer_tags": {
+      "source_id": "gh_ninfer_tags",
+      "kind": "github_tags",
+      "target": "iamwavecut/ninfer-all",
+      "consecutive_failures": 0,
+      "state": "skipped"
+    },
+    "hf_prismml": {
+      "source_id": "hf_prismml",
+      "kind": "hf_orgs",
+      "target": "prism-ml",
+      "consecutive_failures": 0,
+      "state": "skipped"
+    },
+    "hf_qwen": {
+      "source_id": "hf_qwen",
+      "kind": "hf_orgs",
+      "target": "Qwen",
+      "consecutive_failures": 0,
+      "state": "skipped"
+    }
+  },
+  "items": {
+    "demo:ninfer:2026-12-05.4": {
+      "item_id": "demo:ninfer:2026-12-05.4",
+      "source_id": "gh_ninfer_tags",
+      "kind": "github_tags",
+      "title": "iamwavecut/ninfer-all tag 2026-12-05.4 (SM120a Blackwell + DFlash2 + lookup-ngram)",
+      "url": "https://github.com/iamwavecut/ninfer-all/releases/tag/2026-12-05.4",
+      "published_at": "2026-12-05T18:10:00Z",
+      "summary": "Adds 7-draft context lookup-ngram alongside MTP=3, DFlash2 drafter support, and SM120a Blackwell kernel speedups.",
+      "priority_hits": ["sm120", "blackwell", "dflash2"],
+      "first_seen": "2026-12-05T18:15:00Z",
+      "triaged": false
+    },
+    "demo:ninfer:pr-634": {
+      "item_id": "demo:ninfer:pr-634",
+      "source_id": "gh_ninfer_prs",
+      "kind": "github_prs",
+      "title": "PR #634: Add --loop-adapter recurrent depth support for Qwen4-35B-A3B",
+      "url": "https://github.com/iamwavecut/ninfer-all/pull/634",
+      "published_at": "2026-12-05T14:20:00Z",
+      "summary": "Enables T=3 recurrent-depth loop overlays (layers 12-27) on Qwen4-35B-A3B with frozen base weights and adaptive GPU expert cache.",
+      "priority_hits": ["qwen4", "loop-adapter", "looped"],
+      "first_seen": "2026-12-05T14:30:00Z",
+      "triaged": false
+    },
+    "demo:llamacpp:sm120": {
+      "item_id": "demo:llamacpp:sm120",
+      "source_id": "gh_llamacpp_releases",
+      "kind": "github_releases",
+      "title": "ggml-org/llama.cpp release: Blackwell SM120 MoE MMQ & Qwen4 KV quantization fixes",
+      "url": "https://github.com/ggml-org/llama.cpp/releases",
+      "published_at": "2026-12-05T09:45:00Z",
+      "summary": "Improves quantized MoE routing kernels on SM120 GPUs and fixes edge cases in mixed KV cache quantization.",
+      "priority_hits": ["sm120", "blackwell", "qwen4"],
+      "first_seen": "2026-12-05T10:00:00Z",
+      "triaged": false
+    },
+    "demo:prismml:bonsai25": {
+      "item_id": "demo:prismml:bonsai25",
+      "source_id": "hf_prismml",
+      "kind": "hf_orgs",
+      "title": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF metadata & quant card refresh",
+      "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+      "published_at": "2026-12-04T21:00:00Z",
+      "summary": "Updated PQ2_0 model card with 256K rk8v4 VRAM sizing notes for 16 GB consumer GPUs.",
+      "priority_hits": [],
+      "first_seen": "2026-12-04T21:15:00Z",
+      "triaged": false
+    }
+  },
+  "hf_models": {}
+}
