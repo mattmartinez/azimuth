@@ -428,6 +428,66 @@ img { display: block; }
   color: var(--muted);
 }
 
+/* Collapsible Earlier History Accordion Row */
+.pane-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tier-socket.fold {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  color: var(--muted);
+  background: var(--bg);
+}
+.history-fold-btn {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px dashed var(--line-strong);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--muted);
+  text-align: left;
+  transition: background 80ms linear, border-color 80ms linear, color 80ms linear;
+}
+.history-fold-btn:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.history-fold-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.history-fold-title {
+  font-size: 11px;
+  color: var(--text);
+  letter-spacing: .04em;
+}
+.history-fold-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--quiet);
+}
+.history-fold-cta {
+  flex: none;
+  font-size: 10px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
 /* Main Revision Node Cell */
 .tier-main {
   min-width: 0;

@@ -134,6 +134,9 @@
   let mobileMenuOpen = false; // collapsible model rail on <=820px viewports
   let showKnobHelp = false; // progressive disclosure toggle for knob explanations (Inspector + Full Spec)
   const openInspSections = new Set(); // remember opened <details data-sec="..."> across selections
+  const expandedHistoryFamilies = new Set(); // families whose earlier-steps accordion is expanded
+  const HISTORY_FOLD_THRESHOLD = 5; // auto-fold earlier steps when a family has more than 5 kept steps
+  const HISTORY_RECENT_VISIBLE = 2; // keep the newest N steps visible when folded
 
   const $ = (sel) => document.querySelector(sel);
 
@@ -1050,14 +1053,124 @@
       prunedCount ? `${prunedCount} rejected` : null,
     ].filter(Boolean).join(' · ');
 
+    // Compute how many leading steps can fold into the inline history accordion.
+    // Never fold if <= HISTORY_FOLD_THRESHOLD steps, or if a step is live/testing/planned
+    // or carries an active testing/queued branch.
+    let foldCutoff = 0;
+    if (steps.length > HISTORY_FOLD_THRESHOLD) {
+      const candidateCut = steps.length - HISTORY_RECENT_VISIBLE;
+      let safeCut = 0;
+      for (let i = 0; i < candidateCut; i++) {
+        const s = steps[i];
+        const attached = byParent.get(s.id) || [];
+        const hasPendingBranch = attached.some((b) => b.state === 'testing' || b.state === 'queued');
+        if (s.state === 'live' || s.state === 'testing' || s.state === 'planned' || hasPendingBranch) {
+          break;
+        }
+        safeCut = i + 1;
+      }
+      if (safeCut >= 2) {
+        foldCutoff = safeCut;
+      }
+    }
+
+    const selInFolded = foldCutoff > 0 && sel && steps.slice(0, foldCutoff).some((s) => {
+      if (sel.kind === 'step' && sel.id === s.id) return true;
+      if (sel.kind === 'branch') {
+        return (byParent.get(s.id) || []).some((b) => b.id === sel.id);
+      }
+      return false;
+    });
+    const historyExpanded = foldCutoff === 0
+      || expandedHistoryFamilies.has(fam.id)
+      || Boolean(activeSubsystem)
+      || Boolean(selInFolded);
+
+    const visibleSteps = historyExpanded ? steps : steps.slice(foldCutoff);
+    const visibleHasBranches = visibleSteps.some((s) => (byParent.get(s.id) || []).length > 0);
+
+    const renderStepRow = (s, idx) => {
+      const attached = byParent.get(s.id) || [];
+      const isSel = sel && sel.kind === 'step' && sel.id === s.id;
+      return `
+        <div class="tier-row ${visibleHasBranches ? '' : 'no-branches'}" data-step-id="${esc(s.id)}">
+          <div class="tier-rail">
+            <div class="tier-wire-top"></div>
+            <div class="tier-socket ${s.state === 'live' ? 'live' : ''} ${isSel ? 'selected' : ''}" data-socket-step="${esc(s.id)}">${String(idx + 1).padStart(2, '0')}</div>
+            <div class="tier-wire-bot"></div>
+          </div>
+          <div class="tier-main">
+            ${renderMainNode(fam, s, idx, Boolean(isSel))}
+          </div>
+          ${visibleHasBranches ? `
+            <div class="tier-branches">
+              ${attached.map((b, bIdx) => renderBranchNode(b, Boolean(sel && sel.kind === 'branch' && sel.id === b.id), bIdx < attached.length - 1)).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    };
+
+    let foldRowHtml = '';
+    if (foldCutoff > 0 && !historyExpanded) {
+      const foldedSteps = steps.slice(0, foldCutoff);
+      const foldedPruned = foldedSteps.reduce(
+        (acc, s) => acc + (byParent.get(s.id) || []).filter((b) => b.state === 'pruned').length,
+        0
+      );
+      const foldedWalls = foldedSteps
+        .map((s) => (typeof s.wall_s === 'number' && s.wall_s > 0 ? s.wall_s : null))
+        .filter((v) => v !== null);
+      const wallSpan = foldedWalls.length >= 2
+        ? `${fmtNum(foldedWalls[0], 1)} s → ${fmtNum(foldedWalls[foldedWalls.length - 1], 1)} s`
+        : foldedWalls.length === 1
+          ? `${fmtNum(foldedWalls[0], 1)} s`
+          : null;
+      const metaChips = [
+        `R01–R${String(foldCutoff).padStart(2, '0')}`,
+        foldedPruned ? `${foldedPruned} rejected` : null,
+        wallSpan,
+      ].filter(Boolean);
+      foldRowHtml = `
+        <div class="tier-row fold-row ${visibleHasBranches ? '' : 'no-branches'}">
+          <div class="tier-rail">
+            <div class="tier-wire-top"></div>
+            <div class="tier-socket fold" aria-hidden="true">··</div>
+            <div class="tier-wire-bot"></div>
+          </div>
+          <div class="tier-main">
+            <button type="button" class="history-fold-btn" data-action="toggle-history" data-family="${esc(fam.id)}" aria-expanded="false">
+              <span class="history-fold-left">
+                <span class="history-fold-title">▸ ${foldCutoff} earlier steps</span>
+                <span class="history-fold-meta">${metaChips.map((c) => `<span>${esc(c)}</span>`).join('<span class="sep">·</span>')}</span>
+              </span>
+              <span class="history-fold-cta">Expand ▾</span>
+            </button>
+          </div>
+          ${visibleHasBranches ? '<div class="tier-branches"></div>' : ''}
+        </div>
+      `;
+    }
+
+    const visibleStepRowsHtml = historyExpanded
+      ? steps.map((s, idx) => renderStepRow(s, idx)).join('')
+      : `${foldRowHtml}${steps.slice(foldCutoff).map((s, offset) => renderStepRow(s, foldCutoff + offset)).join('')}`;
+
+    const historyToggleBtn = foldCutoff > 0 && !activeSubsystem
+      ? `<button type="button" class="btn" data-action="toggle-history" data-family="${esc(fam.id)}" aria-expanded="${historyExpanded}">${historyExpanded ? `Collapse R01–R${String(foldCutoff).padStart(2, '0')} ▴` : `Show all (${steps.length}) ▾`}</button>`
+      : '';
+
     return `
       <section class="tree-pane" aria-label="Model lineage tree">
         <div class="pane-head">
           <div class="pane-title">Lineage Tree · ${esc(summaryParts)}</div>
-          ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} (${filterMatchCount} match${filterMatchCount === 1 ? '' : 'es'}) ×</button>` : ''}
+          <div class="pane-head-actions">
+            ${historyToggleBtn}
+            ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} (${filterMatchCount} match${filterMatchCount === 1 ? '' : 'es'}) ×</button>` : ''}
+          </div>
         </div>
 
-        ${hasAnyBranches ? `
+        ${visibleHasBranches ? `
           <div class="tree-col-guide" aria-hidden="true">
             <span></span>
             <span>KEPT HISTORY (HOW THIS BUILD EVOLVED)</span>
@@ -1066,28 +1179,8 @@
         ` : ''}
 
         <div class="lineage-tree">
-          ${renderUpstreamOriginRow(fam, hasAnyBranches)}
-          ${steps.map((s, idx) => {
-            const attached = byParent.get(s.id) || [];
-            const isSel = sel && sel.kind === 'step' && sel.id === s.id;
-            return `
-              <div class="tier-row ${hasAnyBranches ? '' : 'no-branches'}" data-step-id="${esc(s.id)}">
-                <div class="tier-rail">
-                  <div class="tier-wire-top"></div>
-                  <div class="tier-socket ${s.state === 'live' ? 'live' : ''} ${isSel ? 'selected' : ''}" data-socket-step="${esc(s.id)}">${String(idx + 1).padStart(2, '0')}</div>
-                  <div class="tier-wire-bot"></div>
-                </div>
-                <div class="tier-main">
-                  ${renderMainNode(fam, s, idx, Boolean(isSel))}
-                </div>
-                ${hasAnyBranches ? `
-                  <div class="tier-branches">
-                    ${attached.map((b, bIdx) => renderBranchNode(b, Boolean(sel && sel.kind === 'branch' && sel.id === b.id), bIdx < attached.length - 1)).join('')}
-                  </div>
-                ` : ''}
-              </div>
-            `;
-          }).join('')}
+          ${renderUpstreamOriginRow(fam, visibleHasBranches)}
+          ${visibleStepRowsHtml}
         </div>
 
         ${famBench.length >= 2 ? renderBenchmarkChart(famBench, `${fam.name}: Measured Workbench Runs`, 'family') : ''}
@@ -2691,8 +2784,39 @@
     } else if (action === 'select-node') {
       selectedNode = { kind: btn.dataset.kind, id: btn.dataset.id };
       if (isNarrowViewport()) drawerOpen = true;
-      updateSelectionInPlace();
+      const inTree = Boolean($(`.lineage-tree [data-action="select-node"][data-kind="${cssEsc(selectedNode.kind)}"][data-id="${cssEsc(selectedNode.id)}"]`));
+      if (!inTree && focusId) {
+        expandedHistoryFamilies.add(focusId);
+        render();
+        scrollAndFlashSelectedNode();
+      } else {
+        updateSelectionInPlace();
+      }
       syncRouteHash();
+    } else if (action === 'toggle-history') {
+      const fid = btn.dataset.family || focusId;
+      if (fid) {
+        const isExpanded = btn.getAttribute('aria-expanded') === 'true';
+        if (isExpanded) {
+          expandedHistoryFamilies.delete(fid);
+          // If the currently selected node would be folded away, snap selection back to the live (or newest) step.
+          const fam = currentFamily();
+          const steps = (fam && fam.steps) || [];
+          if (fam && selectedNode && steps.length > HISTORY_FOLD_THRESHOLD) {
+            const cut = steps.length - HISTORY_RECENT_VISIBLE;
+            const fallbackStep = liveStepOf(fam) || steps[steps.length - 1];
+            const inFolded = steps.slice(0, cut).some((s) => s.id === selectedNode.id)
+              || (selectedNode.kind === 'branch' && (fam.branches || []).some((b) => b.id === selectedNode.id && steps.slice(0, cut).some((s) => s.id === b.parent)));
+            if (inFolded && fallbackStep) {
+              selectedNode = { kind: 'step', id: fallbackStep.id };
+            }
+          }
+        } else {
+          expandedHistoryFamilies.add(fid);
+        }
+        render({ preserveScroll: true });
+        syncRouteHash();
+      }
     } else if (action === 'jump-node') {
       viewMode = 'family';
       focusId = btn.dataset.family;
