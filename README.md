@@ -7,7 +7,9 @@
 
 **Everything is a hypothesis.**
 
-Azimuth is a local-first model lineage dashboard and experiment tracker for running local LLMs. It tracks what you're running, what changed at each step, what you already tested and rejected, and watches GitHub and Hugging Face for updates that fit your hardware. Ships as a single static Go binary with zero runtime dependencies. **[Try the live demo (example snapshot) ->](https://mattmartinez.github.io/azimuth/)**
+Azimuth is a local-first model lineage dashboard and experiment tracker for running local LLMs. It tracks what you're running, what changed at each step, what you already tested and rejected, and watches GitHub and Hugging Face for updates that fit your hardware. Ships as a single static Go binary with zero runtime dependencies.
+
+### [Try the live demo (example snapshot) ->](https://mattmartinez.github.io/azimuth/)
 
 <p align="center">
   <img src="assets/azimuth-preview-desktop.png" alt="Azimuth UI preview" width="100%">
