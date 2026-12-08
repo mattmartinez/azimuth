@@ -435,10 +435,20 @@ img { display: block; }
   gap: 6px;
   flex-wrap: wrap;
 }
+.history-head-toggle {
+  min-width: 148px;
+  justify-content: center;
+  text-align: center;
+}
 .tier-socket.fold {
   border-style: dashed;
   border-color: var(--line-strong);
   color: var(--muted);
+  background: var(--bg);
+}
+.tier-socket.fold.selected {
+  border-color: var(--accent);
+  color: var(--accent);
   background: var(--bg);
 }
 .history-fold-btn {
@@ -455,6 +465,10 @@ img { display: block; }
   text-align: left;
   transition: background 80ms linear, border-color 80ms linear, color 80ms linear;
 }
+.history-fold-btn.has-selected {
+  border-color: var(--accent);
+  background: rgba(255, 102, 26, 0.05);
+}
 .history-fold-btn:hover {
   background: var(--hover);
   border-color: var(--accent);
@@ -466,6 +480,12 @@ img { display: block; }
   flex-wrap: wrap;
   gap: 4px 10px;
   min-width: 0;
+}
+.history-fold-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
 }
 .history-fold-title {
   font-size: 11px;
@@ -480,12 +500,73 @@ img { display: block; }
   font-size: 10px;
   color: var(--quiet);
 }
+.history-fold-sel {
+  font-size: 10px;
+  letter-spacing: .06em;
+  color: var(--accent);
+  padding: 1px 5px;
+  border: 1px solid var(--accent);
+  background: rgba(255, 102, 26, 0.09);
+}
+.history-fold-spark {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+.history-fold-spark polyline {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.history-fold-spark circle {
+  fill: var(--green);
+}
+.history-fold-btn:hover .history-fold-spark polyline {
+  stroke: var(--accent);
+}
 .history-fold-cta {
   flex: none;
   font-size: 10px;
   letter-spacing: .12em;
   text-transform: uppercase;
   color: var(--accent);
+}
+.branch-item.fold-ghost {
+  align-items: stretch;
+}
+.branch-item.fold-ghost .branch-rail::before {
+  top: 17px;
+  border-top-style: dashed;
+  border-top-color: var(--line);
+}
+.history-ghost-card {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px dashed var(--line);
+  background: rgba(255, 255, 255, 0.015);
+  color: var(--quiet);
+  font-size: 10px;
+  letter-spacing: .04em;
+  text-align: left;
+  transition: background 80ms linear, border-color 80ms linear, color 80ms linear;
+}
+.history-ghost-card:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.history-ghost-count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Main Revision Node Cell */
@@ -628,6 +709,20 @@ img { display: block; }
   color: var(--muted);
   white-space: nowrap;
 }
+.tnode-reason {
+  flex: none;
+  padding: 0 5px;
+  font-size: 9px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  white-space: nowrap;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .tnode-tag.live { background: var(--green-dim); border-color: var(--green); color: var(--green); }
 .tnode-tag.benchmarked { background: var(--accent-ink); border-color: var(--accent-ink); color: var(--warn); }
 .tnode-tag.untested { border-color: var(--line-strong); color: var(--muted); }
@@ -734,6 +829,23 @@ img { display: block; }
 .bar-fill.queued { fill: var(--warn); }
 .chart-val { text-align: right; font-size: 11px; color: var(--text); white-space: nowrap; }
 .chart-val .cta { color: var(--accent); margin-left: 6px; font-size: 10px; }
+.chart-toggle-btn {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px dashed var(--line);
+  background: rgba(255, 255, 255, 0.015);
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  text-align: center;
+  transition: background 80ms linear, border-color 80ms linear, color 80ms linear;
+}
+.chart-toggle-btn:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
 
 /* ---- Right Pinned Node Inspector (Slide-over Drawer on <=1120px) ---- */
 .drawer-backdrop { display: none; }

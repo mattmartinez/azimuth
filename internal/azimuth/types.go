@@ -178,6 +178,7 @@ type CompiledStep struct {
 	RunIDs          []string            `json:"run_ids"`
 	RunResults      []CompiledRunResult `json:"run_results"`
 	WallS           *float64            `json:"wall_s"`
+	KeptReason      *string             `json:"kept_reason,omitempty"`
 	Why             string              `json:"why"`
 	Evidence        []EvidenceLink      `json:"evidence"`
 	ThreadURL       *string             `json:"thread_url"`

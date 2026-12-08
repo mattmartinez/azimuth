@@ -1516,6 +1516,7 @@ func compileFamily(
 			RunIDs:          stepRunIDs,
 			RunResults:      stepRunResults,
 			WallS:           wallS,
+			KeptReason:      optionalStringPtr(step["kept_reason"]),
 			Why:             asString(step["why"]),
 			Evidence:        evidence,
 			ThreadURL:       optionalStringPtr(step["thread_url"]),

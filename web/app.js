@@ -134,9 +134,42 @@
   let mobileMenuOpen = false; // collapsible model rail on <=820px viewports
   let showKnobHelp = false; // progressive disclosure toggle for knob explanations (Inspector + Full Spec)
   const openInspSections = new Set(); // remember opened <details data-sec="..."> across selections
-  const expandedHistoryFamilies = new Set(); // families whose earlier-steps accordion is expanded
-  const HISTORY_FOLD_THRESHOLD = 5; // auto-fold earlier steps when a family has more than 5 kept steps
-  const HISTORY_RECENT_VISIBLE = 2; // keep the newest N steps visible when folded
+  const HISTORY_STORAGE_KEY = 'azimuth:history-expanded';
+  const HISTORY_FOLD_THRESHOLD = 5; // auto-fold middle steps when a family has more than 5 kept steps
+  const HISTORY_HEAD_VISIBLE = 1; // keep R01 baseline visible at the top
+  const HISTORY_RECENT_VISIBLE = 2; // keep the newest N steps visible at the bottom
+  const CHART_VISIBLE_LIMIT = 8; // cap workbench chart to top N fastest (+ LIVE & R01 always pinned)
+
+  function loadExpandedHistory() {
+    const out = new Set();
+    try {
+      const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (!raw) return out;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        Object.keys(parsed).forEach((k) => {
+          if (parsed[k] === true) out.add(k);
+        });
+      }
+    } catch {
+      // Ignore storage errors in restricted or private browsing contexts.
+    }
+    return out;
+  }
+
+  function persistExpandedHistory() {
+    try {
+      const obj = {};
+      expandedHistoryFamilies.forEach((k) => { obj[k] = true; });
+      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  const expandedHistoryFamilies = loadExpandedHistory(); // persisted per-family user preference
+  const autoExpandedFamilies = new Set(); // transient auto-expand for permalinks / chart clicks
+  const expandedBenchCharts = new Set(); // families whose workbench bar chart shows all runs
 
   const $ = (sel) => document.querySelector(sel);
 
@@ -531,11 +564,12 @@
     // Inline code ticks and markdown bold first
     html = html.replace(/`([^`]+)`/g, '<code class="why-code">$1</code>');
     html = html.replace(/\*\*([^*]+)\*\*/g, '<strong class="why-hi">$1</strong>');
-    // Highlight key metrics/numbers only in plain text segments (never inside HTML tags)
-    const tokenRe = /(\$\d+(?:\.\d+)?|\b\d+m\d+s\b|[+-]\d+(?:\.\d+)?%|\b\d+(?:\.\d+)?%|\b\d+\/\d+\b|\b\d+(?:,\d+)*(?:\.\d+)?\s?(?:tok\/s|GiB|MiB|GB|MB|ms|s)\b|\b\d+(?:\.\d+)?[x×]\b|\bKL[= ]\d+(?:\.\d+)?\b|#[0-9]{2,5}\b)/g;
+    // Highlight key metrics/numbers only in plain text segments (never inside HTML tags or numeric entities like &#39;)
+    const tokenRe = /(&#?\w+;|\$\d+(?:\.\d+)?|\b\d+m\d+s\b|[+-]\d+(?:\.\d+)?%|\b\d+(?:\.\d+)?%|\b\d+\/\d+\b|\b\d+(?:,\d+)*(?:\.\d+)?\s?(?:tok\/s|GiB|MiB|GB|MB|ms|s)\b|\b\d+(?:\.\d+)?[x×]\b|\bKL[= ]\d+(?:\.\d+)?\b|#[0-9]{2,5}\b)/g;
     return html.split(/(<[^>]+>)/g).map((part) => {
       if (!part || part.startsWith('<')) return part;
       return part.replace(tokenRe, (m) => {
+        if (m.startsWith('&')) return m;
         if (m.startsWith('#')) return `<span class="why-ref">${m}</span>`;
         if (m.startsWith('+') || m.startsWith('-')) return `<span class="why-delta">${m}</span>`;
         return `<span class="why-num">${m}</span>`;
@@ -872,7 +906,10 @@
             <span class="tnode-tag ${step.state === 'live' ? 'live' : step.state === 'planned' ? 'untested' : step.state === 'testing' ? 'benchmarked' : ''}">${step.state === 'live' ? 'LIVE ◆' : step.state === 'planned' ? 'PLANNED' : step.state === 'testing' ? 'TESTING' : 'KEPT'}</span>
           </span>
         </div>
-        <div class="tnode-chips">${chipsHtml}</div>
+        <div class="tnode-chips">
+          ${step.kept_reason ? `<span class="tnode-reason" title="Why kept: ${esc(step.kept_reason)}">${esc(step.kept_reason)}</span>` : ''}
+          ${chipsHtml}
+        </div>
       </button>
     `;
   }
@@ -904,9 +941,31 @@
     `;
   }
 
-  function renderBenchmarkChart(rows, title) {
+  function renderBenchmarkChart(rows, title, fam) {
     if (!rows || !rows.length) return '';
     const maxWall = Math.max(...rows.map((r) => Number(r.wall_s) || 0), 1);
+    const chartKey = fam ? fam.id : title;
+    const baselineId = fam && fam.steps && fam.steps[0] ? fam.steps[0].id : null;
+    const rowKey = (r) => `${r.kind}:${r.id}`;
+    const isExpanded = expandedBenchCharts.has(chartKey) || rows.length <= CHART_VISIBLE_LIMIT;
+
+    let visibleRows = rows;
+    if (!isExpanded) {
+      const keep = new Set(rows.slice(0, CHART_VISIBLE_LIMIT).map(rowKey));
+      const liveRow = rows.find((r) => r.state === 'live');
+      if (liveRow) keep.add(rowKey(liveRow));
+      if (baselineId) {
+        const baseRow = rows.find((r) => r.kind === 'step' && r.id === baselineId);
+        if (baseRow) keep.add(rowKey(baseRow));
+      }
+      if (selectedNode) {
+        const selRow = rows.find((r) => r.kind === selectedNode.kind && r.id === selectedNode.id);
+        if (selRow) keep.add(rowKey(selRow));
+      }
+      visibleRows = rows.filter((r) => keep.has(rowKey(r)));
+    }
+    const hiddenCount = rows.length - visibleRows.length;
+    const showToggle = rows.length > CHART_VISIBLE_LIMIT && (isExpanded || hiddenCount > 0);
 
     return `
       <section class="chart-block">
@@ -915,7 +974,7 @@
           <span>LOWER WALL-CLOCK = FASTER · CLICK ANY BAR</span>
         </div>
         <div class="chart-list">
-          ${rows.map((r) => {
+          ${visibleRows.map((r) => {
             const w = Math.max(8, Math.round((Number(r.wall_s) / maxWall) * 320));
             const passParts = String(r.pass_rate || '').split('/');
             const isPartialPass = passParts.length === 2 && Number(passParts[0]) < Number(passParts[1]);
@@ -927,6 +986,7 @@
                   ? 'live'
                   : 'sup';
             const pressed = selectedNode && selectedNode.id === r.id && selectedNode.kind === r.kind;
+            const isBaseline = Boolean(baselineId && r.kind === 'step' && r.id === baselineId);
             const subTag = r.state === 'pruned'
               ? 'REJECTED'
               : isPartialPass
@@ -935,7 +995,9 @@
                   ? 'LIVE'
                   : r.state === 'testing'
                     ? 'BENCHMARKED'
-                    : '';
+                    : isBaseline
+                      ? 'R01'
+                      : '';
             return `
               <button type="button" class="chart-row"
                 data-action="select-node"
@@ -953,6 +1015,11 @@
             `;
           }).join('')}
         </div>
+        ${showToggle ? `
+          <button type="button" class="chart-toggle-btn" data-action="toggle-chart" data-chart-key="${esc(chartKey)}" aria-expanded="${isExpanded}">
+            ${isExpanded ? `Show top ${CHART_VISIBLE_LIMIT} ▴` : `Show all ${rows.length} runs (${hiddenCount} more) ▾`}
+          </button>
+        ` : ''}
       </section>
     `;
   }
@@ -1023,6 +1090,72 @@
     `;
   }
 
+  function computeHistoryFold(fam, byParent) {
+    const steps = (fam && fam.steps) || [];
+    if (steps.length <= HISTORY_FOLD_THRESHOLD) return { start: 0, end: 0 };
+    const start = HISTORY_HEAD_VISIBLE;
+    const candidateEnd = steps.length - HISTORY_RECENT_VISIBLE;
+    let safeEnd = start;
+    for (let i = start; i < candidateEnd; i++) {
+      const s = steps[i];
+      const attached = byParent
+        ? (byParent.get(s.id) || [])
+        : (fam.branches || []).filter((b) => b.parent === s.id);
+      const hasPendingBranch = attached.some((b) => b.state === 'testing' || b.state === 'queued');
+      if (s.state === 'live' || s.state === 'testing' || s.state === 'planned' || hasPendingBranch) {
+        break;
+      }
+      safeEnd = i + 1;
+    }
+    if (safeEnd - start < 2) return { start: 0, end: 0 };
+    return { start, end: safeEnd };
+  }
+
+  function findSelectedInFold(fam, sel, fold, byParent) {
+    if (!fam || !sel || fold.end <= fold.start) return null;
+    const steps = fam.steps || [];
+    for (let i = fold.start; i < fold.end; i++) {
+      const s = steps[i];
+      const rLabel = `R${String(i + 1).padStart(2, '0')}`;
+      if (sel.kind === 'step' && sel.id === s.id) {
+        return { label: `${rLabel} selected`, stepIndex: i };
+      }
+      if (sel.kind === 'branch') {
+        const attached = byParent
+          ? (byParent.get(s.id) || [])
+          : (fam.branches || []).filter((b) => b.parent === s.id);
+        if (attached.some((b) => b.id === sel.id)) {
+          return { label: `${rLabel} branch selected`, stepIndex: i };
+        }
+      }
+    }
+    return null;
+  }
+
+  function renderFoldSparkline(walls) {
+    if (!walls || walls.length < 2) return '';
+    const W = 56;
+    const H = 14;
+    const padX = 2.5;
+    const padY = 2.5;
+    const min = Math.min(...walls);
+    const max = Math.max(...walls);
+    const span = max - min || 1;
+    const coords = walls.map((v, i) => {
+      const x = padX + (i / (walls.length - 1)) * (W - padX * 2);
+      // Higher wall time at top, faster (lower) wall time drops downward.
+      const y = padY + ((max - v) / span) * (H - padY * 2);
+      return [Number(x.toFixed(1)), Number(y.toFixed(1)), v];
+    });
+    const pts = coords.map(([x, y]) => `${x},${y}`).join(' ');
+    let bestIdx = 0;
+    for (let i = 1; i < walls.length; i++) {
+      if (walls[i] < walls[bestIdx]) bestIdx = i;
+    }
+    const [bx, by] = coords[bestIdx];
+    return `<svg class="history-fold-spark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><polyline points="${pts}"/><circle cx="${bx}" cy="${by}" r="1.8"/></svg>`;
+  }
+
   function renderLineageTreePane(fam) {
     const steps = fam.steps || [];
     const branches = fam.branches || [];
@@ -1053,47 +1186,24 @@
       prunedCount ? `${prunedCount} rejected` : null,
     ].filter(Boolean).join(' · ');
 
-    // Compute how many leading steps can fold into the inline history accordion.
-    // Never fold if <= HISTORY_FOLD_THRESHOLD steps, or if a step is live/testing/planned
-    // or carries an active testing/queued branch.
-    let foldCutoff = 0;
-    if (steps.length > HISTORY_FOLD_THRESHOLD) {
-      const candidateCut = steps.length - HISTORY_RECENT_VISIBLE;
-      let safeCut = 0;
-      for (let i = 0; i < candidateCut; i++) {
-        const s = steps[i];
-        const attached = byParent.get(s.id) || [];
-        const hasPendingBranch = attached.some((b) => b.state === 'testing' || b.state === 'queued');
-        if (s.state === 'live' || s.state === 'testing' || s.state === 'planned' || hasPendingBranch) {
-          break;
-        }
-        safeCut = i + 1;
-      }
-      if (safeCut >= 2) {
-        foldCutoff = safeCut;
-      }
-    }
-
-    const selInFolded = foldCutoff > 0 && sel && steps.slice(0, foldCutoff).some((s) => {
-      if (sel.kind === 'step' && sel.id === s.id) return true;
-      if (sel.kind === 'branch') {
-        return (byParent.get(s.id) || []).some((b) => b.id === sel.id);
-      }
-      return false;
-    });
-    const historyExpanded = foldCutoff === 0
+    // Compute middle history range (keeping R01 baseline and newest N steps visible).
+    // Never fold live/testing/planned steps or steps carrying active testing/queued branches.
+    const fold = computeHistoryFold(fam, byParent);
+    const foldCount = fold.end - fold.start;
+    const foldRangeLabel = foldCount > 0
+      ? `R${String(fold.start + 1).padStart(2, '0')}–R${String(fold.end).padStart(2, '0')}`
+      : '';
+    const selFoldInfo = findSelectedInFold(fam, sel, fold, byParent);
+    const historyExpanded = foldCount === 0
       || expandedHistoryFamilies.has(fam.id)
-      || Boolean(activeSubsystem)
-      || Boolean(selInFolded);
-
-    const visibleSteps = historyExpanded ? steps : steps.slice(foldCutoff);
-    const visibleHasBranches = visibleSteps.some((s) => (byParent.get(s.id) || []).length > 0);
+      || autoExpandedFamilies.has(fam.id)
+      || Boolean(activeSubsystem);
 
     const renderStepRow = (s, idx) => {
       const attached = byParent.get(s.id) || [];
       const isSel = sel && sel.kind === 'step' && sel.id === s.id;
       return `
-        <div class="tier-row ${visibleHasBranches ? '' : 'no-branches'}" data-step-id="${esc(s.id)}">
+        <div class="tier-row ${hasAnyBranches ? '' : 'no-branches'}" data-step-id="${esc(s.id)}">
           <div class="tier-rail">
             <div class="tier-wire-top"></div>
             <div class="tier-socket ${s.state === 'live' ? 'live' : ''} ${isSel ? 'selected' : ''}" data-socket-step="${esc(s.id)}">${String(idx + 1).padStart(2, '0')}</div>
@@ -1102,7 +1212,7 @@
           <div class="tier-main">
             ${renderMainNode(fam, s, idx, Boolean(isSel))}
           </div>
-          ${visibleHasBranches ? `
+          ${hasAnyBranches ? `
             <div class="tier-branches">
               ${attached.map((b, bIdx) => renderBranchNode(b, Boolean(sel && sel.kind === 'branch' && sel.id === b.id), bIdx < attached.length - 1)).join('')}
             </div>
@@ -1112,8 +1222,8 @@
     };
 
     let foldRowHtml = '';
-    if (foldCutoff > 0 && !historyExpanded) {
-      const foldedSteps = steps.slice(0, foldCutoff);
+    if (foldCount > 0 && !historyExpanded) {
+      const foldedSteps = steps.slice(fold.start, fold.end);
       const foldedPruned = foldedSteps.reduce(
         (acc, s) => acc + (byParent.get(s.id) || []).filter((b) => b.state === 'pruned').length,
         0
@@ -1121,43 +1231,56 @@
       const foldedWalls = foldedSteps
         .map((s) => (typeof s.wall_s === 'number' && Number.isFinite(s.wall_s) && s.wall_s > 0 ? s.wall_s : null))
         .filter((v) => v !== null);
-      const wallSpan = foldedWalls.length >= 2
-        ? `${foldedWalls[0].toFixed(1)} s → ${foldedWalls[foldedWalls.length - 1].toFixed(1)} s`
-        : foldedWalls.length === 1
-          ? `${foldedWalls[0].toFixed(1)} s`
-          : null;
+      const bestWall = foldedWalls.length ? Math.min(...foldedWalls) : null;
       const metaChips = [
-        `R01–R${String(foldCutoff).padStart(2, '0')}`,
+        foldRangeLabel,
         foldedPruned ? `${foldedPruned} rejected` : null,
-        wallSpan,
+        bestWall !== null ? `best ${bestWall.toFixed(1)} s` : null,
       ].filter(Boolean);
+      const sparkHtml = renderFoldSparkline(foldedWalls);
       foldRowHtml = `
-        <div class="tier-row fold-row ${visibleHasBranches ? '' : 'no-branches'}">
+        <div class="tier-row fold-row ${hasAnyBranches ? '' : 'no-branches'}" data-fold-family="${esc(fam.id)}">
           <div class="tier-rail">
             <div class="tier-wire-top"></div>
-            <div class="tier-socket fold" aria-hidden="true">··</div>
+            <div class="tier-socket fold ${selFoldInfo ? 'selected' : ''}" aria-hidden="true">··</div>
             <div class="tier-wire-bot"></div>
           </div>
           <div class="tier-main">
-            <button type="button" class="history-fold-btn" data-action="toggle-history" data-family="${esc(fam.id)}" aria-expanded="false">
+            <button type="button" class="history-fold-btn ${selFoldInfo ? 'has-selected' : ''}" data-action="toggle-history" data-family="${esc(fam.id)}" data-source="inline" aria-expanded="false">
               <span class="history-fold-left">
-                <span class="history-fold-title">▸ ${foldCutoff} earlier steps</span>
+                <span class="history-fold-title">▸ ${foldCount} earlier steps</span>
                 <span class="history-fold-meta">${metaChips.map((c) => `<span>${esc(c)}</span>`).join('<span class="sep">·</span>')}</span>
+                ${selFoldInfo ? `<span class="history-fold-sel">● ${esc(selFoldInfo.label)}</span>` : ''}
               </span>
-              <span class="history-fold-cta">Expand ▾</span>
+              <span class="history-fold-right">
+                ${sparkHtml}
+                <span class="history-fold-cta">Expand ▾</span>
+              </span>
             </button>
           </div>
-          ${visibleHasBranches ? '<div class="tier-branches"></div>' : ''}
+          ${hasAnyBranches ? `
+            <div class="tier-branches">
+              ${foldedPruned > 0 ? `
+                <div class="branch-item fold-ghost">
+                  <div class="branch-rail" aria-hidden="true"></div>
+                  <button type="button" class="history-ghost-card" data-action="toggle-history" data-family="${esc(fam.id)}" data-source="ghost" aria-expanded="false">
+                    <span class="history-ghost-count">${foldedPruned} rejected in ${esc(foldRangeLabel)}</span>
+                    <span class="history-fold-cta">Expand ▾</span>
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
         </div>
       `;
     }
 
     const visibleStepRowsHtml = historyExpanded
       ? steps.map((s, idx) => renderStepRow(s, idx)).join('')
-      : `${foldRowHtml}${steps.slice(foldCutoff).map((s, offset) => renderStepRow(s, foldCutoff + offset)).join('')}`;
+      : `${steps.slice(0, fold.start).map((s, idx) => renderStepRow(s, idx)).join('')}${foldRowHtml}${steps.slice(fold.end).map((s, offset) => renderStepRow(s, fold.end + offset)).join('')}`;
 
-    const historyToggleBtn = foldCutoff > 0 && !activeSubsystem
-      ? `<button type="button" class="btn" data-action="toggle-history" data-family="${esc(fam.id)}" aria-expanded="${historyExpanded}">${historyExpanded ? `Collapse R01–R${String(foldCutoff).padStart(2, '0')} ▴` : `Show all (${steps.length}) ▾`}</button>`
+    const historyToggleBtn = foldCount > 0 && !activeSubsystem
+      ? `<button type="button" class="btn history-head-toggle" data-action="toggle-history" data-family="${esc(fam.id)}" data-source="header" aria-expanded="${historyExpanded}" title="Toggle earlier history (H)">${historyExpanded ? `Collapse ${esc(foldRangeLabel)} ▴` : `Expand ${esc(foldRangeLabel)} ▾`}</button>`
       : '';
 
     return `
@@ -1170,7 +1293,7 @@
           </div>
         </div>
 
-        ${visibleHasBranches ? `
+        ${hasAnyBranches ? `
           <div class="tree-col-guide" aria-hidden="true">
             <span></span>
             <span>KEPT HISTORY (HOW THIS BUILD EVOLVED)</span>
@@ -1179,11 +1302,11 @@
         ` : ''}
 
         <div class="lineage-tree">
-          ${renderUpstreamOriginRow(fam, visibleHasBranches)}
+          ${renderUpstreamOriginRow(fam, hasAnyBranches)}
           ${visibleStepRowsHtml}
         </div>
 
-        ${famBench.length >= 2 ? renderBenchmarkChart(famBench, `${fam.name}: Measured Workbench Runs`, 'family') : ''}
+        ${famBench.length >= 2 ? renderBenchmarkChart(famBench, `${fam.name}: Measured Workbench Runs`, fam) : ''}
       </section>
     `;
   }
@@ -2686,15 +2809,22 @@
     openModal = null;
     mobileMenuOpen = false;
     if (route.nodeId) {
+      const fold = computeHistoryFold(fam);
       const step = (fam.steps || []).find((s) => s.id === route.nodeId);
       if (step) {
         selectedNode = { kind: 'step', id: step.id };
+        if (findSelectedInFold(fam, selectedNode, fold)) {
+          autoExpandedFamilies.add(fam.id);
+        }
         drawerOpen = isNarrowViewport();
         return { matched: true, scrollNode: true };
       }
       const br = (fam.branches || []).find((b) => b.id === route.nodeId);
       if (br) {
         selectedNode = { kind: 'branch', id: br.id };
+        if (findSelectedInFold(fam, selectedNode, fold)) {
+          autoExpandedFamilies.add(fam.id);
+        }
         drawerOpen = isNarrowViewport();
         return { matched: true, scrollNode: true };
       }
@@ -2752,6 +2882,55 @@
     if (shouldScrollHashNode) scrollAndFlashSelectedNode();
   }
 
+  function toggleHistoryForFamily(fid, source = 'header') {
+    const fam = (DATA && DATA.families || []).find((f) => f.id === fid) || currentFamily();
+    if (!fam || activeSubsystem) return;
+    const fold = computeHistoryFold(fam);
+    if (fold.end - fold.start < 2) return;
+
+    const currentlyExpanded = expandedHistoryFamilies.has(fam.id) || autoExpandedFamilies.has(fam.id);
+    const tp = $('.tree-pane');
+    const tpRect = tp ? tp.getBoundingClientRect() : null;
+    const postFoldStep = (fam.steps || [])[fold.end];
+    const postFoldSel = postFoldStep ? `.tier-row[data-step-id="${cssEsc(postFoldStep.id)}"]` : null;
+    const preAnchorEl = postFoldSel ? $(postFoldSel) : null;
+    const preAnchorRect = preAnchorEl ? preAnchorEl.getBoundingClientRect() : null;
+    const preAnchorInView = Boolean(
+      preAnchorRect && tpRect && preAnchorRect.top >= tpRect.top - 4 && preAnchorRect.top <= tpRect.bottom + 4
+    );
+
+    if (currentlyExpanded) {
+      expandedHistoryFamilies.delete(fam.id);
+      autoExpandedFamilies.delete(fam.id);
+    } else {
+      expandedHistoryFamilies.add(fam.id);
+      autoExpandedFamilies.delete(fam.id);
+    }
+    persistExpandedHistory();
+
+    render({
+      preserveScroll: true,
+      focusSelector: source === 'header' ? `.history-head-toggle[data-family="${cssEsc(fam.id)}"]` : null,
+    });
+
+    const nextTp = $('.tree-pane');
+    if (nextTp && currentlyExpanded) {
+      // Pin scroll position on collapse so content does not yank away from the user.
+      if (preAnchorInView && postFoldSel) {
+        const nextAnchorEl = $(postFoldSel);
+        if (nextAnchorEl) {
+          const delta = nextAnchorEl.getBoundingClientRect().top - preAnchorRect.top;
+          nextTp.scrollTop = Math.max(0, nextTp.scrollTop + delta);
+        }
+      } else if (nextTp.scrollTop > 0) {
+        const nextFoldEl = $(`.fold-row[data-fold-family="${cssEsc(fam.id)}"]`);
+        if (nextFoldEl) {
+          nextTp.scrollTop = Math.max(0, nextFoldEl.offsetTop - 48);
+        }
+      }
+    }
+  }
+
   document.addEventListener('click', (ev) => {
     const backdrop = ev.target.closest('[data-action="close-backdrop"]');
     if (backdrop && ev.target === backdrop) {
@@ -2766,6 +2945,7 @@
     if (action === 'overview') {
       viewMode = 'overview';
       activeSubsystem = null;
+      autoExpandedFamilies.clear();
       openModal = null;
       drawerOpen = false;
       mobileMenuOpen = false;
@@ -2776,6 +2956,7 @@
       focusId = btn.dataset.id;
       selectedNode = null;
       activeSubsystem = null;
+      autoExpandedFamilies.clear();
       openModal = null;
       drawerOpen = false;
       mobileMenuOpen = false;
@@ -2786,7 +2967,7 @@
       if (isNarrowViewport()) drawerOpen = true;
       const inTree = Boolean($(`.lineage-tree [data-action="select-node"][data-kind="${cssEsc(selectedNode.kind)}"][data-id="${cssEsc(selectedNode.id)}"]`));
       if (!inTree && focusId) {
-        expandedHistoryFamilies.add(focusId);
+        autoExpandedFamilies.add(focusId);
         render();
         scrollAndFlashSelectedNode();
       } else {
@@ -2796,26 +2977,17 @@
     } else if (action === 'toggle-history') {
       const fid = btn.dataset.family || focusId;
       if (fid) {
-        const isExpanded = btn.getAttribute('aria-expanded') === 'true';
-        if (isExpanded) {
-          expandedHistoryFamilies.delete(fid);
-          // If the currently selected node would be folded away, snap selection back to the live (or newest) step.
-          const fam = currentFamily();
-          const steps = (fam && fam.steps) || [];
-          if (fam && selectedNode && steps.length > HISTORY_FOLD_THRESHOLD) {
-            const cut = steps.length - HISTORY_RECENT_VISIBLE;
-            const fallbackStep = liveStepOf(fam) || steps[steps.length - 1];
-            const inFolded = steps.slice(0, cut).some((s) => s.id === selectedNode.id)
-              || (selectedNode.kind === 'branch' && (fam.branches || []).some((b) => b.id === selectedNode.id && steps.slice(0, cut).some((s) => s.id === b.parent)));
-            if (inFolded && fallbackStep) {
-              selectedNode = { kind: 'step', id: fallbackStep.id };
-            }
-          }
-        } else {
-          expandedHistoryFamilies.add(fid);
-        }
-        render({ preserveScroll: true });
-        syncRouteHash();
+        toggleHistoryForFamily(fid, btn.dataset.source || 'header');
+      }
+    } else if (action === 'toggle-chart') {
+      const key = btn.dataset.chartKey || focusId;
+      if (key) {
+        if (expandedBenchCharts.has(key)) expandedBenchCharts.delete(key);
+        else expandedBenchCharts.add(key);
+        render({
+          preserveScroll: true,
+          focusSelector: `.chart-toggle-btn[data-chart-key="${cssEsc(key)}"]`,
+        });
       }
     } else if (action === 'jump-node') {
       viewMode = 'family';
@@ -2825,6 +2997,10 @@
       openModal = null;
       mobileMenuOpen = false;
       drawerOpen = isNarrowViewport();
+      const targetFam = (DATA && DATA.families || []).find((f) => f.id === focusId);
+      if (targetFam && findSelectedInFold(targetFam, selectedNode, computeHistoryFold(targetFam))) {
+        autoExpandedFamilies.add(targetFam.id);
+      }
       render();
       syncRouteHash();
       scrollAndFlashSelectedNode();
@@ -2966,6 +3142,7 @@
     if (ev.key === '0') {
       viewMode = 'overview';
       activeSubsystem = null;
+      autoExpandedFamilies.clear();
       drawerOpen = false;
       render();
       syncRouteHash();
@@ -2977,10 +3154,13 @@
         focusId = actives[idx].id;
         selectedNode = null;
         activeSubsystem = null;
+        autoExpandedFamilies.clear();
         drawerOpen = false;
         render();
         syncRouteHash();
       }
+    } else if (ev.key === 'h' && viewMode === 'family' && focusId) {
+      toggleHistoryForFamily(focusId, 'header');
     } else if (ev.key === 'f' && viewMode === 'family') {
       lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       openModal = { kind: 'spec', stepId: null };

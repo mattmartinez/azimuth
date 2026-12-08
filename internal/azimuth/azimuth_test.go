@@ -233,7 +233,7 @@ expert-cache-adaptive = true
 				},
 				"steps": []any{
 					map[string]any{"id": "s1", "title": "Parent", "state": "sup", "workbench_id": "m-parent"},
-					map[string]any{"id": "s2", "title": "Live", "state": "live", "workbench_id": "m-live"},
+					map[string]any{"id": "s2", "title": "Live", "state": "live", "kept_reason": "faster engine", "workbench_id": "m-live"},
 				},
 				"branches": []any{
 					map[string]any{
@@ -255,6 +255,9 @@ expert-cache-adaptive = true
 	}
 	if fam.Hero != "100.0" || !strings.Contains(fam.Delta, "-50.0% vs parent") {
 		t.Fatalf("unexpected hero/delta: %q / %q", fam.Hero, fam.Delta)
+	}
+	if fam.Steps[1].KeptReason == nil || *fam.Steps[1].KeptReason != "faster engine" {
+		t.Fatalf("expected kept_reason to compile through, got %v", fam.Steps[1].KeptReason)
 	}
 	if len(fam.Branches[0].Metrics) == 0 || fam.Branches[0].Metrics[0][2] != "250.0 s" {
 		t.Fatalf("unexpected branch metrics: %v", fam.Branches[0].Metrics)
