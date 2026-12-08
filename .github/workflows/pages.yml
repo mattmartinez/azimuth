@@ -40,7 +40,7 @@ jobs:
           COMMIT_DATE="$(git show -s --format=%cs HEAD)"
           printf '{"commit":"%s","date":"%s","dirty":false,"demo":true}\n' "$SHORT_SHA" "$COMMIT_DATE" > /tmp/demo-cfg/snapshot.json
           /tmp/azimuth export /tmp/demo-cfg --repo-root /tmp/demo-cfg --format site --out _site
-          cp assets/azimuth-preview-desktop.png _site/og-preview.png
+          cp assets/azimuth-og-preview.png _site/og-preview.png
           ls -la _site _site/api
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

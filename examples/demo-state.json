@@ -87,5 +87,108 @@
       "triaged": false
     }
   },
-  "hf_models": {}
+  "hf_models": {
+    "Qwen/Qwen4-35B-A3B": {
+      "repo_id": "Qwen/Qwen4-35B-A3B",
+      "fetched_at": "2026-12-05T18:00:00Z",
+      "base_models": [],
+      "relation": "root",
+      "license": "apache-2.0",
+      "pipeline_tag": "text-generation",
+      "tags": ["qwen4", "moe", "mtp"],
+      "quant": {
+        "formats": ["safetensors"],
+        "schemes": ["BF16"],
+        "weight_files": 18,
+        "sample_files": [],
+        "key_tags": ["mtp"]
+      },
+      "summary": "Upstream Qwen4 35B-A3B sparse MoE base model (3B active parameters, MTP drafting, 1M native context)."
+    },
+    "unsloth/Qwen4-35B-A3B-GGUF": {
+      "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+      "fetched_at": "2026-12-05T18:00:00Z",
+      "base_models": ["Qwen/Qwen4-35B-A3B"],
+      "relation": "quantized",
+      "license": "apache-2.0",
+      "pipeline_tag": "text-generation",
+      "tags": ["gguf", "4-bit"],
+      "quant": {
+        "formats": ["GGUF"],
+        "schemes": ["Q4_K_M", "UD-IQ4_NL"],
+        "weight_files": 12,
+        "sample_files": ["Qwen4-35B-A3B-Q4_K_M.gguf"],
+        "key_tags": ["gguf", "4-bit"]
+      },
+      "summary": "Unsloth GGUF quantizations of Qwen4-35B-A3B for llama.cpp."
+    },
+    "WaveCut/Qwen4-35B-A3B-UD-Q4_K_M-NInfer-v3": {
+      "repo_id": "WaveCut/Qwen4-35B-A3B-UD-Q4_K_M-NInfer-v3",
+      "fetched_at": "2026-12-05T18:00:00Z",
+      "base_models": ["Qwen/Qwen4-35B-A3B"],
+      "relation": "quantized",
+      "license": "apache-2.0",
+      "pipeline_tag": "text-generation",
+      "tags": ["ninfer", "mtp", "4-bit"],
+      "quant": {
+        "formats": ["ninfer"],
+        "schemes": ["Q4_K_M", "Q8_0"],
+        "weight_files": 2,
+        "sample_files": ["Qwen4-35B-A3B-Q4Q5-ninfer-v3.ninfer"],
+        "key_tags": ["ninfer", "mtp"]
+      },
+      "summary": "Native NInfer v3 Q4Q5+Q8 conversion with preserved MTP heads and disk n-gram support."
+    },
+    "sliderforthewin/Looped-Qwen4-35B-A3B": {
+      "repo_id": "sliderforthewin/Looped-Qwen4-35B-A3B",
+      "fetched_at": "2026-12-05T18:00:00Z",
+      "base_models": ["Qwen/Qwen4-35B-A3B"],
+      "relation": "adapter",
+      "license": "mit",
+      "pipeline_tag": "text-generation",
+      "tags": ["adapter", "loop-transformer"],
+      "quant": {
+        "formats": ["safetensors"],
+        "schemes": ["BF16"],
+        "weight_files": 1,
+        "sample_files": ["loop_adapter.safetensors"],
+        "key_tags": ["adapter", "loop-transformer"]
+      },
+      "summary": "22.8 MB recurrent-depth loop adapter over layers 12-27 with frozen base weights."
+    },
+    "prism-ml/Ternary-Bonsai-2.5-27B": {
+      "repo_id": "prism-ml/Ternary-Bonsai-2.5-27B",
+      "fetched_at": "2026-12-05T18:00:00Z",
+      "base_models": [],
+      "relation": "root",
+      "license": "apache-2.0",
+      "pipeline_tag": "text-generation",
+      "tags": ["ternary", "2-bit", "mtp"],
+      "quant": {
+        "formats": ["safetensors"],
+        "schemes": ["PQ2_0"],
+        "weight_files": 4,
+        "sample_files": [],
+        "key_tags": ["ternary", "2-bit", "mtp"]
+      },
+      "summary": "PrismML dense 27B ternary base model sized for 16 GB consumer GPUs."
+    },
+    "prism-ml/Ternary-Bonsai-2.5-27B-GGUF": {
+      "repo_id": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+      "fetched_at": "2026-12-05T18:00:00Z",
+      "base_models": ["prism-ml/Ternary-Bonsai-2.5-27B"],
+      "relation": "quantized",
+      "license": "apache-2.0",
+      "pipeline_tag": "text-generation",
+      "tags": ["gguf", "ternary", "2-bit"],
+      "quant": {
+        "formats": ["GGUF"],
+        "schemes": ["PQ2_0"],
+        "weight_files": 2,
+        "sample_files": ["Ternary-Bonsai-2.5-27B-PQ2_0.gguf"],
+        "key_tags": ["gguf", "ternary", "2-bit"]
+      },
+      "summary": "PQ2_0 packed ternary checkpoint fitting fully in 16 GB VRAM at 256K rk8v4 context."
+    }
+  }
 }

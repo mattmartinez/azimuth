@@ -1814,4 +1814,7 @@ func TestExportBaseURLPermalinksAndStaticSite(t *testing.T) {
 	if tree.Counts.ConfigDrifts < 1 {
 		t.Fatalf("expected ExportSite demo snapshot to showcase >=1 config drift, got %d", tree.Counts.ConfigDrifts)
 	}
+	if len(tree.Families) == 0 || len(tree.Families[0].HFLineage) < 2 {
+		t.Fatalf("expected ExportSite demo snapshot to populate hf_lineage for 00 UPSTREAM BASE, got %+v", tree.Families[0].HFLineage)
+	}
 }
