@@ -219,7 +219,16 @@ func floatPtr(v float64) *float64 {
 	return &v
 }
 
+func isPRorCommitKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return k == "github_pr" || k == "github_prs" || k == "pr" ||
+		k == "github_commit" || k == "github_commits" || k == "commit" ||
+		strings.HasSuffix(k, "_pr") || strings.HasSuffix(k, "_prs") || strings.Contains(k, "commit")
+}
+
 // BuildIntakeJSON returns up to 200 untriaged items from active sources, sorted newest first.
+// When more than 200 items are pending, releases/tags/models are prioritized ahead of
+// high-volume PR/commit streams so PR bursts never evict releases from the inbox.
 func BuildIntakeJSON(st *StateStore) IntakePayload {
 	var untriaged []*StoredItem
 	for _, it := range st.Items {
@@ -231,24 +240,44 @@ func BuildIntakeJSON(st *StateStore) IntakePayload {
 		}
 		untriaged = append(untriaged, it)
 	}
-	sort.Slice(untriaged, func(i, j int) bool {
-		if untriaged[i].FirstSeen != untriaged[j].FirstSeen {
-			return untriaged[i].FirstSeen > untriaged[j].FirstSeen
-		}
-		pi, pj := "", ""
-		if untriaged[i].PublishedAt != nil {
-			pi = *untriaged[i].PublishedAt
-		}
-		if untriaged[j].PublishedAt != nil {
-			pj = *untriaged[j].PublishedAt
-		}
-		if pi != pj {
-			return pi > pj
-		}
-		return untriaged[i].ItemID < untriaged[j].ItemID
-	})
+	sortUntriaged := func(list []*StoredItem) {
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].FirstSeen != list[j].FirstSeen {
+				return list[i].FirstSeen > list[j].FirstSeen
+			}
+			pi, pj := "", ""
+			if list[i].PublishedAt != nil {
+				pi = *list[i].PublishedAt
+			}
+			if list[j].PublishedAt != nil {
+				pj = *list[j].PublishedAt
+			}
+			if pi != pj {
+				return pi > pj
+			}
+			return list[i].ItemID < list[j].ItemID
+		})
+	}
+	sortUntriaged(untriaged)
 	if len(untriaged) > 200 {
-		untriaged = untriaged[:200]
+		var releases, prs []*StoredItem
+		for _, it := range untriaged {
+			if isPRorCommitKind(it.Kind) {
+				prs = append(prs, it)
+			} else {
+				releases = append(releases, it)
+			}
+		}
+		maxReleases := 100
+		if len(releases) > maxReleases {
+			releases = releases[:maxReleases]
+		}
+		prSlots := 200 - len(releases)
+		if len(prs) > prSlots {
+			prs = prs[:prSlots]
+		}
+		untriaged = append(releases, prs...)
+		sortUntriaged(untriaged)
 	}
 	items := make([]IntakeItem, 0, len(untriaged))
 	prioCount := 0

@@ -1821,3 +1821,44 @@ func TestExportBaseURLPermalinksAndStaticSite(t *testing.T) {
 		t.Fatalf("expected ExportSite demo snapshot to populate hf_lineage for 00 UPSTREAM BASE, got %+v", tree.Families[0].HFLineage)
 	}
 }
+
+func TestBuildIntakeJSONPreservesReleasesUnderPRBurst(t *testing.T) {
+	st := azimuth.NewStateStore()
+	st.Sources["gh_rel"] = &azimuth.StoredSource{SourceID: "gh_rel", Kind: "github_releases", Target: "org/engine", State: "ok"}
+	st.Sources["gh_prs"] = &azimuth.StoredSource{SourceID: "gh_prs", Kind: "github_prs", Target: "org/engine", State: "ok"}
+
+	st.Items["rel-1"] = &azimuth.StoredItem{
+		ItemID:    "rel-1",
+		SourceID:  "gh_rel",
+		Kind:      "github_release",
+		Title:     "v1.0.0",
+		URL:       "https://github.com/org/engine/releases/tag/v1.0.0",
+		FirstSeen: "2026-12-01T00:00:00Z",
+	}
+	for i := 0; i < 210; i++ {
+		id := fmt.Sprintf("pr-%03d", i)
+		st.Items[id] = &azimuth.StoredItem{
+			ItemID:    id,
+			SourceID:  "gh_prs",
+			Kind:      "github_pr",
+			Title:     fmt.Sprintf("PR #%d", i),
+			URL:       fmt.Sprintf("https://github.com/org/engine/pull/%d", i),
+			FirstSeen: fmt.Sprintf("2026-12-10T00:%02d:%02dZ", i/60, i%60),
+		}
+	}
+
+	payload := azimuth.BuildIntakeJSON(st)
+	if payload.Count != 200 {
+		t.Fatalf("expected 200 capped items, got %d", payload.Count)
+	}
+	foundRel := false
+	for _, it := range payload.Items {
+		if it.ID == "rel-1" {
+			foundRel = true
+			break
+		}
+	}
+	if !foundRel {
+		t.Fatalf("expected older github_release rel-1 to be preserved despite 210 newer PRs")
+	}
+}
