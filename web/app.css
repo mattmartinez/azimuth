@@ -1413,6 +1413,9 @@ img { display: block; }
   display: flex;
   flex-direction: column;
 }
+.modal.modal-wide {
+  width: min(1140px, 100%);
+}
 .modal-head {
   display: flex;
   align-items: center;
@@ -1606,6 +1609,206 @@ img { display: block; }
   overflow: auto;
   max-height: 58vh;
   white-space: pre;
+}
+
+/* ---- Telemetry Card Export Builder ---- */
+.export-card-stage {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.export-card-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line-hair);
+  background: var(--bg);
+}
+.export-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  font-size: 10.5px;
+  color: var(--quiet);
+}
+.export-card-safe {
+  color: var(--green);
+}
+.export-card-hint {
+  color: var(--quiet);
+  font-size: 10.5px;
+}
+.export-card-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--line-hair);
+  background: var(--surface);
+  padding: 12px 14px;
+}
+.export-card-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-hair);
+}
+.export-card-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.export-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.export-field.export-field-wide {
+  grid-column: 1 / -1;
+}
+.export-col-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+.export-field span {
+  font-size: 10px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--quiet);
+}
+.export-input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  outline: none;
+}
+.export-input:focus {
+  border-color: var(--accent);
+}
+.export-card-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-hair);
+}
+.export-card-sec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 10.5px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.export-row-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow: auto;
+}
+.export-row-item {
+  display: grid;
+  grid-template-columns: 84px minmax(170px, 0.9fr) minmax(200px, 1.3fr);
+  align-items: center;
+  gap: 6px;
+}
+.export-row-item.is-dim {
+  opacity: 0.52;
+}
+.export-row-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+.export-row-check input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.export-row-badge {
+  font-size: 9.5px;
+  letter-spacing: .08em;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.export-row-badge.live {
+  color: var(--green);
+  border-color: var(--green);
+  background: var(--green-dim);
+}
+.export-row-badge.pruned {
+  color: var(--quiet);
+  border-color: var(--line-hair);
+}
+.export-kpi-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px;
+}
+.export-kpi-opt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg);
+  cursor: pointer;
+  user-select: none;
+  font-size: 11px;
+}
+.export-kpi-opt.on {
+  border-color: var(--line-strong);
+  background: var(--popover);
+}
+.export-kpi-opt input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.export-kpi-name {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: .08em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.export-kpi-val {
+  margin-left: auto;
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+@media (max-width: 780px) {
+  .export-card-fields,
+  .export-col-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .export-row-item {
+    grid-template-columns: 78px minmax(0, 1fr);
+  }
+  .export-row-outcome {
+    grid-column: 1 / -1;
+  }
 }
 
 .inbox-empty {

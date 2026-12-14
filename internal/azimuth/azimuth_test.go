@@ -576,6 +576,11 @@ func TestWebSecurityHardeningAndSkillFrontmatter(t *testing.T) {
 	if !strings.Contains(jsStr, "ALLOWED_SCHEMES = new Set(['https:', 't3-thread:'])") || strings.Contains(jsStr, "SAMPLE_TREE") {
 		t.Fatalf("web/app.js missing strict URL allowlist or contains SAMPLE_TREE")
 	}
+	for _, marker := range []string{"buildTelemetryCardSvg", "rankCardColumns", "data-card-col-slot", "rasterizeSvgToPngBlob", "data-action=\"download-card-png\"", "data:image/svg+xml;charset=utf-8,"} {
+		if !strings.Contains(jsStr, marker) {
+			t.Fatalf("web/app.js missing telemetry card export marker %q", marker)
+		}
+	}
 
 	skillBytes, err := os.ReadFile(filepath.Join(root, "skills/azimuth/SKILL.md"))
 	if err != nil {

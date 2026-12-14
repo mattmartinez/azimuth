@@ -117,7 +117,8 @@
       return false;
     }
   })();
-  let exportFormat = 'markdown'; // 'markdown' | 'recipe'
+  let exportFormat = 'card'; // 'card' | 'markdown' | 'recipe'
+  let cardDraft = null; // per-family editable telemetry card state
   let exportIncludeLinks = (() => {
     try {
       const { protocol, hostname } = window.location;
@@ -2580,6 +2581,1025 @@
     return `${JSON.stringify(recipe, null, 2)}\n`;
   }
 
+  function svgEsc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function svgDataUri(svgText) {
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`;
+  }
+
+  const CARD_EXCLUDE_STORAGE_KEY = 'azimuth:card-exclude';
+  const CARD_PUBLIC_FILTER_RE = /^\s*\[(?:private|internal|work)\]|\b(?:private|internal|confidential|proprietary)\b|\b\d+-pr\b|\bfield\s*(?:suite|subset|sweep|record|vs|\()|\bF\+P\b|\b(?:api\s+)?(?:cost|spend)\b|\$\d+(?:\.\d+)?|#\d{3,5}\b/i;
+  const CARD_MONO_FONT = "ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace";
+
+  function loadCardExcludeTerms() {
+    try {
+      return window.localStorage.getItem(CARD_EXCLUDE_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function saveCardExcludeTerms(raw) {
+    try {
+      const val = String(raw || '').trim();
+      if (val) window.localStorage.setItem(CARD_EXCLUDE_STORAGE_KEY, val);
+      else window.localStorage.removeItem(CARD_EXCLUDE_STORAGE_KEY);
+    } catch {
+      // Ignore in restricted storage contexts.
+    }
+  }
+
+  function parseExcludeList(raw) {
+    return String(raw || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  function isHiddenCardText(text, redactPrivate, customTerms) {
+    const s = String(text || '');
+    if (!s) return false;
+    if (redactPrivate && CARD_PUBLIC_FILTER_RE.test(s)) return true;
+    if (customTerms && customTerms.length) {
+      const low = s.toLowerCase();
+      for (let i = 0; i < customTerms.length; i++) {
+        if (low.includes(customTerms[i])) return true;
+      }
+    }
+    return false;
+  }
+
+  function fitMonoText(text, maxPx, fontSize) {
+    const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const maxChars = Math.max(4, Math.floor(maxPx / (fontSize * 0.605)));
+    if (clean.length <= maxChars) return clean;
+    return `${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  }
+
+  function wrapMonoLines(text, maxPx, fontSize, maxLines) {
+    const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    const maxChars = Math.max(8, Math.floor(maxPx / (fontSize * 0.605)));
+    const words = clean.split(' ');
+    const lines = [];
+    let cur = '';
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const next = cur ? `${cur} ${w}` : w;
+      if (next.length <= maxChars) {
+        cur = next;
+      } else {
+        if (cur) lines.push(cur);
+        if (lines.length >= maxLines) {
+          const last = lines[maxLines - 1];
+          lines[maxLines - 1] = last.length >= maxChars ? `${last.slice(0, maxChars - 1).trimEnd()}…` : `${last}…`;
+          return lines;
+        }
+        cur = w.length > maxChars ? `${w.slice(0, maxChars - 1)}…` : w;
+      }
+    }
+    if (cur && lines.length < maxLines) lines.push(cur);
+    return lines;
+  }
+
+  function sanitizeCardClause(text, redactPrivate, customTerms) {
+    const raw = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!raw) return '';
+    if (!redactPrivate && (!customTerms || !customTerms.length)) return raw;
+    const parts = raw.split(/\s*[·;]\s*/).filter((p) => p.trim() && !isHiddenCardText(p, redactPrivate, customTerms));
+    return parts.join(' · ');
+  }
+
+  function normMetricId(raw) {
+    return String(raw || '')
+      .replace(/\s*\([^)]*\)/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'metric';
+  }
+
+  function shortMetricHeader(rawLabel) {
+    let s = String(rawLabel || '').replace(/\s*\([^)]*\)/g, '').trim();
+    s = s.replace(/^3-task\s+/i, '').replace(/\s+suite$/i, '').replace(/\s+check$/i, '').trim();
+    if (s.length > 20) s = `${s.slice(0, 19).trimEnd()}…`;
+    return s.toUpperCase() || 'METRIC';
+  }
+
+  function inferMetricDirection(label, val) {
+    const combined = `${label} ${val}`;
+    if (/\b(?:kld|kl\b|perplexity|ppl|latency|ttft|wall|time|duration|error|fail|refusal|loss|retry|fp\b|false positive|memory|vram|ram|size|sec|ms\b)/i.test(combined)) {
+      if (/\b(?:tok\/s|t\/s|throughput|read|decode|prefill|pass|recall|acc|accuracy|agreement|same top-1)\b/i.test(label)) {
+        return 'higher';
+      }
+      return 'lower';
+    }
+    return 'higher';
+  }
+
+  function parseGenericMetricCell(label, rawVal) {
+    const val = String(rawVal || '').trim();
+    if (!val || val === '-') return null;
+    const dir = inferMetricDirection(label, val);
+
+    // 1. Ratio with optional duration/thinking (e.g. "33/36 ... in 185 s (50.9K think)", "375/500")
+    const ratio = val.match(/(?<![\d.])(\d+\s*\/\s*\d+)(?!\.\d)/);
+    if (ratio && !/GiB|GB|MiB|MB/i.test(val.slice(Math.max(0, ratio.index - 4), ratio.index + ratio[0].length + 6))) {
+      const [a, b] = ratio[1].split('/').map((n) => Number(n.trim()));
+      const num = (Number.isFinite(a) && Number.isFinite(b) && b > 0) ? (a / b) : null;
+      const sec = val.match(/\bin\s+(\d+(?:\.\d+)?)\s*s\b/i) || val.match(/(\d+(?:\.\d+)?)\s*s\b/i);
+      const secNum = sec ? Number(sec[1]) : null;
+      const think = val.match(/(\d+(?:\.\d+)?K)\s*think/i);
+      const compact = [
+        ratio[1].replace(/\s+/g, ''),
+        sec && !/med/i.test(val) ? `in ${Math.round(secNum)} s` : null,
+        think ? `${think[1]} think` : null,
+      ].filter(Boolean).join(' ');
+      return { text: compact, num, direction: dir, secNum };
+    }
+
+    // 2. Pair of speeds (e.g. "11,283 tok/s (11.1 s) / 124.8 tok/s decode")
+    const pair = val.match(/([\d,]+(?:\.\d+)?)\s*(?:tok\/s|t\/s)?[^/\n]{0,18}\/\s*([\d,]+(?:\.\d+)?)\s*(?:tok\/s|t\/s)/i);
+    if (pair) {
+      const decNum = Number(pair[2].replace(/,/g, ''));
+      return {
+        text: `${pair[1]} / ${pair[2]} t/s`,
+        num: Number.isFinite(decNum) ? decNum : null,
+        direction: 'higher',
+        secNum: null,
+      };
+    }
+
+    // 3. Single speed (tok/s)
+    const tps = val.match(/([\d,]+(?:\.\d+)?)\s*(?:tok\/s|t\/s)\b/i);
+    if (tps) {
+      const num = Number(tps[1].replace(/,/g, ''));
+      return { text: `${tps[1]} tok/s`, num: Number.isFinite(num) ? num : null, direction: 'higher', secNum: null };
+    }
+
+    // 4. Percentage
+    const pct = val.match(/([+-]?\d+(?:\.\d+)?)\s*%/);
+    if (pct) {
+      const num = Number(pct[1]);
+      return { text: `${pct[1]}%`, num: Number.isFinite(num) ? num : null, direction: dir, secNum: null };
+    }
+
+    // 5. Duration (seconds / ms)
+    const sec = val.match(/(\d+(?:\.\d+)?)\s*(ms|s)\b/i);
+    if (sec) {
+      const num = Number(sec[1]) * (sec[2].toLowerCase() === 'ms' ? 0.001 : 1);
+      return { text: `${sec[1]} ${sec[2].toLowerCase()}`, num: Number.isFinite(num) ? num : null, direction: 'lower', secNum: num };
+    }
+
+    // 6. Plain numeric (e.g. KLD 0.0127, PPL 6.41)
+    const numOnly = val.match(/^\s*(\d+(?:\.\d+)?)(?:\s+([a-zA-Z0-9/_-]+))?/);
+    if (numOnly) {
+      const num = Number(numOnly[1]);
+      return { text: fitMonoText(val, 195, 11.5), num: Number.isFinite(num) ? num : null, direction: dir, secNum: null };
+    }
+
+    return { text: fitMonoText(val, 195, 11.5), num: null, direction: dir, secNum: null };
+  }
+
+  function extractNodeMetricCells(node, bench, redactPrivate, customTerms) {
+    const cells = {};
+
+    // Source A: Hydrated benchmark harness (results.jsonl / wall_s)
+    const wall = bench?.wall_s ?? node.wall_s;
+    if (wall != null && Number.isFinite(Number(wall))) {
+      const wallNum = Number(wall);
+      const parts = [`${wallNum.toFixed(1)} s`];
+      if (bench?.pass_rate && String(bench.pass_rate).trim()) parts.push(String(bench.pass_rate).trim());
+      if (bench?.false_positives != null && Number.isFinite(Number(bench.false_positives))) {
+        parts.push(`${Number(bench.false_positives)} FP`);
+      }
+      const hasWbMetric = (node.metrics || []).some((m) => /workbench/i.test(String(m[0] || '')));
+      cells['bench:wall'] = {
+        id: 'bench:wall',
+        header: hasWbMetric ? 'WORKBENCH' : 'BENCHMARK',
+        fullLabel: hasWbMetric ? 'Workbench' : 'Benchmark time',
+        text: parts.join(' · '),
+        num: wallNum,
+        direction: 'lower',
+        secNum: wallNum,
+        priority: 95,
+      };
+    }
+    if (bench?.avg_tok_s != null && Number.isFinite(Number(bench.avg_tok_s))) {
+      const t = Number(bench.avg_tok_s);
+      cells['bench:tps'] = {
+        id: 'bench:tps',
+        header: 'AVG DECODE',
+        fullLabel: 'Avg decode (tok/s)',
+        text: `${t.toFixed(1)} tok/s`,
+        num: t,
+        direction: 'higher',
+        secNum: null,
+        priority: 52,
+      };
+    }
+
+    // Source B: Imported run_results[] from `azimuth import` (any harness: llama-bench, IFEval, BFCL, KLD, custom JSON)
+    for (const run of node.run_results || []) {
+      const suiteName = String(run.suite_label || run.suite || 'Eval').trim();
+      if (isHiddenCardText(suiteName, redactPrivate, customTerms)) continue;
+      const deltaByKey = new Map();
+      for (const d of run.deltas || []) {
+        deltaByKey.set(String(d.key || d.label || ''), d);
+      }
+      const rMetrics = run.metrics || [];
+      rMetrics.slice(0, 3).forEach((m, mi) => {
+        const mLabel = String(m.label || m.key || '').trim();
+        if (!mLabel || isHiddenCardText(mLabel, redactPrivate, customTerms)) return;
+        const colId = `run:${normMetricId(run.suite || suiteName)}:${normMetricId(m.key || mLabel)}`;
+        const isGenericSub = /^(?:final accuracy|score|accuracy|pass@1|pass rate|mean kld|value)$/i.test(mLabel);
+        const rawHdr = (rMetrics.length === 1 || (mi === 0 && isGenericSub))
+          ? suiteName
+          : mLabel.replace(/\s*@\s*\d+\s*ctx$/i, '').trim();
+        let valText = formatExportMetricVal(m.value, m.unit);
+        const delta = deltaByKey.get(String(m.key || mLabel));
+        if (delta && delta.delta_pct != null && Number.isFinite(Number(delta.delta_pct)) && !delta.within_noise) {
+          const dp = Number(delta.delta_pct);
+          valText += ` (${dp > 0 ? '+' : ''}${dp.toFixed(1)}%)`;
+        }
+        cells[colId] = {
+          id: colId,
+          header: shortMetricHeader(rawHdr),
+          fullLabel: rawHdr === suiteName ? suiteName : `${suiteName}: ${mLabel}`,
+          text: valText,
+          num: Number.isFinite(Number(m.value)) ? Number(m.value) : null,
+          direction: m.direction === 'lower' ? 'lower' : 'higher',
+          secNum: null,
+          priority: mi === 0 ? 92 : 82,
+        };
+      });
+    }
+
+    // Source C: Custom metrics: [[label, before, after]] in lineage.yaml
+    for (const m of node.metrics || []) {
+      const lbl = String(m[0] || '').trim();
+      const val = String(m[2] || m[1] || '').trim();
+      if (!lbl || !val || val === '-') continue;
+      if (isHiddenCardText(lbl, redactPrivate, customTerms) || isHiddenCardText(val, redactPrivate, customTerms)) continue;
+      // Avoid duplicating hydrated workbench / benchmark rows already captured in Source A
+      if (cells['bench:wall'] && /^(?:benchmark time|pass rate|workbench\b)/i.test(lbl)) continue;
+      if (cells['bench:tps'] && /^avg decode$/i.test(lbl)) continue;
+      const colId = `metric:${normMetricId(lbl)}`;
+      if (cells[colId]) continue;
+      const parsed = parseGenericMetricCell(lbl, val);
+      if (!parsed) continue;
+      const isSecondary = /\b(?:refusal|jbb|uncensored|weight delta|kl drift|memory|vram|ram)\b/i.test(lbl);
+      const isPrimary = /\b(?:review|eval|swe-bench|aider|ruler|ifeval|bfcl|livecodebench|context|125k|95k|read|decode|throughput|kld)\b/i.test(lbl);
+      cells[colId] = {
+        id: colId,
+        header: shortMetricHeader(lbl),
+        fullLabel: lbl.replace(/\s*\([^)]*\)/g, '').trim() || lbl,
+        text: parsed.text,
+        num: parsed.num,
+        direction: parsed.direction,
+        secNum: parsed.secNum,
+        priority: isSecondary ? 62 : (isPrimary ? 82 : 74),
+      };
+    }
+
+    return cells;
+  }
+
+  function cleanCardOutcome(node, isLive, redactPrivate, customTerms, cells) {
+    const raw = isLive
+      ? (node.kept_reason || '')
+      : (node.stage || node.kept_reason || '');
+    const safe = sanitizeCardClause(raw, redactPrivate, customTerms);
+    if (safe && safe.length >= 10) return safe;
+
+    const firstCell = cells['bench:wall'] || Object.values(cells)[0];
+    if (isLive) {
+      return firstCell ? `Live winner (${firstCell.text})` : 'Current live baseline';
+    }
+    const parts = [];
+    if (node.state === 'pruned') parts.push('Pruned');
+    else if (node.state === 'sup') parts.push('Superseded');
+    if (firstCell) parts.push(firstCell.text);
+    if (parts.length > 1) return parts.join(' · ');
+    const whySafe = sanitizeCardClause(String(node.why || '').split('.')[0], redactPrivate, customTerms);
+    return whySafe || (node.state === 'pruned' ? 'Pruned after local test' : 'Earlier revision');
+  }
+
+  function extractCardPill(raw) {
+    const s = String(raw || '');
+    const m = s.match(/(?<![\d.])\d+\s*\/\s*\d+(?!\.\d)|\d[\d,]*(?:\.\d+)?%|\d[\d,]*(?:\.\d+)?\s*(?:tok\/s|t\/s|GiB|GB|ms)\b|\d+(?:\.\d+)?\s*s\b|\b\d+K\b/i);
+    if (!m) return 'MEASURED';
+    return m[0].replace(/\s+/g, '');
+  }
+
+  function extractCardKpiVal(raw) {
+    const s = String(raw || '').trim();
+    const tps = s.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:decode|tok\/s|t\/s)\b/i);
+    if (tps && /throughput|speed|context|decode|prefill|tg|pp/i.test(s)) {
+      return `${tps[1]} tok/s`;
+    }
+    const ratio = s.match(/(?<![\d.])(\d+\s*\/\s*\d+)(?!\.\d)/);
+    if (ratio && /review|refusal|uncensored|pass|jbb|code|eval|suite|bench/i.test(s)) {
+      return ratio[1].replace(/\s+/g, ' ');
+    }
+    const ctxK = s.match(/\b(\d+K\s+(?:int8|fp16|q8_0|q4_0|nvfp4|bf16)|\d+K)\b/i);
+    if (ctxK) return ctxK[1];
+    const gib = s.match(/(\d+(?:\.\d+)?)\s*(?:\/\s*\d+(?:\.\d+)?\s*)?(GiB|GB)\b/i);
+    if (gib) return `${gib[1]} ${gib[2]}`;
+    const pct = s.match(/(\d+(?:\.\d+)?%)/);
+    if (pct) return pct[1];
+    const sec = s.match(/(\d+(?:\.\d+)?)\s*s\b/i);
+    if (sec) return `${sec[1]} s`;
+    if (ratio) return ratio[1].replace(/\s+/g, ' ');
+    return fitMonoText(s, 210, 20);
+  }
+
+  function buildCardSummaryCards(fam, selected, redactPrivate, customTerms) {
+    const cards = [];
+    const seenKeys = new Set();
+
+    // 1. Imported run_results[] on the live/selected step (works for any user's azimuth import receipts!)
+    for (const run of selected?.run_results || []) {
+      if (cards.length >= 3) break;
+      const suiteName = String(run.suite_label || run.suite || 'Eval').trim();
+      if (isHiddenCardText(suiteName, redactPrivate, customTerms)) continue;
+      const ms = run.metrics || [];
+      if (!ms.length) continue;
+      const key = normMetricId(suiteName);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const pill = formatExportMetricVal(ms[0].value, ms[0].unit);
+      const bodyParts = ms.slice(0, 3).map((m) => {
+        let s = `${m.label}: ${formatExportMetricVal(m.value, m.unit)}`;
+        if (m.stderr != null && Number.isFinite(Number(m.stderr))) s += ` (±${Number(m.stderr)})`;
+        return s;
+      });
+      const deltaStr = (run.deltas || []).slice(0, 2).map((d) => {
+        if (d.delta_pct == null || !Number.isFinite(Number(d.delta_pct))) return '';
+        const p = Number(d.delta_pct);
+        return `${d.label} ${p > 0 ? '+' : ''}${p.toFixed(1)}% vs baseline`;
+      }).filter(Boolean).join('; ');
+      cards.push({
+        title: `${String(cards.length + 1).padStart(2, '0')} · ${suiteName.toUpperCase()}`,
+        pill,
+        body: deltaStr ? `${bodyParts.join(' · ')}. ${deltaStr}.` : bodyParts.join(' · '),
+      });
+    }
+
+    // 2. Family stats[] (user-curated public suites & hardware receipts)
+    const stats = (fam.stats || []).filter(([k, v]) => !isHiddenCardText(k, redactPrivate, customTerms) && !isHiddenCardText(v, redactPrivate, customTerms));
+    const preferred = [
+      { re: /workbench|benchmark|swe-bench|eval/i },
+      { re: /review|ifeval|bfcl|kld|quality/i },
+      { re: /throughput|context|speed|refusal|uncensored|pass rate/i },
+    ];
+    const used = new Set();
+    for (const pref of preferred) {
+      if (cards.length >= 3) break;
+      const idx = stats.findIndex(([k], i) => !used.has(i) && pref.re.test(String(k || '')) && !seenKeys.has(normMetricId(k)));
+      if (idx >= 0) {
+        used.add(idx);
+        const [k, v] = stats[idx];
+        seenKeys.add(normMetricId(k));
+        cards.push({
+          title: `${String(cards.length + 1).padStart(2, '0')} · ${String(k).toUpperCase()}`,
+          pill: extractCardPill(v),
+          body: String(v),
+        });
+      }
+    }
+    for (let i = 0; i < stats.length && cards.length < 3; i++) {
+      if (used.has(i)) continue;
+      const [k, v] = stats[i];
+      if (seenKeys.has(normMetricId(k))) continue;
+      seenKeys.add(normMetricId(k));
+      cards.push({
+        title: `${String(cards.length + 1).padStart(2, '0')} · ${String(k).toUpperCase()}`,
+        pill: extractCardPill(v),
+        body: String(v),
+      });
+    }
+
+    // 3. Fallback: selected step's custom metrics[]
+    for (const m of selected?.metrics || []) {
+      if (cards.length >= 3) break;
+      const k = String(m[0] || '');
+      const v = String(m[2] || m[1] || '');
+      if (!k || !v || isHiddenCardText(k, redactPrivate, customTerms) || isHiddenCardText(v, redactPrivate, customTerms)) continue;
+      if (seenKeys.has(normMetricId(k))) continue;
+      seenKeys.add(normMetricId(k));
+      cards.push({
+        title: `${String(cards.length + 1).padStart(2, '0')} · ${k.toUpperCase()}`,
+        pill: extractCardPill(v),
+        body: v,
+      });
+    }
+    return cards.slice(0, 3);
+  }
+
+  function buildCardKpis(fam, selected, benchByKey, redactPrivate, customTerms) {
+    const kpis = [];
+    const seen = new Set();
+    const pushKpi = (id, label, value, tone, desc) => {
+      const nk = normMetricId(label);
+      if (seen.has(nk)) return;
+      seen.add(nk);
+      kpis.push({ id, label, value, tone, desc, included: kpis.length < 4 });
+    };
+
+    const liveBench = selected ? benchByKey.get(`step:${selected.id}`) : null;
+    if (liveBench?.wall_s != null) {
+      const descParts = [];
+      if (liveBench.pass_rate) descParts.push(`${liveBench.pass_rate} pass`);
+      if (liveBench.false_positives != null) descParts.push(`${liveBench.false_positives} FP`);
+      if (liveBench.avg_tok_s != null) descParts.push(`${Number(liveBench.avg_tok_s).toFixed(1)} tok/s avg`);
+      const hasWb = (selected?.metrics || []).some((m) => /workbench/i.test(String(m[0] || '')))
+        || (fam.stats || []).some(([k]) => /workbench/i.test(String(k || '')));
+      pushKpi('kpi-wb', hasWb ? 'CODING WORKBENCH' : 'BENCHMARK TIME', `${Number(liveBench.wall_s).toFixed(1)} s`, 'green', descParts.join(' · ') || 'Measured local benchmark time');
+    }
+
+    // Harvest imported run_results[] directly so fresh users using `azimuth import` get instant KPIs!
+    (selected?.run_results || []).forEach((run, ri) => {
+      const suiteName = String(run.suite_label || run.suite || 'Eval').trim();
+      if (isHiddenCardText(suiteName, redactPrivate, customTerms)) return;
+      const deltaByKey = new Map();
+      for (const d of run.deltas || []) deltaByKey.set(String(d.key || d.label || ''), d);
+      (run.metrics || []).slice(0, 2).forEach((m, mi) => {
+        const mLbl = String(m.label || m.key || '').trim();
+        if (!mLbl || isHiddenCardText(mLbl, redactPrivate, customTerms)) return;
+        const isGeneric = /^(?:final accuracy|score|accuracy|pass@1|pass rate|value)$/i.test(mLbl);
+        const title = (isGeneric || (run.metrics || []).length === 1) ? suiteName : mLbl.replace(/\s*@\s*\d+\s*ctx$/i, '');
+        const valStr = formatExportMetricVal(m.value, m.unit);
+        const delta = deltaByKey.get(String(m.key || mLbl));
+        const descParts = [`${suiteName}${run.task ? ` (${run.task})` : ''}`];
+        if (m.stderr != null && Number.isFinite(Number(m.stderr))) descParts.push(`±${Number(m.stderr)}`);
+        if (delta && delta.delta_pct != null && Number.isFinite(Number(delta.delta_pct))) {
+          const p = Number(delta.delta_pct);
+          descParts.push(`${p > 0 ? '+' : ''}${p.toFixed(1)}% vs baseline`);
+        }
+        const tone = /tok\/s|t\/s/i.test(String(m.unit || '')) ? 'orange' : (m.direction === 'higher' ? 'green' : 'text');
+        pushKpi(`kpi-run-${ri}-${mi}`, title.toUpperCase(), valStr, tone, descParts.join(' · '));
+      });
+    });
+
+    // Harvest family stats[]
+    const stats = (fam.stats || []).filter(([k, v]) => !isHiddenCardText(k, redactPrivate, customTerms) && !isHiddenCardText(v, redactPrivate, customTerms));
+    stats.forEach(([k, v], i) => {
+      if (liveBench?.wall_s != null && /workbench/i.test(k)) return;
+      if (liveBench?.pass_rate && /^pass rate$/i.test(k)) return;
+      const tone = /refusal|uncensored|pass/i.test(k)
+        ? 'green'
+        : (/throughput|context|speed|125k|95k/i.test(k) ? 'orange' : 'text');
+      const decodeMatch = /throughput|speed/i.test(k) ? String(v).match(/(\d+(?:\.\d+)?)\s*decode/i) : null;
+      const kpiVal = decodeMatch ? `${decodeMatch[1]} tok/s` : extractCardKpiVal(`${k} ${v}`);
+      pushKpi(`kpi-stat-${i}`, String(k).toUpperCase(), kpiVal, tone, String(v));
+    });
+
+    // Harvest selected step custom metrics[] if still under 4
+    (selected?.metrics || []).forEach((m, i) => {
+      const k = String(m[0] || '');
+      const v = String(m[2] || m[1] || '');
+      if (!k || !v || isHiddenCardText(k, redactPrivate, customTerms) || isHiddenCardText(v, redactPrivate, customTerms)) return;
+      if (liveBench?.wall_s != null && /^(?:benchmark time|pass rate|workbench\b)/i.test(k)) return;
+      pushKpi(`kpi-m-${i}`, k.replace(/\s*\([^)]*\)/g, '').trim().toUpperCase(), extractCardKpiVal(`${k} ${v}`), 'text', v);
+    });
+
+    const vals = selectedValuesForExport(fam, selected);
+    if (kpis.length < 4 && vals.context && vals.context !== '-') {
+      pushKpi('kpi-ctx', 'CONTEXT WINDOW', String(vals.context), 'orange', [vals.kv ? `KV: ${vals.kv}` : null, vals.vision ? `Vision: ${vals.vision}` : null].filter(Boolean).join(' · ') || 'Configured context');
+    }
+    if (kpis.length < 4 && vals.cache && vals.cache !== '-') {
+      pushKpi('kpi-cache', 'MEMORY PLACEMENT', fitMonoText(String(vals.cache), 200, 18), 'text', [vals.quant, vals.draft].filter((x) => x && x !== '-' && x !== 'none').join(' · ') || 'Active rig placement');
+    }
+    return kpis;
+  }
+
+  function rankCardColumns(rows) {
+    const included = rows.filter((r) => r.included);
+    const catalogMap = new Map();
+    for (const r of rows) {
+      for (const cell of Object.values(r.cells || {})) {
+        if (!catalogMap.has(cell.id)) {
+          catalogMap.set(cell.id, {
+            id: cell.id,
+            header: cell.header,
+            fullLabel: cell.fullLabel || cell.header,
+            direction: cell.direction || 'higher',
+            priority: cell.priority || 60,
+            totalCount: 0,
+            includedCount: 0,
+            onLive: false,
+          });
+        }
+        const entry = catalogMap.get(cell.id);
+        entry.totalCount++;
+        if (r.included) entry.includedCount++;
+        if (r.isLive) entry.onLive = true;
+        if (cell.priority > entry.priority) entry.priority = cell.priority;
+      }
+    }
+    const catalog = Array.from(catalogMap.values());
+    catalog.sort((a, b) => {
+      const aMulti = a.includedCount >= 2 ? 1 : 0;
+      const bMulti = b.includedCount >= 2 ? 1 : 0;
+      if (aMulti !== bMulti) return bMulti - aMulti;
+      if (a.includedCount !== b.includedCount) return b.includedCount - a.includedCount;
+      if (a.onLive !== b.onLive) return (b.onLive ? 1 : 0) - (a.onLive ? 1 : 0);
+      if (a.priority !== b.priority) return b.priority - a.priority;
+      return b.totalCount - a.totalCount;
+    });
+
+    const selected = [];
+    for (const col of catalog) {
+      if (selected.length >= 3) break;
+      if (col.includedCount === 0 && included.length > 0) continue;
+      // Avoid picking redundant bench:tps alongside a richer speed/throughput column unless needed
+      if (col.id === 'bench:tps' && selected.some((id) => /decode|throughput|tok_s|read|speed|tg_tok/i.test(id))) continue;
+      selected.push(col.id);
+    }
+    return { catalog, selected };
+  }
+
+  function buildCardDraft(fam, prevOpts = {}) {
+    const redactPrivate = prevOpts.redactPrivate !== undefined ? Boolean(prevOpts.redactPrivate) : true;
+    const excludeRaw = prevOpts.excludeRaw !== undefined ? String(prevOpts.excludeRaw) : loadCardExcludeTerms();
+    const customTerms = parseExcludeList(excludeRaw);
+    const selected = selectedStepForExport(fam);
+    const vals = selectedValuesForExport(fam, selected);
+    const benchByKey = new Map();
+    for (const be of fam.benchmarks || []) {
+      benchByKey.set(`${be.kind}:${be.id}`, be);
+    }
+
+    let privateHiddenCount = 0;
+    for (const [k, v] of fam.stats || []) {
+      if (isHiddenCardText(k, redactPrivate, customTerms) || isHiddenCardText(v, redactPrivate, customTerms)) privateHiddenCount++;
+    }
+
+    const candidates = [];
+    const seenIds = new Set();
+    const pushNode = (node, kind, isLive) => {
+      const key = `${kind}:${node.id}`;
+      if (seenIds.has(key)) return;
+      seenIds.add(key);
+      const bench = benchByKey.get(key);
+      const cells = extractNodeMetricCells(node, bench, redactPrivate, customTerms);
+      if (!isLive && Object.keys(cells).length === 0) return;
+
+      const outcome = cleanCardOutcome(node, isLive, redactPrivate, customTerms, cells);
+      candidates.push({
+        key,
+        id: node.id,
+        kind,
+        state: node.state || (isLive ? 'live' : kind),
+        isLive,
+        parent: node.parent || '',
+        label: String(node.title || node.id),
+        cells,
+        outcome,
+        included: false,
+      });
+    };
+
+    if (selected) pushNode(selected, 'step', selected.state === 'live');
+
+    const otherSteps = (fam.steps || []).filter((s) => !selected || s.id !== selected.id).slice().reverse();
+    const branches = (fam.branches || []).filter((b) => b.state !== 'queued').slice().reverse();
+    const liveBranches = selected ? branches.filter((b) => b.parent === selected.id) : [];
+    const olderBranches = selected ? branches.filter((b) => b.parent !== selected.id) : branches;
+
+    if (otherSteps.length) pushNode(otherSteps[0], 'step', false);
+    for (const br of liveBranches) pushNode(br, 'branch', false);
+    for (const st of otherSteps.slice(1)) pushNode(st, 'step', false);
+    for (const br of olderBranches) pushNode(br, 'branch', false);
+
+    candidates.forEach((row, idx) => {
+      row.included = idx < 6;
+    });
+
+    const { catalog: colCatalog, selected: defaultCols } = rankCardColumns(candidates);
+    const selectedCols = (prevOpts.selectedCols || defaultCols)
+      .filter((id) => !id || colCatalog.some((c) => c.id === id))
+      .slice(0, 3);
+
+    const { line: hwLine, clean: hwClean } = hardwareSummaryForExport(fam.host_role);
+    const rigLeft = hwClean?.gpu
+      ? `SINGLE GPU: ${hwClean.gpu}${hwClean.vram_gib ? ` ${hwClean.vram_gib} GB` : ''}${hwClean.ram_gib ? ` · ${hwClean.ram_gib} GB RAM` : ''}`
+      : (hwLine ? `RIG: ${hwLine}` : 'LOCAL RIG');
+
+    const buildWithGpu = vals.build && vals.build !== '-'
+      ? (vals.gpu && vals.gpu !== '-' ? `${vals.build} (${vals.gpu})` : vals.build)
+      : null;
+    const ctxShort = vals.context && vals.context !== '-'
+      ? (String(vals.context).replace(/,/g, '') === '262144' ? '256K'
+        : (String(vals.context).replace(/,/g, '') === '131072' ? '128K' : String(vals.context)))
+      : null;
+    const draftShort = vals.draft && vals.draft !== '-' && vals.draft !== 'none'
+      ? String(vals.draft).replace(/\s*\([^)]*\)/g, '').trim()
+      : null;
+    const kvShort = vals.kv && vals.kv !== '-'
+      ? String(vals.kv).replace(/\s*\([^)]*\)/g, '').trim()
+      : null;
+    const subtitleParts = [
+      buildWithGpu,
+      vals.quant && vals.quant !== '-' ? vals.quant : null,
+      draftShort,
+      ctxShort ? `${ctxShort} ${kvShort ? `${kvShort} KV` : 'ctx'}` : null,
+    ].filter(Boolean);
+
+    const hfChain = (fam.hf_lineage || []).map((n) => n.repo_id);
+    const provParts = hfChain.length
+      ? hfChain.concat(vals.build && vals.build !== '-' ? [vals.build] : [])
+      : [vals.base, vals.lora && vals.lora !== 'none' ? vals.lora : null, vals.build, vals.draft && vals.draft !== 'none' ? vals.draft : null]
+        .filter((x) => x && x !== '-');
+
+    const defaultLayout = prevOpts.layout || (candidates.length >= 2 && colCatalog.length >= 1 ? 'showdown' : 'single');
+    const titleBase = String(fam.name || fam.id).toUpperCase();
+    const defaultTitle = defaultLayout === 'showdown'
+      ? `${titleBase} · BENCHMARK SHOWDOWN`
+      : titleBase;
+    const defaultKicker = [
+      vals.quant && vals.quant !== '-' ? String(vals.quant).toUpperCase() : null,
+      defaultLayout === 'showdown' ? `${candidates.filter((c) => c.included).length} BUILDS COMPARED` : 'LOCAL TELEMETRY RECEIPT',
+      vals.vision === 'off' ? 'TEXT-ONLY' : null,
+    ].filter(Boolean).join(' · ');
+
+    const driftCount = (fam.config_drift || []).length;
+    const rightMeta1 = vals.cache && vals.cache !== '-' ? `Placement: ${vals.cache}` : (fam.desc || '');
+    const publicSummary = sanitizeCardClause(fam.summary || '', redactPrivate, customTerms);
+    const rightMeta2 = publicSummary || (selected?.state === 'live' ? `Live rev: ${selected.title}` : '');
+
+    return {
+      famId: fam.id,
+      layout: defaultLayout,
+      redactPrivate,
+      excludeRaw,
+      privateHiddenCount,
+      showNotes: prevOpts.showNotes !== undefined ? Boolean(prevOpts.showNotes) : true,
+      title: defaultTitle,
+      kicker: defaultKicker,
+      subtitle: subtitleParts.join(' · '),
+      rigTag: rigLeft,
+      badge: driftCount > 0 ? `CONFIG DRIFT (${driftCount})` : 'VERIFIED LOCAL RUNS',
+      badgeTone: driftCount > 0 ? 'warn' : 'green',
+      rightMeta1,
+      rightMeta2,
+      provenance: provParts.join(' → '),
+      footerRight: [vals.gpu && vals.gpu !== '-' ? vals.gpu : null, vals.context && vals.context !== '-' ? `${vals.context} CONTEXT` : null, 'AZIMUTH']
+        .filter(Boolean).join(' · '),
+      colCatalog,
+      selectedCols,
+      rows: candidates,
+      kpis: buildCardKpis(fam, selected, benchByKey, redactPrivate, customTerms),
+      notes: buildCardSummaryCards(fam, selected, redactPrivate, customTerms),
+    };
+  }
+
+  function ensureCardDraft(fam) {
+    if (!fam) return null;
+    if (!cardDraft || cardDraft.famId !== fam.id) {
+      cardDraft = buildCardDraft(fam);
+    }
+    return cardDraft;
+  }
+
+  function buildTelemetryCardSvg(fam, draft) {
+    const W = 1200;
+    const M = 28;
+    const isShowdown = draft.layout === 'showdown';
+    const includedRows = (draft.rows || []).filter((r) => r.included);
+    const includedKpis = (draft.kpis || []).filter((k) => k.included).slice(0, 4);
+    const notes = draft.showNotes ? (draft.notes || []).slice(0, 3) : [];
+
+    // Resolve active dynamic metric columns (0..3, zero empty/dead columns!)
+    const colById = new Map((draft.colCatalog || []).map((c) => [c.id, c]));
+    const activeCols = (draft.selectedCols || [])
+      .map((id) => colById.get(id))
+      .filter(Boolean);
+
+    const topH = 56;
+    const heroH = 104;
+    let bodyH = 0;
+    const rowH = 38;
+    const theadH = 36;
+    const tableStartY = topH + heroH;
+    let notesStartY = tableStartY;
+
+    if (isShowdown) {
+      const count = Math.max(1, includedRows.length);
+      bodyH = 20 + 22 + theadH + count * rowH + 18;
+      notesStartY = tableStartY + bodyH;
+    } else {
+      bodyH = 136;
+      notesStartY = tableStartY + bodyH;
+    }
+
+    const notesH = notes.length ? (20 + 22 + 128 + 20) : 0;
+    const footH = 40;
+    const H = topH + heroH + bodyH + notesH + footH;
+
+    const parts = [];
+    parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`);
+    parts.push(`<rect x="0" y="0" width="${W}" height="${H}" fill="#080706"/>`);
+    parts.push(`<rect x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" fill="none" stroke="#ff8038" stroke-opacity="0.28"/>`);
+
+    // Top Azimuth bar
+    parts.push(`<rect x="1" y="1" width="${W - 2}" height="${topH - 1}" fill="#0f0c09"/>`);
+    parts.push(`<line x1="1" y1="${topH}" x2="${W - 1}" y2="${topH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+
+    // Compass logo mark
+    parts.push(`<g transform="translate(28,14) scale(0.4375)">`);
+    parts.push(`<circle cx="32" cy="32" r="23" fill="none" stroke="#ff6b1a" stroke-width="2.6"/>`);
+    parts.push(`<path d="M32 15 A17 17 0 0 0 15 32 A17 17 0 0 0 32 49" stroke="#ff6b1a" opacity="0.42" stroke-width="1.4" fill="none"/>`);
+    parts.push(`<path d="M32 5V12 M59 32H52 M32 59V52 M5 32H12" fill="none" stroke="#ff6b1a" stroke-width="2.6" stroke-linecap="square"/>`);
+    parts.push(`<path d="M27 37L48 16" stroke="#ff6b1a" stroke-width="3" stroke-linecap="square"/>`);
+    parts.push(`<path d="M40 17L49 15L47 24Z" fill="#ff6b1a"/>`);
+    parts.push(`<circle cx="32" cy="32" r="3.4" fill="#ff6b1a"/>`);
+    parts.push(`</g>`);
+
+    parts.push(`<text x="68" y="27" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="13" font-weight="700" letter-spacing="2.8">AZIMUTH</text>`);
+    parts.push(`<text x="68" y="42" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10" letter-spacing="1.4">LOCAL LLM BENCHMARK TELEMETRY</text>`);
+
+    // Badge chip top-right
+    const badgeText = fitMonoText(draft.badge || 'VERIFIED LOCAL RUNS', 190, 11);
+    const badgeW = Math.max(132, Math.round(badgeText.length * 7.6 + 22));
+    const badgeX = W - M - badgeW;
+    const badgeColor = draft.badgeTone === 'warn' ? '#e3b341' : '#3fb950';
+    parts.push(`<rect x="${badgeX}" y="15" width="${badgeW}" height="26" fill="${badgeColor}" fill-opacity="0.14" stroke="${badgeColor}" stroke-width="1"/>`);
+    parts.push(`<text x="${badgeX + badgeW / 2}" y="32" text-anchor="middle" fill="${badgeColor}" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700" letter-spacing="1.1">${svgEsc(badgeText)}</text>`);
+
+    const rigText = fitMonoText(draft.rigTag || '', badgeX - 310, 12);
+    if (rigText) {
+      parts.push(`<text x="${badgeX - 16}" y="32" text-anchor="end" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="12">${svgEsc(rigText)}</text>`);
+    }
+
+    // Hero strip
+    const heroY = topH;
+    parts.push(`<line x1="1" y1="${heroY + heroH}" x2="${W - 1}" y2="${heroY + heroH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+    parts.push(`<text x="${M}" y="${heroY + 26}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" letter-spacing="1.5">${svgEsc(fitMonoText(draft.kicker, 760, 11))}</text>`);
+    parts.push(`<text x="${M}" y="${heroY + 58}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="24" font-weight="700" letter-spacing="0.4">${svgEsc(fitMonoText(draft.title, 780, 24))}</text>`);
+    parts.push(`<text x="${M}" y="${heroY + 84}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="12">${svgEsc(fitMonoText(draft.subtitle, 780, 12))}</text>`);
+
+    if (draft.rightMeta1) {
+      parts.push(`<text x="${W - M}" y="${heroY + 62}" text-anchor="end" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(fitMonoText(draft.rightMeta1, 355, 11.5))}</text>`);
+    }
+    if (draft.rightMeta2) {
+      parts.push(`<text x="${W - M}" y="${heroY + 82}" text-anchor="end" fill="#3fb950" font-family="${CARD_MONO_FONT}" font-size="11.5" font-weight="600">${svgEsc(fitMonoText(draft.rightMeta2, 355, 11.5))}</text>`);
+    }
+
+    if (isShowdown) {
+      const secY = tableStartY + 24;
+      parts.push(`<text x="${M}" y="${secY}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700" letter-spacing="1.5">01 · HEAD-TO-HEAD LOCAL BENCHMARKS</text>`);
+      parts.push(`<text x="${W - M}" y="${secY}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.3">${svgEsc(`${includedRows.length} BUILDS · SAME HARDWARE`)}</text>`);
+
+      const tblX = M;
+      const tblY = tableStartY + 38;
+      const tblW = W - M * 2; // 1144
+
+      // Dynamic column widths based on number of active metric columns (0..3)
+      let cols;
+      if (activeCols.length === 3) cols = [296, 178, 204, 168, 298];
+      else if (activeCols.length === 2) cols = [308, 224, 224, 388];
+      else if (activeCols.length === 1) cols = [336, 256, 552];
+      else cols = [380, 764];
+
+      const colHeaders = ['BUILD', ...activeCols.map((c) => c.header), 'OUTCOME'];
+      const colX = [tblX];
+      for (let i = 0; i < cols.length - 1; i++) colX.push(colX[i] + cols[i]);
+
+      const rowsToDraw = includedRows.length ? includedRows : [{
+        label: fam.name,
+        isLive: true,
+        cells: {},
+        outcome: 'Select at least one row below',
+      }];
+      const tblH = theadH + rowsToDraw.length * rowH;
+
+      parts.push(`<rect x="${tblX}" y="${tblY}" width="${tblW}" height="${tblH}" fill="#0f0c09" stroke="#ff8038" stroke-opacity="0.28"/>`);
+      parts.push(`<rect x="${tblX + 1}" y="${tblY + 1}" width="${tblW - 2}" height="${theadH - 1}" fill="#130f0b"/>`);
+      parts.push(`<line x1="${tblX}" y1="${tblY + theadH}" x2="${tblX + tblW}" y2="${tblY + theadH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+
+      for (let c = 0; c < cols.length; c++) {
+        if (c > 0) {
+          parts.push(`<line x1="${colX[c]}" y1="${tblY}" x2="${colX[c]}" y2="${tblY + tblH}" stroke="#ff8038" stroke-opacity="0.14"/>`);
+        }
+        const isMetric = c >= 1 && c <= activeCols.length;
+        const tx = isMetric ? colX[c] + cols[c] - 12 : colX[c] + 12;
+        const anchor = isMetric ? 'end' : 'start';
+        parts.push(`<text x="${tx}" y="${tblY + 22}" text-anchor="${anchor}" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700" letter-spacing="1.1">${svgEsc(fitMonoText(colHeaders[c], cols[c] - 20, 10.5))}</text>`);
+      }
+
+      // Compute per-column best & median-duration stats dynamically for honest highlighting
+      const liveRow = rowsToDraw.find((r) => r.isLive);
+      const colStats = activeCols.map((col) => {
+        const valsForCol = rowsToDraw.map((r) => r.cells?.[col.id]?.num).filter((n) => n != null && Number.isFinite(n));
+        const secsForCol = rowsToDraw.map((r) => r.cells?.[col.id]?.secNum).filter((n) => n != null && Number.isFinite(n)).sort((a, b) => a - b);
+        const best = valsForCol.length
+          ? (col.direction === 'lower' ? Math.min(...valsForCol) : Math.max(...valsForCol))
+          : null;
+        const liveVal = liveRow?.cells?.[col.id]?.num;
+        const medSec = secsForCol.length ? secsForCol[Math.floor(secsForCol.length / 2)] : null;
+        return { best, liveVal: Number.isFinite(liveVal) ? liveVal : null, medSec, count: valsForCol.length };
+      });
+
+      rowsToDraw.forEach((row, idx) => {
+        const ry = tblY + theadH + idx * rowH;
+        const ty = ry + 24;
+        if (row.isLive) {
+          parts.push(`<rect x="${tblX + 1}" y="${ry}" width="${tblW - 2}" height="${rowH}" fill="#3fb950" fill-opacity="0.08"/>`);
+          parts.push(`<rect x="${tblX + 1}" y="${ry}" width="3" height="${rowH}" fill="#3fb950"/>`);
+        }
+        if (idx < rowsToDraw.length - 1) {
+          const lineCol = row.isLive ? '#3fb950' : '#ff8038';
+          const lineOp = row.isLive ? '0.35' : '0.14';
+          parts.push(`<line x1="${tblX}" y1="${ry + rowH}" x2="${tblX + tblW}" y2="${ry + rowH}" stroke="${lineCol}" stroke-opacity="${lineOp}"/>`);
+        }
+
+        // Col 0: Build name + optional LIVE badge
+        const maxLabelW = row.isLive ? cols[0] - 68 : cols[0] - 24;
+        const labelStr = fitMonoText(row.label, maxLabelW, 12);
+        parts.push(`<text x="${colX[0] + 13}" y="${ty}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="12" font-weight="${row.isLive ? '700' : '600'}">${svgEsc(labelStr)}</text>`);
+        if (row.isLive) {
+          const pillX = colX[0] + cols[0] - 48;
+          parts.push(`<rect x="${pillX}" y="${ry + 10}" width="38" height="17" fill="#3fb950" fill-opacity="0.16" stroke="#3fb950" stroke-opacity="0.6"/>`);
+          parts.push(`<text x="${pillX + 19}" y="${ry + 22}" text-anchor="middle" fill="#3fb950" font-family="${CARD_MONO_FONT}" font-size="9.5" font-weight="700" letter-spacing="0.8">LIVE</text>`);
+        }
+
+        // Dynamic metric columns (1..activeCols.length)
+        activeCols.forEach((col, mi) => {
+          const cIdx = mi + 1;
+          const cell = row.cells?.[col.id];
+          const st = colStats[mi];
+          if (!cell) {
+            parts.push(`<text x="${colX[cIdx] + cols[cIdx] - 12}" y="${ty}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="11.5">-</text>`);
+            return;
+          }
+          const tol = Math.max(0.001, Math.abs(st.best || 0) * 0.001);
+          const isBest = st.count >= 2 && st.best != null && cell.num != null && Math.abs(cell.num - st.best) <= tol;
+          const isSlowOutlier = col.direction === 'higher' && st.medSec != null && cell.secNum != null && cell.secNum >= st.medSec * 2.2;
+          const isBelowLive = st.count >= 2 && st.liveVal != null && cell.num != null && !row.isLive
+            && (col.direction === 'higher' ? cell.num < st.liveVal * 0.985 : false)
+            && /review|eval|ifeval|bfcl|swe|code|score|acc/i.test(`${col.header} ${col.fullLabel}`);
+          let fill = row.isLive ? '#f3ede4' : '#a99b8c';
+          let weight = '400';
+          if (isSlowOutlier || isBelowLive) {
+            fill = '#ff6b1a';
+            weight = isSlowOutlier ? '700' : '400';
+          } else if (isBest || (row.isLive && st.count >= 2 && col.direction === 'higher' && cell.num != null && st.liveVal != null)) {
+            fill = isBest ? '#3fb950' : (row.isLive ? '#f3ede4' : '#a99b8c');
+            if (isBest) weight = '700';
+          }
+          parts.push(`<text x="${colX[cIdx] + cols[cIdx] - 12}" y="${ty}" text-anchor="end" fill="${fill}" font-family="${CARD_MONO_FONT}" font-size="11.5" font-weight="${weight}">${svgEsc(fitMonoText(cell.text, cols[cIdx] - 22, 11.5))}</text>`);
+        });
+
+        // Final col: Outcome
+        const outIdx = cols.length - 1;
+        const outFill = row.isLive ? '#f3ede4' : '#a99b8c';
+        parts.push(`<text x="${colX[outIdx] + 12}" y="${ty}" fill="${outFill}" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(fitMonoText(row.outcome, cols[outIdx] - 22, 11.5))}</text>`);
+      });
+
+      if (notes.length) {
+        parts.push(`<line x1="1" y1="${notesStartY}" x2="${W - 1}" y2="${notesStartY}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+      }
+    } else {
+      // Single Model Layout: 4-column KPI Strip
+      const kpiList = includedKpis.length ? includedKpis : [{
+        label: 'STATUS',
+        value: fam.tier === 'active' ? 'LIVE' : 'STANDBY',
+        tone: 'green',
+        desc: fam.desc || '',
+      }];
+      const kpiW = (W - 2) / kpiList.length;
+      const ky = tableStartY;
+      parts.push(`<rect x="1" y="${ky}" width="${W - 2}" height="${bodyH}" fill="#0f0c09"/>`);
+      parts.push(`<line x1="1" y1="${ky + bodyH}" x2="${W - 1}" y2="${ky + bodyH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+
+      kpiList.forEach((kpi, idx) => {
+        const kx = 1 + idx * kpiW;
+        if (idx > 0) {
+          parts.push(`<line x1="${kx}" y1="${ky}" x2="${kx}" y2="${ky + bodyH}" stroke="#ff8038" stroke-opacity="0.14"/>`);
+        }
+        const padX = 22;
+        parts.push(`<text x="${kx + padX}" y="${ky + 26}" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.2">${svgEsc(fitMonoText(kpi.label, kpiW - 76, 10.5))}</text>`);
+        parts.push(`<text x="${kx + kpiW - padX}" y="${ky + 26}" text-anchor="end" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700">${String(idx + 1).padStart(2, '0')}</text>`);
+
+        const valFill = kpi.tone === 'green' ? '#3fb950' : (kpi.tone === 'orange' ? '#ff6b1a' : '#f3ede4');
+        const rawVal = String(kpi.value || '').trim();
+        const valSize = rawVal.length <= 10 ? 28 : (rawVal.length <= 14 ? 22 : 18);
+        const valText = fitMonoText(rawVal, kpiW - padX * 2, valSize);
+        parts.push(`<text x="${kx + padX}" y="${ky + 68}" fill="${valFill}" font-family="${CARD_MONO_FONT}" font-size="${valSize}" font-weight="700">${svgEsc(valText)}</text>`);
+
+        const descLines = wrapMonoLines(kpi.desc, kpiW - padX * 2, 11.5, 2);
+        descLines.forEach((line, li) => {
+          parts.push(`<text x="${kx + padX}" y="${ky + 94 + li * 17}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(line)}</text>`);
+        });
+      });
+    }
+
+    // Bottom 3-column summary cards
+    if (notes.length) {
+      const secNum = isShowdown ? '02' : '01';
+      const secTitle = isShowdown ? 'WHAT WE MEASURED · REAL LOCAL SUITES' : 'TESTS EXECUTED · REAL LOCAL BENCHMARKS';
+      const secY = notesStartY + 24;
+      parts.push(`<text x="${M}" y="${secY}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700" letter-spacing="1.5">${secNum} · ${secTitle}</text>`);
+      parts.push(`<text x="${W - M}" y="${secY}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.3">NO MARKETING NUMBERS</text>`);
+
+      const gap = 14;
+      const cardY = notesStartY + 38;
+      const cardH = 128;
+      const cardW = (W - M * 2 - gap * (notes.length - 1)) / notes.length;
+
+      notes.forEach((nc, idx) => {
+        const cx = M + idx * (cardW + gap);
+        parts.push(`<rect x="${cx}" y="${cardY}" width="${cardW}" height="${cardH}" fill="#130f0b" stroke="#ff8038" stroke-opacity="0.26"/>`);
+        parts.push(`<rect x="${cx}" y="${cardY}" width="2.5" height="${cardH}" fill="#ff6b1a"/>`);
+        parts.push(`<line x1="${cx + 14}" y1="${cardY + 38}" x2="${cx + cardW - 14}" y2="${cardY + 38}" stroke="#ff8038" stroke-opacity="0.14"/>`);
+
+        const pillStr = fitMonoText(nc.pill || 'MEASURED', 110, 10.5);
+        const pillW = Math.max(58, Math.round(pillStr.length * 6.8 + 14));
+        const pillX = cx + cardW - 14 - pillW;
+        parts.push(`<rect x="${pillX}" y="${cardY + 11}" width="${pillW}" height="19" fill="#3fb950" fill-opacity="0.14" stroke="#3fb950" stroke-opacity="0.45"/>`);
+        parts.push(`<text x="${pillX + pillW / 2}" y="${cardY + 24}" text-anchor="middle" fill="#3fb950" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700">${svgEsc(pillStr)}</text>`);
+
+        const titleMaxW = Math.max(80, pillX - (cx + 14) - 8);
+        parts.push(`<text x="${cx + 14}" y="${cardY + 25}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="12" font-weight="700">${svgEsc(fitMonoText(nc.title, titleMaxW, 12))}</text>`);
+
+        const bodyLines = wrapMonoLines(nc.body, cardW - 28, 11.5, 4);
+        bodyLines.forEach((line, li) => {
+          parts.push(`<text x="${cx + 14}" y="${cardY + 58 + li * 17}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(line)}</text>`);
+        });
+      });
+    }
+
+    // Bottom provenance bar
+    const footY = H - footH;
+    parts.push(`<rect x="1" y="${footY}" width="${W - 2}" height="${footH - 1}" fill="#0f0c09"/>`);
+    parts.push(`<line x1="1" y1="${footY}" x2="${W - 1}" y2="${footY}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+    const rightFoot = fitMonoText(draft.footerRight || 'AZIMUTH', 340, 11);
+    const leftFoot = fitMonoText(`PROVENANCE: ${draft.provenance || fam.name}`, W - M * 2 - rightFoot.length * 7 - 24, 11);
+    parts.push(`<text x="${M}" y="${footY + 24}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11">${svgEsc(leftFoot)}</text>`);
+    parts.push(`<text x="${W - M}" y="${footY + 24}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="11" letter-spacing="0.8">${svgEsc(rightFoot)}</text>`);
+
+    parts.push('</svg>');
+    return { svg: parts.join(''), width: W, height: H };
+  }
+
+  function rasterizeSvgToPngBlob(svg, width, height, scale = 2) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.addEventListener('load', () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(width * scale);
+          canvas.height = Math.round(height * scale);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas 2D context unavailable'));
+            return;
+          }
+          ctx.fillStyle = '#080706';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.scale(scale, scale);
+          ctx.drawImage(img, 0, 0, width, height);
+          canvas.toBlob((blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error('PNG encoding failed'));
+          }, 'image/png');
+        } catch (err) {
+          reject(err);
+        }
+      });
+      img.addEventListener('error', () => reject(new Error('SVG image decode failed')));
+      img.src = svgDataUri(svg);
+    });
+  }
+
+  function setButtonFlash(btn, msg) {
+    if (!btn) return;
+    const orig = btn.dataset.origLabel || btn.textContent;
+    btn.dataset.origLabel = orig;
+    btn.textContent = msg;
+    setTimeout(() => { if (document.contains(btn)) btn.textContent = orig; }, 2200);
+  }
+
+  function refreshCardPreviewInPlace() {
+    const fam = currentFamily();
+    if (!fam || !cardDraft || cardDraft.famId !== fam.id) return;
+    const img = $('#export-card-preview');
+    const meta = $('#export-card-dims');
+    if (!img) return;
+    const { svg, width, height } = buildTelemetryCardSvg(fam, cardDraft);
+    img.src = svgDataUri(svg);
+    if (meta) meta.textContent = `${width}×${height} SVG · exports ${width * 2}×${height * 2} PNG (2× retina)`;
+  }
+
   function currentExportContent(fam) {
     if (!fam) return '';
     return exportFormat === 'recipe'
@@ -2587,38 +3607,174 @@
       : buildMarkdownRigCard(fam, exportIncludeLinks);
   }
 
+  function renderExportCardBody(fam) {
+    const draft = ensureCardDraft(fam);
+    if (!draft) return '';
+    const { svg, width, height } = buildTelemetryCardSvg(fam, draft);
+    const isShowdown = draft.layout === 'showdown';
+    const secureClipboard = Boolean(window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined');
+
+    const colSlots = [0, 1, 2];
+    const colsPicker = isShowdown && draft.colCatalog.length ? `
+      <div class="export-card-section">
+        <div class="export-card-sec-head">
+          <span>Metric columns (auto-discovered from your imported runs &amp; YAML metrics)</span>
+          <span class="export-card-hint">Pick any 1–3 suites to compare</span>
+        </div>
+        <div class="export-col-grid">
+          ${colSlots.map((slot) => {
+            const curId = draft.selectedCols?.[slot] || '';
+            return `
+              <label class="export-field">
+                <span>Column ${slot + 1}</span>
+                <select class="export-input" data-card-col-slot="${slot}">
+                  <option value="">— Hidden —</option>
+                  ${draft.colCatalog.map((c) => `
+                    <option value="${esc(c.id)}" ${curId === c.id ? 'selected' : ''}>${esc(c.fullLabel)} (${c.includedCount}/${draft.rows.filter((r) => r.included).length})</option>
+                  `).join('')}
+                </select>
+              </label>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const rowsPicker = isShowdown ? `
+      ${colsPicker}
+      <div class="export-card-section">
+        <div class="export-card-sec-head">
+          <span>Rows in comparison (${draft.rows.filter((r) => r.included).length}/${draft.rows.length} selected)</span>
+          <span class="export-card-hint">Check rows to include · edit labels or outcomes inline</span>
+        </div>
+        <div class="export-row-list">
+          ${draft.rows.map((r, idx) => `
+            <div class="export-row-item ${r.isLive ? 'is-live' : ''} ${r.included ? '' : 'is-dim'}">
+              <label class="export-row-check">
+                <input type="checkbox" data-card-row-toggle="${idx}" ${r.included ? 'checked' : ''}>
+                <span class="export-row-badge ${r.isLive ? 'live' : r.state === 'pruned' ? 'pruned' : 'sup'}">${esc(r.isLive ? 'LIVE' : r.state === 'pruned' ? 'PRUNED' : 'SUP')}</span>
+              </label>
+              <input type="text" class="export-input export-row-label" data-card-row-field="label" data-card-row-idx="${idx}" value="${esc(r.label)}" aria-label="Build name">
+              <input type="text" class="export-input export-row-outcome" data-card-row-field="outcome" data-card-row-idx="${idx}" value="${esc(r.outcome)}" aria-label="Outcome note">
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : `
+      <div class="export-card-section">
+        <div class="export-card-sec-head">
+          <span>KPI tiles (${draft.kpis.filter((k) => k.included).length}/4 max)</span>
+          <span class="export-card-hint">Pick up to 4 headline tiles from imported runs &amp; local stats</span>
+        </div>
+        <div class="export-kpi-picker">
+          ${draft.kpis.map((k, idx) => `
+            <label class="export-kpi-opt ${k.included ? 'on' : ''}">
+              <input type="checkbox" data-card-kpi-toggle="${idx}" ${k.included ? 'checked' : ''}>
+              <span class="export-kpi-name">${esc(k.label)}</span>
+              <span class="export-kpi-val">${esc(k.value)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    return `
+      <div class="export-card-stage">
+        <img id="export-card-preview" class="export-card-img" src="${svgDataUri(svg)}" alt="Azimuth telemetry card preview for ${esc(fam.name)}">
+        <div class="export-card-meta">
+          <span id="export-card-dims">${width}×${height} SVG · exports ${width * 2}×${height * 2} PNG (2× retina)</span>
+          ${draft.redactPrivate && draft.privateHiddenCount > 0 ? `<span class="export-card-safe">Public-safe filter active (${draft.privateHiddenCount} internal stat${draft.privateHiddenCount === 1 ? '' : 's'} hidden)</span>` : ''}
+          ${!secureClipboard ? `<span class="export-card-hint">Plain HTTP LAN: use Download PNG (browser blocks image clipboard outside HTTPS/localhost)</span>` : ''}
+        </div>
+      </div>
+      <div class="export-card-controls">
+        <div class="export-card-bar">
+          <div class="export-tabs" role="group" aria-label="Card layout">
+            <button type="button" class="btn ${isShowdown ? 'primary' : ''}" data-action="card-layout" data-layout="showdown">Showdown Table</button>
+            <button type="button" class="btn ${!isShowdown ? 'primary' : ''}" data-action="card-layout" data-layout="single">Single Model</button>
+          </div>
+          <div class="export-actions">
+            <label class="export-check" title="Automatically hide internal/field PR review rows, work IDs, and API spend from public cards">
+              <input type="checkbox" data-action="card-toggle-redact" ${draft.redactPrivate ? 'checked' : ''}>
+              <span>Public-safe filter</span>
+            </label>
+            <label class="export-check" title="Include the 3 bottom benchmark summary cards">
+              <input type="checkbox" data-action="card-toggle-notes" ${draft.showNotes ? 'checked' : ''}>
+              <span>Summary cards</span>
+            </label>
+            <button type="button" class="btn" data-action="card-reset">Reset</button>
+          </div>
+        </div>
+        <div class="export-card-fields">
+          <label class="export-field">
+            <span>Headline</span>
+            <input type="text" class="export-input" data-card-field="title" value="${esc(draft.title)}">
+          </label>
+          <label class="export-field">
+            <span>Kicker</span>
+            <input type="text" class="export-input" data-card-field="kicker" value="${esc(draft.kicker)}">
+          </label>
+          <label class="export-field">
+            <span>Engine / Context line</span>
+            <input type="text" class="export-input" data-card-field="subtitle" value="${esc(draft.subtitle)}">
+          </label>
+          <label class="export-field">
+            <span>Provenance footer</span>
+            <input type="text" class="export-input" data-card-field="provenance" value="${esc(draft.provenance)}">
+          </label>
+          <label class="export-field export-field-wide">
+            <span>Hide metrics/rows matching (comma-separated, saved locally in browser)</span>
+            <input type="text" class="export-input" data-card-exclude="1" value="${esc(draft.excludeRaw || '')}" placeholder="e.g. internal, work, private">
+          </label>
+        </div>
+        ${rowsPicker}
+      </div>
+    `;
+  }
+
   function renderExportModal(fam) {
     if (!fam) return '';
-    const text = currentExportContent(fam);
-    const isMd = exportFormat !== 'recipe';
+    const isCard = exportFormat === 'card';
+    const isMd = exportFormat === 'markdown';
+    const isRecipe = exportFormat === 'recipe';
+    const text = isCard ? '' : currentExportContent(fam);
     return `
       <div class="modal-back" data-action="close-backdrop">
-        <section class="modal" role="dialog" aria-modal="true" aria-label="Export ${esc(fam.name)}">
+        <section class="modal ${isCard ? 'modal-wide' : ''}" role="dialog" aria-modal="true" aria-label="Export ${esc(fam.name)}">
           <div class="modal-head">
             <h2>Export · ${esc(fam.name)}</h2>
             <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
           <div class="modal-sub">
-            One-click shareable tuning receipt (matches <code>azimuth export</code>, generated locally in your browser)
+            ${isCard
+              ? 'Zero-dependency Azimuth telemetry graphic generated in your browser from live measured receipts'
+              : 'One-click shareable tuning receipt (matches <code>azimuth export</code>, generated locally in your browser)'}
           </div>
           <div class="modal-body">
             <div class="export-toolbar">
               <div class="export-tabs" role="tablist" aria-label="Export format">
+                <button type="button" class="btn ${isCard ? 'primary' : ''}" role="tab" aria-selected="${isCard}" data-action="export-format" data-format="card">Telemetry Card</button>
                 <button type="button" class="btn ${isMd ? 'primary' : ''}" role="tab" aria-selected="${isMd}" data-action="export-format" data-format="markdown">Markdown Rig Card</button>
-                <button type="button" class="btn ${!isMd ? 'primary' : ''}" role="tab" aria-selected="${!isMd}" data-action="export-format" data-format="recipe">Recipe JSON</button>
+                <button type="button" class="btn ${isRecipe ? 'primary' : ''}" role="tab" aria-selected="${isRecipe}" data-action="export-format" data-format="recipe">Recipe JSON</button>
               </div>
               <div class="export-actions">
-                ${isMd ? `
-                  <label class="export-check" title="Include clickable #family/node links pointing to this dashboard URL">
-                    <input type="checkbox" data-action="toggle-export-links" ${exportIncludeLinks ? 'checked' : ''}>
-                    <span>Include deep links</span>
-                  </label>
-                ` : ''}
-                <button type="button" class="btn" data-action="download-export">Download ${isMd ? '.md' : '.json'}</button>
-                <button type="button" class="btn primary" data-action="copy-export">Copy ${isMd ? 'Markdown' : 'Recipe JSON'}</button>
+                ${isCard ? `
+                  <button type="button" class="btn" data-action="download-card-svg">Download .svg</button>
+                  <button type="button" class="btn" data-action="copy-card-png">Copy PNG</button>
+                  <button type="button" class="btn primary" data-action="download-card-png">Download PNG</button>
+                ` : `
+                  ${isMd ? `
+                    <label class="export-check" title="Include clickable #family/node links pointing to this dashboard URL">
+                      <input type="checkbox" data-action="toggle-export-links" ${exportIncludeLinks ? 'checked' : ''}>
+                      <span>Include deep links</span>
+                    </label>
+                  ` : ''}
+                  <button type="button" class="btn" data-action="download-export">Download ${isMd ? '.md' : '.json'}</button>
+                  <button type="button" class="btn primary" data-action="copy-export">Copy ${isMd ? 'Markdown' : 'Recipe JSON'}</button>
+                `}
               </div>
             </div>
-            <pre class="export-preview">${esc(text)}</pre>
+            ${isCard ? renderExportCardBody(fam) : `<pre class="export-preview">${esc(text)}</pre>`}
           </div>
         </section>
       </div>
@@ -3171,8 +4327,86 @@
       openModal = { kind: 'export' };
       renderOverlay();
     } else if (action === 'export-format') {
-      exportFormat = btn.dataset.format === 'recipe' ? 'recipe' : 'markdown';
+      const nextFmt = btn.dataset.format;
+      exportFormat = nextFmt === 'recipe' ? 'recipe' : (nextFmt === 'markdown' ? 'markdown' : 'card');
       renderOverlay();
+    } else if (action === 'card-layout') {
+      const fam = currentFamily();
+      const nextLayout = btn.dataset.layout === 'single' ? 'single' : 'showdown';
+      if (fam) {
+        const cur = ensureCardDraft(fam);
+        cardDraft = buildCardDraft(fam, { layout: nextLayout, redactPrivate: cur.redactPrivate, excludeRaw: cur.excludeRaw, showNotes: cur.showNotes });
+        renderOverlay();
+      }
+    } else if (action === 'card-toggle-redact') {
+      const fam = currentFamily();
+      if (fam) {
+        const cur = ensureCardDraft(fam);
+        cardDraft = buildCardDraft(fam, { layout: cur.layout, redactPrivate: Boolean(btn.checked), excludeRaw: cur.excludeRaw, showNotes: cur.showNotes });
+        renderOverlay();
+      }
+    } else if (action === 'card-toggle-notes') {
+      const fam = currentFamily();
+      if (fam) {
+        const cur = ensureCardDraft(fam);
+        cur.showNotes = Boolean(btn.checked);
+        refreshCardPreviewInPlace();
+      }
+    } else if (action === 'card-reset') {
+      const fam = currentFamily();
+      if (fam) {
+        cardDraft = buildCardDraft(fam, { excludeRaw: cardDraft?.excludeRaw });
+        renderOverlay();
+      }
+    } else if (action === 'download-card-svg') {
+      const fam = currentFamily();
+      const draft = ensureCardDraft(fam);
+      if (fam && draft) {
+        const { svg } = buildTelemetryCardSvg(fam, draft);
+        const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `${fam.id || 'azimuth'}-telemetry-card.svg`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+        setButtonFlash(btn, 'Saved SVG ✓');
+      }
+    } else if (action === 'download-card-png') {
+      const fam = currentFamily();
+      const draft = ensureCardDraft(fam);
+      if (fam && draft) {
+        const { svg, width, height } = buildTelemetryCardSvg(fam, draft);
+        rasterizeSvgToPngBlob(svg, width, height, 2)
+          .then((blob) => {
+            const href = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = href;
+            a.download = `${fam.id || 'azimuth'}-telemetry-card.png`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(href), 1000);
+            setButtonFlash(btn, 'Saved PNG ✓');
+          })
+          .catch(() => setButtonFlash(btn, 'PNG failed'));
+      }
+    } else if (action === 'copy-card-png') {
+      const fam = currentFamily();
+      const draft = ensureCardDraft(fam);
+      if (fam && draft) {
+        if (!window.isSecureContext || !navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+          setButtonFlash(btn, 'Use Download PNG');
+          return;
+        }
+        const { svg, width, height } = buildTelemetryCardSvg(fam, draft);
+        rasterizeSvgToPngBlob(svg, width, height, 2)
+          .then((blob) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]))
+          .then(() => setButtonFlash(btn, 'Copied PNG ✓'))
+          .catch(() => setButtonFlash(btn, 'Use Download PNG'));
+      }
     } else if (action === 'toggle-export-links') {
       exportIncludeLinks = Boolean(btn.checked);
       renderOverlay();
@@ -3238,8 +4472,75 @@
     }
   });
 
+  document.addEventListener('input', (ev) => {
+    const t = ev.target;
+    if (!t || !cardDraft || openModal?.kind !== 'export' || exportFormat !== 'card') return;
+    if (t.dataset?.cardField) {
+      const key = t.dataset.cardField;
+      if (['title', 'kicker', 'subtitle', 'provenance'].includes(key)) {
+        cardDraft[key] = t.value;
+        refreshCardPreviewInPlace();
+      }
+    } else if (t.dataset?.cardRowField && t.dataset.cardRowIdx != null) {
+      const idx = Number(t.dataset.cardRowIdx);
+      const field = t.dataset.cardRowField;
+      const row = cardDraft.rows?.[idx];
+      if (row && (field === 'label' || field === 'outcome')) {
+        row[field] = t.value;
+        refreshCardPreviewInPlace();
+      }
+    }
+  });
+
+  document.addEventListener('change', (ev) => {
+    const t = ev.target;
+    if (!t || !cardDraft || openModal?.kind !== 'export' || exportFormat !== 'card') return;
+    if (t.dataset?.cardExclude) {
+      const fam = currentFamily();
+      if (fam) {
+        saveCardExcludeTerms(t.value);
+        cardDraft = buildCardDraft(fam, { layout: cardDraft.layout, redactPrivate: cardDraft.redactPrivate, excludeRaw: t.value, showNotes: cardDraft.showNotes });
+        renderOverlay();
+      }
+    } else if (t.dataset?.cardColSlot != null) {
+      const slot = Number(t.dataset.cardColSlot);
+      if (slot >= 0 && slot < 3) {
+        const next = [cardDraft.selectedCols?.[0] || '', cardDraft.selectedCols?.[1] || '', cardDraft.selectedCols?.[2] || ''];
+        next[slot] = t.value || '';
+        cardDraft.selectedCols = next;
+        refreshCardPreviewInPlace();
+      }
+    } else if (t.dataset?.cardRowToggle != null) {
+      const idx = Number(t.dataset.cardRowToggle);
+      const row = cardDraft.rows?.[idx];
+      if (row) {
+        row.included = Boolean(t.checked);
+        const item = t.closest('.export-row-item');
+        if (item) item.classList.toggle('is-dim', !row.included);
+        const head = t.closest('.export-card-section')?.querySelector('.export-card-sec-head span');
+        if (head) head.textContent = `Rows in comparison (${cardDraft.rows.filter((r) => r.included).length}/${cardDraft.rows.length} selected)`;
+        refreshCardPreviewInPlace();
+      }
+    } else if (t.dataset?.cardKpiToggle != null) {
+      const idx = Number(t.dataset.cardKpiToggle);
+      const kpi = cardDraft.kpis?.[idx];
+      if (kpi) {
+        const curOn = cardDraft.kpis.filter((k) => k.included).length;
+        if (t.checked && curOn >= 4) {
+          t.checked = false;
+          return;
+        }
+        kpi.included = Boolean(t.checked);
+        const opt = t.closest('.export-kpi-opt');
+        if (opt) opt.classList.toggle('on', kpi.included);
+        const head = t.closest('.export-card-section')?.querySelector('.export-card-sec-head span');
+        if (head) head.textContent = `KPI tiles (${cardDraft.kpis.filter((k) => k.included).length}/4 max)`;
+        refreshCardPreviewInPlace();
+      }
+    }
+  });
+
   document.addEventListener('keydown', (ev) => {
-    if (ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (ev.key === 'Escape') {
       if (openModal) {
@@ -3256,6 +4557,7 @@
         return;
       }
     }
+    if (ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
     if (openModal || !DATA) return;
     if (ev.key === '0') {
       viewMode = 'overview';

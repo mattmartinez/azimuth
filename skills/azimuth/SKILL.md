@@ -60,6 +60,7 @@ Use this when the user asks you to install or set up Azimuth for their machine.
       - *"Would this model work on my machine?"* (paste a model name or Hugging Face link)
       - *"Read this tweet / post. Can we do this here?"* (paste a link or screenshot of a new trick, quant, or engine release)
       - *"Try this model (or tweak), benchmark it, and log whether it's faster or better."*
+      - *"Export a benchmark graphic for my live model so I can share it."*
       - *"What's worth trying next on my hardware?"*
       - *"Reconcile Azimuth with what I'm actually running right now."*
       - *"Check for new local LLM updates every morning and tell me if anything is worth trying."*
@@ -113,7 +114,9 @@ Azimuth automatically checks apples-to-apples comparability (suite, task, sample
 - **Record a benchmarked experiment:** Set `state: testing` on the branch, attach `workbench_id` (if logged in `results.jsonl`) and/or exact measured `metrics: [[label, before, after], ...]`, and summarize real findings in `why:`.
 - **Promote a winner to live:** Change the previous live step's `state` from `live` → `sup`, append a new step with `state: live` and minimal `set:` deltas + measured `metrics`, and remove (or reparent) the promoted branch.
 - **Reject a dead end:** Set `state: pruned` on the branch, record the exact measured numbers that caused the rejection, and write a clear verdict in `why:`.
-- **Share or export a model card / static site:** When the user asks to share their setup (for Reddit, GitHub, or another agent), run `./azimuth export my-rig [family-id] --format markdown` (optionally `--base-url <url>` for `#family/node` permalinks), `--format recipe` for Azimuth recipe JSON, or `--format site --out <dir>` for a self-contained static dashboard. Users can also click **Export ↗** (or press `e`) directly in the web UI or **Copy link** in any Inspector pane with zero CLI required.
+- **Share or export a telemetry graphic, model card, or static site:** Users can click **Export** (or press `e`) on any family in the web UI to generate a **Telemetry Card** (`2×` retina PNG or crisp SVG, in **Showdown Table** or **Single Model** layout), **Markdown Rig Card**, or **Recipe JSON** directly in the browser with zero server dependencies.
+  - **Making any custom test suite show up cleanly on the PNG graphic:** Azimuth's Telemetry Card modal dynamically discovers columns from whatever the user actually measured — imported `runs/` receipts from `azimuth import` (`llama-bench`, `KLD`, `Inspect AI`, `ledger.jsonl`, or custom canonical JSON for any user harness like SWE-bench, Aider, RULER, or local pytest evals), hydrated `results.jsonl`, and `metrics:` rows in `lineage.yaml`. Whenever you log custom `metrics: [[label, before, after], ...]` across steps or branches, **reuse the exact same `label`** for the same test suite across revisions so Azimuth groups them into one apples-to-apples column automatically (users can also pick any 1–3 columns via dropdowns in the Export modal and redact private rows with the Public-safe filter or custom exclude box).
+  - For CLI exports, run `./azimuth export my-rig [family-id] --format markdown` (optionally `--base-url <url>` for `#family/node` permalinks), `--format recipe` for Azimuth recipe JSON, or `--format site --out <dir>` for a self-contained static dashboard.
 
 ### Refresh & verify after editing
 - Both Docker Compose and `azimuth serve` automatically recompile within ~2 seconds when `my-rig/lineage.yaml` or `my-rig/tuneables.yaml` changes.
