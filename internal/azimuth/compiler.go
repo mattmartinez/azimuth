@@ -1995,6 +1995,7 @@ func BuildTreeJSON(
 
 	return &TreePayload{
 		SchemaVersion: SchemaVersion,
+		Version:       buildVersionTag(),
 		GeneratedAt:   isoNow(),
 		Snapshot:      snapshot,
 		Footnote:      asString(lineage["footnote"]),
@@ -2015,6 +2016,17 @@ func BuildTreeJSON(
 		Benchmarks: allBenchmarks,
 		Families:   families,
 	}, nil
+}
+
+// BuildVersion is injected by cmd/azimuth from ldflags or Go module build info.
+var BuildVersion = "dev"
+
+func buildVersionTag() string {
+	v := strings.TrimSpace(BuildVersion)
+	if v == "" || v == "dev" || v == "(devel)" {
+		return ""
+	}
+	return v
 }
 
 // --- small typed conversion helpers ---

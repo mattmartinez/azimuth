@@ -677,6 +677,9 @@ func renderMarkdownRigCard(tree *TreePayload, fam *CompiledFamily, baseURL strin
 			result := formatStepEvidence(st, benchPtr)
 
 			tag := strings.ToUpper(st.State)
+			if st.State == "sup" {
+				tag = "KEPT"
+			}
 			stepLabel := fmt.Sprintf("%02d. %s", i+1, mdCell(st.Title))
 			if link := nodePermalink(baseURL, fam.ID, st.ID); link != "" {
 				stepLabel = fmt.Sprintf("[%s](%s)", stepLabel, link)

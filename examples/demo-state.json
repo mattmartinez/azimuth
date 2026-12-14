@@ -189,6 +189,23 @@
         "key_tags": ["gguf", "ternary", "2-bit"]
       },
       "summary": "PQ2_0 packed ternary checkpoint fitting fully in 16 GB VRAM at 256K rk8v4 context."
+    },
+    "mlx-community/Qwen4-35B-A3B-4bit": {
+      "repo_id": "mlx-community/Qwen4-35B-A3B-4bit",
+      "fetched_at": "2026-12-05T18:00:00Z",
+      "base_models": ["Qwen/Qwen4-35B-A3B"],
+      "relation": "quantized",
+      "license": "apache-2.0",
+      "pipeline_tag": "text-generation",
+      "tags": ["mlx", "4-bit", "apple-silicon"],
+      "quant": {
+        "formats": ["MLX"],
+        "schemes": ["4-bit"],
+        "weight_files": 4,
+        "sample_files": ["model-00001-of-00004.safetensors"],
+        "key_tags": ["mlx", "4-bit"]
+      },
+      "summary": "4-bit MLX quantization of Qwen4-35B-A3B for Apple Silicon unified memory."
     }
   }
 }

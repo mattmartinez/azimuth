@@ -734,7 +734,7 @@
     const lap = DATA.rig?.laptop || {};
     const pendingCnt = pendingIntakeCount();
     const prioCnt = priorityIntakeCount();
-    const inboxBtn = `<button type="button" class="btn ${prioCnt > 0 ? 'inbox-prio' : ''}" data-action="open-inbox">Inbox (${pendingCnt})</button>`;
+    const inboxBtn = `<button type="button" class="btn ${prioCnt > 0 ? 'inbox-prio' : ''}" data-action="open-inbox" title="Upstream release &amp; PR inbox (I)">Inbox (${pendingCnt})</button>`;
     const demoPill = isDemoMode() ? '<span class="demo-pill" title="Interactive sample dataset">DEMO</span>' : '';
     const ghCta = isDemoMode()
       ? '<a class="btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">★ GitHub ↗</a>'
@@ -753,7 +753,7 @@
           <span class="topbar-sub">/ ${esc(rigSub || 'Local LLM rig')}</span>
           <div class="topbar-actions">
             ${inboxBtn}
-            <button type="button" class="btn" data-action="open-benchmarks">Benchmarks</button>
+            <button type="button" class="btn" data-action="open-benchmarks" title="Recommended benchmarks &amp; receipts guide (B)">Benchmarks</button>
             <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health</button>
             ${ghCta}
           </div>
@@ -772,9 +772,9 @@
         <span class="topbar-sub">/ ${esc(fam.desc)} · ${fam.tier === 'active' ? 'ACTIVE' : 'STANDBY'}</span>
         <div class="topbar-actions">
           ${inboxBtn}
-          <button type="button" class="btn" data-action="open-export">Export</button>
-          <button type="button" class="btn" data-action="open-spec">Full Spec (${totalKnobs})</button>
-          <button type="button" class="btn" data-action="open-benchmarks">Benchmarks</button>
+          <button type="button" class="btn" data-action="open-export" title="Export Telemetry Card PNG/SVG, Markdown, or Recipe JSON (E)">Export</button>
+          <button type="button" class="btn" data-action="open-spec" title="Inspect full inherited configuration (F)">Full Spec (${totalKnobs})</button>
+          <button type="button" class="btn" data-action="open-benchmarks" title="Recommended benchmarks &amp; receipts guide (B)">Benchmarks</button>
           <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health</button>
           ${ghCta}
         </div>
@@ -1012,7 +1012,7 @@
                   <rect class="bar-track" x="0" y="2" width="320" height="10"/>
                   <rect class="bar-fill ${barCls}" x="0" y="2" width="${w}" height="10"/>
                 </svg>
-                <span class="chart-val">${esc(r.wall_s)} s${r.avg_tok_s ? ` · ${esc(r.avg_tok_s)}t/s` : ''}<span class="cta">›</span></span>
+                <span class="chart-val">${esc(r.wall_s)} s${r.avg_tok_s ? ` · ${esc(r.avg_tok_s)} tok/s` : ''}<span class="cta">›</span></span>
               </button>
             `;
           }).join('')}
@@ -1722,11 +1722,12 @@
           <p>Sample workstation + laptop rig showing kept revisions, rejected dead ends, live config drift, and upstream release triage. Single static Go binary, zero accounts.</p>
         </div>
         <div class="demo-banner-actions">
+          <button type="button" class="btn primary" data-action="open-demo-export">Try Telemetry Card →</button>
           <div class="demo-install">
             <code>${esc(installCmd)}</code>
             <button type="button" class="btn" data-action="copy-inbox-text" data-text="${esc(installCmd)}">Copy</button>
           </div>
-          <a class="btn primary" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">★ Star on GitHub ↗</a>
+          <a class="btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">★ Star on GitHub ↗</a>
           <button type="button" class="btn" data-action="dismiss-demo" aria-label="Dismiss demo banner">Dismiss ×</button>
         </div>
       </section>
@@ -1739,7 +1740,7 @@
           <div class="kpi-tile">
             <span class="kpi-lbl">Active rig</span>
             <span class="kpi-val">${actives.length}</span>
-            <span class="kpi-note">${standbys.length} standby tucked in rail</span>
+            <span class="kpi-note">${standbys.length ? `<button type="button" class="kpi-link" data-action="open-standby">${standbys.length} standby · view ▸</button>` : 'All models active'}</span>
           </div>
           <div class="kpi-tile">
             <span class="kpi-lbl">Benchmarked</span>
@@ -2293,9 +2294,10 @@
     const alarm = activeAlarmState(fam);
     const barCls = alarm ? (alarm.level === 'danger' ? 'impact-danger' : 'impact-warn') : '';
     const driftLabel = driftCheckActive() ? `${DATA.counts?.config_drifts || 0} DRIFT` : 'DRIFT CHECK OFF';
+    const verStr = DATA.version && DATA.version !== 'dev' ? ` ${DATA.version}` : '';
     return `
       <footer class="status ${barCls}" role="status">
-        <span class="status-brand">■ AZIMUTH</span>
+        <span class="status-brand">■ AZIMUTH${esc(verStr)}</span>
         <span class="sep">│</span>
         <span class="status-prov">${esc(prov)}</span>
         <span class="sep status-prov">│</span>
@@ -2303,7 +2305,8 @@
         <span class="status-right">
           <span class="status-motto">EVERYTHING IS A HYPOTHESIS.</span>
           <a class="status-btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">GITHUB ↗</a>
-          <button type="button" class="status-btn status-bench-btn" data-action="open-benchmarks">BENCHMARKS</button>
+          <button type="button" class="status-btn status-bench-btn" data-action="open-benchmarks" title="Recommended benchmarks &amp; receipts guide (B)">BENCHMARKS</button>
+          <button type="button" class="status-btn" data-action="open-shortcuts" title="Keyboard shortcuts (?)">KEYS ?</button>
           <button type="button" class="status-btn" data-action="open-health">HEALTH</button>
         </span>
       </footer>
@@ -2508,7 +2511,8 @@
         const num = String(idx + 1).padStart(2, '0');
         let label = `${num}. ${mdCell(st.title)}`;
         if (includeLinks) label = `[${label}](${linkFor(st.id)})`;
-        lines.push(`| ${label} | ${mdCell(String(st.state || '').toUpperCase())} | ${mdCell(chg)} | ${mdCell(ev)} |`);
+        const stTag = st.state === 'sup' ? 'KEPT' : String(st.state || '').toUpperCase();
+        lines.push(`| ${label} | ${mdCell(stTag)} | ${mdCell(chg)} | ${mdCell(ev)} |`);
       });
       lines.push('');
     }
@@ -2596,7 +2600,19 @@
 
   const CARD_EXCLUDE_STORAGE_KEY = 'azimuth:card-exclude';
   const CARD_PUBLIC_FILTER_RE = /^\s*\[(?:private|internal|work)\]|\b(?:private|internal|confidential|proprietary)\b|\b\d+-pr\b|\bfield\s*(?:suite|subset|sweep|record|vs|\()|\bF\+P\b|\b(?:api\s+)?(?:cost|spend)\b|\$\d+(?:\.\d+)?|#\d{3,5}\b/i;
+  const CARD_PRIVATE_TEXT_RE = /(?:\/(?:Users|home|root|srv|var|etc|opt)\/[^\s,;·|()]+|[A-Za-z]:\\Users\\[^\s,;·|()]+|\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b|\b[a-z0-9-]+\.(?:lan|local)\b|\$\d+(?:\.\d+)?|#\d{3,5}\b)/gi;
   const CARD_MONO_FONT = "ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace";
+  const CARD_REPO_URL = 'github.com/mattmartinez/azimuth';
+  const CARD_ASPECTS = {
+    auto: { label: 'Auto', width: 1200, height: null },
+    '16:9': { label: '16:9', width: 1200, height: 675 },
+    og: { label: '1200×630', width: 1200, height: 630 },
+    '1:1': { label: '1:1', width: 1200, height: 1200 },
+  };
+
+  function escapeRegExp(s) {
+    return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
 
   function loadCardExcludeTerms() {
     try {
@@ -2634,6 +2650,35 @@
       }
     }
     return false;
+  }
+
+  function redactCardFreeText(raw, redactPrivate, customTerms) {
+    let s = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (!s) return { text: '', count: 0 };
+    let count = 0;
+
+    if (redactPrivate) {
+      s = s.replace(CARD_PRIVATE_TEXT_RE, () => {
+        count++;
+        return '[REDACTED]';
+      });
+    }
+
+    if (customTerms && customTerms.length) {
+      const ordered = [...customTerms].sort((a, b) => b.length - a.length);
+      for (let i = 0; i < ordered.length; i++) {
+        const term = ordered[i];
+        if (!term) continue;
+        const re = new RegExp(escapeRegExp(term), 'gi');
+        s = s.replace(re, () => {
+          count++;
+          return '[REDACTED]';
+        });
+      }
+    }
+
+    s = s.replace(/(?:\[REDACTED\]\s*){2,}/g, '[REDACTED] ').trim();
+    return { text: s, count };
   }
 
   function fitMonoText(text, maxPx, fontSize) {
@@ -2783,12 +2828,14 @@
       const hasWbMetric = (node.metrics || []).some((m) => /workbench/i.test(String(m[0] || '')));
       cells['bench:wall'] = {
         id: 'bench:wall',
-        header: hasWbMetric ? 'WORKBENCH' : 'BENCHMARK',
-        fullLabel: hasWbMetric ? 'Workbench' : 'Benchmark time',
-        text: parts.join(' · '),
+        header: hasWbMetric ? 'WORKBENCH' : 'SUITE WALL',
+        fullLabel: hasWbMetric ? 'Workbench wall time' : 'Suite wall time',
+        text: parts.slice(0, 2).join(' · '),
+        compactText: `${wallNum.toFixed(1)} s`,
         num: wallNum,
         direction: 'lower',
         secNum: wallNum,
+        hasExplicitDelta: false,
         priority: 95,
       };
     }
@@ -2799,9 +2846,11 @@
         header: 'AVG DECODE',
         fullLabel: 'Avg decode (tok/s)',
         text: `${t.toFixed(1)} tok/s`,
+        compactText: `${t.toFixed(1)} t/s`,
         num: t,
         direction: 'higher',
         secNum: null,
+        hasExplicitDelta: false,
         priority: 52,
       };
     }
@@ -2815,7 +2864,7 @@
         deltaByKey.set(String(d.key || d.label || ''), d);
       }
       const rMetrics = run.metrics || [];
-      rMetrics.slice(0, 3).forEach((m, mi) => {
+      rMetrics.slice(0, 4).forEach((m, mi) => {
         const mLabel = String(m.label || m.key || '').trim();
         if (!mLabel || isHiddenCardText(mLabel, redactPrivate, customTerms)) return;
         const colId = `run:${normMetricId(run.suite || suiteName)}:${normMetricId(m.key || mLabel)}`;
@@ -2823,20 +2872,26 @@
         const rawHdr = (rMetrics.length === 1 || (mi === 0 && isGenericSub))
           ? suiteName
           : mLabel.replace(/\s*@\s*\d+\s*ctx$/i, '').trim();
-        let valText = formatExportMetricVal(m.value, m.unit);
+        const baseVal = formatExportMetricVal(m.value, m.unit);
+        const compactBase = baseVal.replace(/\s+tok\/s$/i, ' t/s');
+        let valText = baseVal;
         const delta = deltaByKey.get(String(m.key || mLabel));
-        if (delta && delta.delta_pct != null && Number.isFinite(Number(delta.delta_pct)) && !delta.within_noise) {
+        const hasDelta = Boolean(delta && delta.delta_pct != null && Number.isFinite(Number(delta.delta_pct)) && !delta.within_noise);
+        if (hasDelta) {
           const dp = Number(delta.delta_pct);
-          valText += ` (${dp > 0 ? '+' : ''}${dp.toFixed(1)}%)`;
+          valText = `${compactBase} (${dp > 0 ? '+' : ''}${dp.toFixed(1)}%)`;
         }
         cells[colId] = {
           id: colId,
           header: shortMetricHeader(rawHdr),
           fullLabel: rawHdr === suiteName ? suiteName : `${suiteName}: ${mLabel}`,
           text: valText,
+          compactText: compactBase,
           num: Number.isFinite(Number(m.value)) ? Number(m.value) : null,
           direction: m.direction === 'lower' ? 'lower' : 'higher',
           secNum: null,
+          hasExplicitDelta: hasDelta,
+          isImported: run.source === 'imported',
           priority: mi === 0 ? 92 : 82,
         };
       });
@@ -2872,31 +2927,33 @@
     return cells;
   }
 
-  function cleanCardOutcome(node, isLive, redactPrivate, customTerms, cells) {
-    const raw = isLive
+  function cleanCardOutcome(node, isLive, isBaseline, redactPrivate, customTerms) {
+    const rawPrimary = isLive
       ? (node.kept_reason || '')
-      : (node.stage || node.kept_reason || '');
-    const safe = sanitizeCardClause(raw, redactPrivate, customTerms);
-    if (safe && safe.length >= 10) return safe;
-
-    const firstCell = cells['bench:wall'] || Object.values(cells)[0];
-    if (isLive) {
-      return firstCell ? `Live winner (${firstCell.text})` : 'Current live baseline';
+      : (node.kept_reason || node.stage || '');
+    const safePrimary = sanitizeCardClause(rawPrimary, redactPrivate, customTerms);
+    if (safePrimary && safePrimary.length >= 8) {
+      return redactCardFreeText(safePrimary, redactPrivate, customTerms).text;
     }
-    const parts = [];
-    if (node.state === 'pruned') parts.push('Pruned');
-    else if (node.state === 'sup') parts.push('Superseded');
-    if (firstCell) parts.push(firstCell.text);
-    if (parts.length > 1) return parts.join(' · ');
-    const whySafe = sanitizeCardClause(String(node.why || '').split('.')[0], redactPrivate, customTerms);
-    return whySafe || (node.state === 'pruned' ? 'Pruned after local test' : 'Earlier revision');
+
+    const firstLine = String(node.why || '').split(/\n/)[0].replace(/^[-*•]\s+/, '').trim();
+    const firstSentence = firstLine.split(/(?<=[.!?])\s+(?=[A-Z0-9])/)[0].replace(/\.$/, '').trim();
+    const whySafe = sanitizeCardClause(firstSentence, redactPrivate, customTerms);
+    if (whySafe && whySafe.length >= 8) {
+      return redactCardFreeText(whySafe, redactPrivate, customTerms).text;
+    }
+
+    if (isLive) return 'Current live config';
+    if (isBaseline) return 'Initial baseline';
+    if (node.state === 'pruned') return 'Pruned after local test';
+    return 'Earlier kept step';
   }
 
   function extractCardPill(raw) {
     const s = String(raw || '');
     const m = s.match(/(?<![\d.])\d+\s*\/\s*\d+(?!\.\d)|\d[\d,]*(?:\.\d+)?%|\d[\d,]*(?:\.\d+)?\s*(?:tok\/s|t\/s|GiB|GB|ms)\b|\d+(?:\.\d+)?\s*s\b|\b\d+K\b/i);
     if (!m) return 'MEASURED';
-    return m[0].replace(/\s+/g, '');
+    return m[0].replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim();
   }
 
   function extractCardKpiVal(raw) {
@@ -3038,12 +3095,14 @@
         const title = (isGeneric || (run.metrics || []).length === 1) ? suiteName : mLbl.replace(/\s*@\s*\d+\s*ctx$/i, '');
         const valStr = formatExportMetricVal(m.value, m.unit);
         const delta = deltaByKey.get(String(m.key || mLbl));
-        const descParts = [`${suiteName}${run.task ? ` (${run.task})` : ''}`];
-        if (m.stderr != null && Number.isFinite(Number(m.stderr))) descParts.push(`±${Number(m.stderr)}`);
+        const descParts = [];
         if (delta && delta.delta_pct != null && Number.isFinite(Number(delta.delta_pct))) {
           const p = Number(delta.delta_pct);
-          descParts.push(`${p > 0 ? '+' : ''}${p.toFixed(1)}% vs baseline`);
+          descParts.push(`${p > 0 ? '+' : ''}${p.toFixed(1)}% vs base`);
         }
+        if (m.stderr != null && Number.isFinite(Number(m.stderr))) descParts.push(`±${Number(m.stderr)}`);
+        const taskTag = run.task ? String(run.task).replace(/^inspect_evals\//i, '') : '';
+        descParts.push(taskTag && taskTag.toLowerCase() !== suiteName.toLowerCase() ? `${suiteName} · ${taskTag}` : suiteName);
         const tone = /tok\/s|t\/s/i.test(String(m.unit || '')) ? 'orange' : (m.direction === 'higher' ? 'green' : 'text');
         pushKpi(`kpi-run-${ri}-${mi}`, title.toUpperCase(), valStr, tone, descParts.join(' · '));
       });
@@ -3081,8 +3140,8 @@
     return kpis;
   }
 
-  function rankCardColumns(rows) {
-    const included = rows.filter((r) => r.included);
+  function rankCardColumns(rows, useAllRows = false) {
+    const included = useAllRows ? rows : rows.filter((r) => r.included);
     const catalogMap = new Map();
     for (const r of rows) {
       for (const cell of Object.values(r.cells || {})) {
@@ -3096,12 +3155,14 @@
             totalCount: 0,
             includedCount: 0,
             onLive: false,
+            isImported: Boolean(cell.isImported),
           });
         }
         const entry = catalogMap.get(cell.id);
         entry.totalCount++;
-        if (r.included) entry.includedCount++;
+        if (useAllRows || r.included) entry.includedCount++;
         if (r.isLive) entry.onLive = true;
+        if (cell.isImported) entry.isImported = true;
         if (cell.priority > entry.priority) entry.priority = cell.priority;
       }
     }
@@ -3120,6 +3181,8 @@
     for (const col of catalog) {
       if (selected.length >= 3) break;
       if (col.includedCount === 0 && included.length > 0) continue;
+      // Avoid picking a sparse 1-row column that isn't even on LIVE once we already have 2 solid columns
+      if (selected.length >= 2 && col.includedCount < 2 && !col.onLive) continue;
       // Avoid picking redundant bench:tps alongside a richer speed/throughput column unless needed
       if (col.id === 'bench:tps' && selected.some((id) => /decode|throughput|tok_s|read|speed|tg_tok/i.test(id))) continue;
       selected.push(col.id);
@@ -3128,15 +3191,22 @@
   }
 
   function buildCardDraft(fam, prevOpts = {}) {
-    const redactPrivate = prevOpts.redactPrivate !== undefined ? Boolean(prevOpts.redactPrivate) : true;
-    const excludeRaw = prevOpts.excludeRaw !== undefined ? String(prevOpts.excludeRaw) : loadCardExcludeTerms();
+    const prevDraft = prevOpts.reset ? null : (prevOpts.prevDraft || null);
+    const redactPrivate = prevOpts.redactPrivate !== undefined
+      ? Boolean(prevOpts.redactPrivate)
+      : (prevDraft ? Boolean(prevDraft.redactPrivate) : true);
+    const excludeRaw = prevOpts.excludeRaw !== undefined
+      ? String(prevOpts.excludeRaw)
+      : (prevDraft ? String(prevDraft.excludeRaw || '') : loadCardExcludeTerms());
     const customTerms = parseExcludeList(excludeRaw);
+    const aspect = prevOpts.aspect || prevDraft?.aspect || 'auto';
     const selected = selectedStepForExport(fam);
     const vals = selectedValuesForExport(fam, selected);
     const benchByKey = new Map();
     for (const be of fam.benchmarks || []) {
       benchByKey.set(`${be.kind}:${be.id}`, be);
     }
+    const baselineStepId = (fam.steps && fam.steps[0]) ? fam.steps[0].id : null;
 
     let privateHiddenCount = 0;
     for (const [k, v] of fam.stats || []) {
@@ -3149,19 +3219,31 @@
       const key = `${kind}:${node.id}`;
       if (seenIds.has(key)) return;
       seenIds.add(key);
+      const isBaseline = kind === 'step' && Boolean(baselineStepId && node.id === baselineStepId);
       const bench = benchByKey.get(key);
       const cells = extractNodeMetricCells(node, bench, redactPrivate, customTerms);
       if (!isLive && Object.keys(cells).length === 0) return;
 
-      const outcome = cleanCardOutcome(node, isLive, redactPrivate, customTerms, cells);
+      const labelRaw = String(node.title || node.id);
+      if (!isLive && isHiddenCardText(labelRaw, redactPrivate, customTerms)) {
+        privateHiddenCount++;
+        return;
+      }
+
+      const outcome = cleanCardOutcome(node, isLive, isBaseline, redactPrivate, customTerms);
+      const hasImportedRun = (node.run_results || []).some((r) => r.source === 'imported');
+      const hasCustomOrBench = Boolean(bench) || (node.run_results || []).length > 0;
       candidates.push({
         key,
         id: node.id,
         kind,
         state: node.state || (isLive ? 'live' : kind),
         isLive,
+        isBaseline,
+        hasImportedRun,
+        hasCustomOrBench,
         parent: node.parent || '',
-        label: String(node.title || node.id),
+        label: labelRaw,
         cells,
         outcome,
         included: false,
@@ -3180,14 +3262,73 @@
     for (const st of otherSteps.slice(1)) pushNode(st, 'step', false);
     for (const br of olderBranches) pushNode(br, 'branch', false);
 
-    candidates.forEach((row, idx) => {
-      row.included = idx < 6;
+    // First rank columns across all candidates to discover which rows actually share comparable data
+    const initialRank = rankCardColumns(candidates, true);
+    const seedColSet = new Set(initialRank.selected);
+
+    if (prevDraft && prevDraft.rows && prevDraft.rows.length) {
+      const prevRowByKey = new Map(prevDraft.rows.map((r) => [r.key, r]));
+      candidates.forEach((row) => {
+        const pr = prevRowByKey.get(row.key);
+        if (pr) {
+          row.included = Boolean(pr.included);
+        }
+      });
+      if (!candidates.some((r) => r.included) && candidates.length) {
+        candidates[0].included = true;
+      }
+    } else {
+      // Smart default selection: include LIVE, plus up to 5 rows that carry data in the top columns (always prioritizing R01 baseline)
+      const picked = new Set();
+      const liveRow = candidates.find((r) => r.isLive) || candidates[0];
+      if (liveRow) picked.add(liveRow.key);
+      const baseRow = candidates.find((r) => r.isBaseline && Object.keys(r.cells).some((id) => seedColSet.has(id)));
+      const scored = candidates
+        .filter((r) => !picked.has(r.key))
+        .map((r, order) => {
+          const hits = Object.keys(r.cells).filter((id) => seedColSet.has(id)).length;
+          return { r, hits, order };
+        })
+        .filter((x) => x.hits > 0 || seedColSet.size === 0)
+        .sort((a, b) => {
+          if (b.hits !== a.hits) return b.hits - a.hits;
+          if (a.r.isBaseline !== b.r.isBaseline) return a.r.isBaseline ? -1 : 1;
+          return a.order - b.order;
+        });
+
+      for (const item of scored) {
+        if (picked.size >= 6) break;
+        picked.add(item.r.key);
+      }
+      if (baseRow && !picked.has(baseRow.key) && picked.size < 6) {
+        picked.add(baseRow.key);
+      }
+      candidates.forEach((row) => {
+        row.included = picked.has(row.key);
+      });
+    }
+
+    // Reapply any manual per-row label/outcome edits from prevDraft
+    const editedRows = prevDraft?.editedRows ? { ...prevDraft.editedRows } : {};
+    candidates.forEach((row) => {
+      const ed = editedRows[row.key];
+      if (ed) {
+        if (ed.label !== undefined) row.label = ed.label;
+        if (ed.outcome !== undefined) row.outcome = ed.outcome;
+      }
     });
 
-    const { catalog: colCatalog, selected: defaultCols } = rankCardColumns(candidates);
-    const selectedCols = (prevOpts.selectedCols || defaultCols)
-      .filter((id) => !id || colCatalog.some((c) => c.id === id))
+    const { catalog: colCatalog, selected: defaultCols } = rankCardColumns(candidates, false);
+    const userPickedCols = Boolean(prevOpts.userPickedCols !== undefined ? prevOpts.userPickedCols : prevDraft?.userPickedCols);
+    const rawSelectedCols = prevOpts.selectedCols
+      ? prevOpts.selectedCols
+      : (userPickedCols && prevDraft?.selectedCols ? prevDraft.selectedCols : defaultCols);
+    const selectedCols = rawSelectedCols
+      .map((id) => (id && colCatalog.some((c) => c.id === id) ? id : ''))
       .slice(0, 3);
+    if (!userPickedCols && !selectedCols.some(Boolean) && defaultCols.length) {
+      selectedCols.splice(0, selectedCols.length, ...defaultCols.slice(0, 3));
+    }
 
     const { line: hwLine, clean: hwClean } = hardwareSummaryForExport(fam.host_role);
     const rigLeft = hwClean?.gpu
@@ -3220,7 +3361,9 @@
       : [vals.base, vals.lora && vals.lora !== 'none' ? vals.lora : null, vals.build, vals.draft && vals.draft !== 'none' ? vals.draft : null]
         .filter((x) => x && x !== '-');
 
-    const defaultLayout = prevOpts.layout || (candidates.length >= 2 && colCatalog.length >= 1 ? 'showdown' : 'single');
+    const defaultLayout = prevOpts.layout
+      || prevDraft?.layout
+      || (candidates.filter((c) => c.included).length >= 2 && colCatalog.length >= 1 ? 'showdown' : 'single');
     const titleBase = String(fam.name || fam.id).toUpperCase();
     const defaultTitle = defaultLayout === 'showdown'
       ? `${titleBase} · BENCHMARK SHOWDOWN`
@@ -3232,32 +3375,66 @@
     ].filter(Boolean).join(' · ');
 
     const driftCount = (fam.config_drift || []).length;
+    const hasImportedReceipt = (selected?.run_results || []).some((r) => r.source === 'imported')
+      || candidates.some((c) => c.included && c.hasImportedRun);
+    const hasMeasuredReceipt = (selected?.run_results || []).length > 0
+      || (fam.benchmarks || []).length > 0
+      || candidates.some((c) => c.included && c.hasCustomOrBench);
+    let badgeText = 'LOGGED LOCAL RUNS';
+    let badgeTone = 'muted';
+    if (driftCount > 0) {
+      badgeText = `CONFIG DRIFT (${driftCount})`;
+      badgeTone = 'warn';
+    } else if (hasImportedReceipt) {
+      badgeText = 'VERIFIED RECEIPTS';
+      badgeTone = 'green';
+    } else if (hasMeasuredReceipt) {
+      badgeText = 'MEASURED LOCAL RUNS';
+      badgeTone = 'green';
+    }
+
     const rightMeta1 = vals.cache && vals.cache !== '-' ? `Placement: ${vals.cache}` : (fam.desc || '');
     const publicSummary = sanitizeCardClause(fam.summary || '', redactPrivate, customTerms);
     const rightMeta2 = publicSummary || (selected?.state === 'live' ? `Live rev: ${selected.title}` : '');
 
+    const editedFields = prevDraft?.editedFields ? new Set(prevDraft.editedFields) : new Set();
+    const kpis = buildCardKpis(fam, selected, benchByKey, redactPrivate, customTerms);
+    if (prevDraft?.kpis?.length) {
+      const prevKpiMap = new Map(prevDraft.kpis.map((k) => [k.id, Boolean(k.included)]));
+      let onCnt = 0;
+      kpis.forEach((k) => {
+        if (prevKpiMap.has(k.id)) {
+          const want = prevKpiMap.get(k.id);
+          k.included = want && onCnt < 4;
+          if (k.included) onCnt++;
+        }
+      });
+    }
+
     return {
       famId: fam.id,
       layout: defaultLayout,
+      aspect: CARD_ASPECTS[aspect] ? aspect : 'auto',
       redactPrivate,
       excludeRaw,
       privateHiddenCount,
-      showNotes: prevOpts.showNotes !== undefined ? Boolean(prevOpts.showNotes) : true,
-      title: defaultTitle,
-      kicker: defaultKicker,
-      subtitle: subtitleParts.join(' · '),
+      showNotes: prevOpts.showNotes !== undefined ? Boolean(prevOpts.showNotes) : (prevDraft ? Boolean(prevDraft.showNotes) : true),
+      editedFields,
+      editedRows,
+      userPickedCols,
+      title: editedFields.has('title') && prevDraft ? prevDraft.title : defaultTitle,
+      kicker: editedFields.has('kicker') && prevDraft ? prevDraft.kicker : defaultKicker,
+      subtitle: editedFields.has('subtitle') && prevDraft ? prevDraft.subtitle : subtitleParts.join(' · '),
       rigTag: rigLeft,
-      badge: driftCount > 0 ? `CONFIG DRIFT (${driftCount})` : 'VERIFIED LOCAL RUNS',
-      badgeTone: driftCount > 0 ? 'warn' : 'green',
+      badge: badgeText,
+      badgeTone,
       rightMeta1,
       rightMeta2,
-      provenance: provParts.join(' → '),
-      footerRight: [vals.gpu && vals.gpu !== '-' ? vals.gpu : null, vals.context && vals.context !== '-' ? `${vals.context} CONTEXT` : null, 'AZIMUTH']
-        .filter(Boolean).join(' · '),
+      provenance: editedFields.has('provenance') && prevDraft ? prevDraft.provenance : provParts.join(' → '),
       colCatalog,
       selectedCols,
       rows: candidates,
-      kpis: buildCardKpis(fam, selected, benchByKey, redactPrivate, customTerms),
+      kpis,
       notes: buildCardSummaryCards(fam, selected, redactPrivate, customTerms),
     };
   }
@@ -3274,6 +3451,15 @@
     const W = 1200;
     const M = 28;
     const isShowdown = draft.layout === 'showdown';
+    const redactPrivate = Boolean(draft.redactPrivate);
+    const customTerms = parseExcludeList(draft.excludeRaw);
+    let textRedactions = 0;
+    const safeStr = (val) => {
+      const res = redactCardFreeText(val, redactPrivate, customTerms);
+      textRedactions += res.count;
+      return res.text;
+    };
+
     const includedRows = (draft.rows || []).filter((r) => r.included);
     const includedKpis = (draft.kpis || []).filter((k) => k.included).slice(0, 4);
     const notes = draft.showNotes ? (draft.notes || []).slice(0, 3) : [];
@@ -3282,92 +3468,99 @@
     const colById = new Map((draft.colCatalog || []).map((c) => [c.id, c]));
     const activeCols = (draft.selectedCols || [])
       .map((id) => colById.get(id))
-      .filter(Boolean);
+      .filter((col) => col && (includedRows.length === 0 || includedRows.some((r) => r.cells?.[col.id])));
 
-    const topH = 56;
-    const heroH = 104;
+    const topH = 54;
+    const heroH = 100;
     let bodyH = 0;
     const rowH = 38;
     const theadH = 36;
     const tableStartY = topH + heroH;
-    let notesStartY = tableStartY;
 
     if (isShowdown) {
       const count = Math.max(1, includedRows.length);
-      bodyH = 20 + 22 + theadH + count * rowH + 18;
-      notesStartY = tableStartY + bodyH;
+      bodyH = 20 + 20 + theadH + count * rowH + 16;
     } else {
-      bodyH = 136;
-      notesStartY = tableStartY + bodyH;
+      bodyH = 156;
     }
 
-    const notesH = notes.length ? (20 + 22 + 128 + 20) : 0;
+    const notesH = notes.length ? (18 + 22 + 126 + 18) : 0;
     const footH = 40;
-    const H = topH + heroH + bodyH + notesH + footH;
+    const naturalH = topH + heroH + bodyH + notesH + footH;
 
-    const parts = [];
-    parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`);
-    parts.push(`<rect x="0" y="0" width="${W}" height="${H}" fill="#080706"/>`);
-    parts.push(`<rect x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" fill="none" stroke="#ff8038" stroke-opacity="0.28"/>`);
+    const aspectSpec = CARD_ASPECTS[draft.aspect] || CARD_ASPECTS.auto;
+    const targetH = aspectSpec.height || naturalH;
+    const expandMiddle = aspectSpec.height != null && naturalH < targetH;
+    const innerH = expandMiddle ? targetH : naturalH;
+    const middleExtra = expandMiddle ? (targetH - naturalH) : 0;
+    const contentShiftY = Math.round(middleExtra / 2);
+    const notesStartY = tableStartY + contentShiftY + bodyH;
+
+    const inner = [];
+    inner.push(`<rect x="0" y="0" width="${W}" height="${innerH}" fill="#080706"/>`);
+    inner.push(`<rect x="0.5" y="0.5" width="${W - 1}" height="${innerH - 1}" fill="none" stroke="#ff8038" stroke-opacity="0.28"/>`);
 
     // Top Azimuth bar
-    parts.push(`<rect x="1" y="1" width="${W - 2}" height="${topH - 1}" fill="#0f0c09"/>`);
-    parts.push(`<line x1="1" y1="${topH}" x2="${W - 1}" y2="${topH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+    inner.push(`<rect x="1" y="1" width="${W - 2}" height="${topH - 1}" fill="#0f0c09"/>`);
+    inner.push(`<line x1="1" y1="${topH}" x2="${W - 1}" y2="${topH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
 
     // Compass logo mark
-    parts.push(`<g transform="translate(28,14) scale(0.4375)">`);
-    parts.push(`<circle cx="32" cy="32" r="23" fill="none" stroke="#ff6b1a" stroke-width="2.6"/>`);
-    parts.push(`<path d="M32 15 A17 17 0 0 0 15 32 A17 17 0 0 0 32 49" stroke="#ff6b1a" opacity="0.42" stroke-width="1.4" fill="none"/>`);
-    parts.push(`<path d="M32 5V12 M59 32H52 M32 59V52 M5 32H12" fill="none" stroke="#ff6b1a" stroke-width="2.6" stroke-linecap="square"/>`);
-    parts.push(`<path d="M27 37L48 16" stroke="#ff6b1a" stroke-width="3" stroke-linecap="square"/>`);
-    parts.push(`<path d="M40 17L49 15L47 24Z" fill="#ff6b1a"/>`);
-    parts.push(`<circle cx="32" cy="32" r="3.4" fill="#ff6b1a"/>`);
-    parts.push(`</g>`);
+    inner.push(`<g transform="translate(28,13) scale(0.4375)">`);
+    inner.push(`<circle cx="32" cy="32" r="23" fill="none" stroke="#ff6b1a" stroke-width="2.6"/>`);
+    inner.push(`<path d="M32 15 A17 17 0 0 0 15 32 A17 17 0 0 0 32 49" stroke="#ff6b1a" opacity="0.42" stroke-width="1.4" fill="none"/>`);
+    inner.push(`<path d="M32 5V12 M59 32H52 M32 59V52 M5 32H12" fill="none" stroke="#ff6b1a" stroke-width="2.6" stroke-linecap="square"/>`);
+    inner.push(`<path d="M27 37L48 16" stroke="#ff6b1a" stroke-width="3" stroke-linecap="square"/>`);
+    inner.push(`<path d="M40 17L49 15L47 24Z" fill="#ff6b1a"/>`);
+    inner.push(`<circle cx="32" cy="32" r="3.4" fill="#ff6b1a"/>`);
+    inner.push(`</g>`);
 
-    parts.push(`<text x="68" y="27" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="13" font-weight="700" letter-spacing="2.8">AZIMUTH</text>`);
-    parts.push(`<text x="68" y="42" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10" letter-spacing="1.4">LOCAL LLM BENCHMARK TELEMETRY</text>`);
+    inner.push(`<text x="68" y="26" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="13" font-weight="700" letter-spacing="2.8">AZIMUTH</text>`);
+    inner.push(`<text x="68" y="41" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10" letter-spacing="1.4">LOCAL LLM BENCHMARK TELEMETRY</text>`);
 
     // Badge chip top-right
-    const badgeText = fitMonoText(draft.badge || 'VERIFIED LOCAL RUNS', 190, 11);
-    const badgeW = Math.max(132, Math.round(badgeText.length * 7.6 + 22));
+    const badgeText = fitMonoText(draft.badge || 'MEASURED LOCAL RUNS', 195, 10.5);
+    const badgeW = Math.max(132, Math.round(badgeText.length * 7.4 + 22));
     const badgeX = W - M - badgeW;
-    const badgeColor = draft.badgeTone === 'warn' ? '#e3b341' : '#3fb950';
-    parts.push(`<rect x="${badgeX}" y="15" width="${badgeW}" height="26" fill="${badgeColor}" fill-opacity="0.14" stroke="${badgeColor}" stroke-width="1"/>`);
-    parts.push(`<text x="${badgeX + badgeW / 2}" y="32" text-anchor="middle" fill="${badgeColor}" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700" letter-spacing="1.1">${svgEsc(badgeText)}</text>`);
+    const badgeColor = draft.badgeTone === 'warn' ? '#e3b341' : (draft.badgeTone === 'green' ? '#3fb950' : '#a99b8c');
+    inner.push(`<rect x="${badgeX}" y="14" width="${badgeW}" height="26" fill="${badgeColor}" fill-opacity="0.14" stroke="${badgeColor}" stroke-width="1"/>`);
+    inner.push(`<text x="${badgeX + badgeW / 2}" y="31" text-anchor="middle" fill="${badgeColor}" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700" letter-spacing="1.0">${svgEsc(badgeText)}</text>`);
 
-    const rigText = fitMonoText(draft.rigTag || '', badgeX - 310, 12);
+    const rigText = fitMonoText(safeStr(draft.rigTag || ''), badgeX - 310, 12);
     if (rigText) {
-      parts.push(`<text x="${badgeX - 16}" y="32" text-anchor="end" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="12">${svgEsc(rigText)}</text>`);
+      inner.push(`<text x="${badgeX - 16}" y="31" text-anchor="end" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="12">${svgEsc(rigText)}</text>`);
     }
 
     // Hero strip
     const heroY = topH;
-    parts.push(`<line x1="1" y1="${heroY + heroH}" x2="${W - 1}" y2="${heroY + heroH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
-    parts.push(`<text x="${M}" y="${heroY + 26}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" letter-spacing="1.5">${svgEsc(fitMonoText(draft.kicker, 760, 11))}</text>`);
-    parts.push(`<text x="${M}" y="${heroY + 58}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="24" font-weight="700" letter-spacing="0.4">${svgEsc(fitMonoText(draft.title, 780, 24))}</text>`);
-    parts.push(`<text x="${M}" y="${heroY + 84}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="12">${svgEsc(fitMonoText(draft.subtitle, 780, 12))}</text>`);
+    inner.push(`<line x1="1" y1="${heroY + heroH}" x2="${W - 1}" y2="${heroY + heroH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+    inner.push(`<text x="${M}" y="${heroY + 25}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" letter-spacing="1.5">${svgEsc(fitMonoText(safeStr(draft.kicker), 760, 11))}</text>`);
+    inner.push(`<text x="${M}" y="${heroY + 56}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="24" font-weight="700" letter-spacing="0.4">${svgEsc(fitMonoText(safeStr(draft.title), 780, 24))}</text>`);
+    inner.push(`<text x="${M}" y="${heroY + 82}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="12">${svgEsc(fitMonoText(safeStr(draft.subtitle), 780, 12))}</text>`);
 
-    if (draft.rightMeta1) {
-      parts.push(`<text x="${W - M}" y="${heroY + 62}" text-anchor="end" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(fitMonoText(draft.rightMeta1, 355, 11.5))}</text>`);
+    const rm1 = safeStr(draft.rightMeta1 || '');
+    const rm2 = safeStr(draft.rightMeta2 || '');
+    if (rm1) {
+      inner.push(`<text x="${W - M}" y="${heroY + 58}" text-anchor="end" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(fitMonoText(rm1, 355, 11.5))}</text>`);
     }
-    if (draft.rightMeta2) {
-      parts.push(`<text x="${W - M}" y="${heroY + 82}" text-anchor="end" fill="#3fb950" font-family="${CARD_MONO_FONT}" font-size="11.5" font-weight="600">${svgEsc(fitMonoText(draft.rightMeta2, 355, 11.5))}</text>`);
+    if (rm2) {
+      inner.push(`<text x="${W - M}" y="${heroY + 78}" text-anchor="end" fill="#3fb950" font-family="${CARD_MONO_FONT}" font-size="11.5" font-weight="600">${svgEsc(fitMonoText(rm2, 355, 11.5))}</text>`);
     }
 
+    const bodyStartY = tableStartY + contentShiftY;
     if (isShowdown) {
-      const secY = tableStartY + 24;
-      parts.push(`<text x="${M}" y="${secY}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700" letter-spacing="1.5">01 · HEAD-TO-HEAD LOCAL BENCHMARKS</text>`);
-      parts.push(`<text x="${W - M}" y="${secY}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.3">${svgEsc(`${includedRows.length} BUILDS · SAME HARDWARE`)}</text>`);
+      const secY = bodyStartY + 22;
+      inner.push(`<text x="${M}" y="${secY}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700" letter-spacing="1.5">01 · HEAD-TO-HEAD LOCAL BENCHMARKS</text>`);
+      inner.push(`<text x="${W - M}" y="${secY}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.3">${svgEsc(`${includedRows.length} BUILDS · % DELTA VS BASELINE`)}</text>`);
 
       const tblX = M;
-      const tblY = tableStartY + 38;
+      const tblY = bodyStartY + 36;
       const tblW = W - M * 2; // 1144
 
-      // Dynamic column widths based on number of active metric columns (0..3)
+      // Balanced dynamic column widths so numbers + % deltas and full Outcomes fit cleanly
       let cols;
-      if (activeCols.length === 3) cols = [296, 178, 204, 168, 298];
-      else if (activeCols.length === 2) cols = [308, 224, 224, 388];
-      else if (activeCols.length === 1) cols = [336, 256, 552];
+      if (activeCols.length === 3) cols = [244, 176, 176, 188, 360];
+      else if (activeCols.length === 2) cols = [284, 216, 216, 428];
+      else if (activeCols.length === 1) cols = [320, 244, 580];
       else cols = [380, 764];
 
       const colHeaders = ['BUILD', ...activeCols.map((c) => c.header), 'OUTCOME'];
@@ -3382,21 +3575,21 @@
       }];
       const tblH = theadH + rowsToDraw.length * rowH;
 
-      parts.push(`<rect x="${tblX}" y="${tblY}" width="${tblW}" height="${tblH}" fill="#0f0c09" stroke="#ff8038" stroke-opacity="0.28"/>`);
-      parts.push(`<rect x="${tblX + 1}" y="${tblY + 1}" width="${tblW - 2}" height="${theadH - 1}" fill="#130f0b"/>`);
-      parts.push(`<line x1="${tblX}" y1="${tblY + theadH}" x2="${tblX + tblW}" y2="${tblY + theadH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+      inner.push(`<rect x="${tblX}" y="${tblY}" width="${tblW}" height="${tblH}" fill="#0f0c09" stroke="#ff8038" stroke-opacity="0.28"/>`);
+      inner.push(`<rect x="${tblX + 1}" y="${tblY + 1}" width="${tblW - 2}" height="${theadH - 1}" fill="#130f0b"/>`);
+      inner.push(`<line x1="${tblX}" y1="${tblY + theadH}" x2="${tblX + tblW}" y2="${tblY + theadH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
 
       for (let c = 0; c < cols.length; c++) {
         if (c > 0) {
-          parts.push(`<line x1="${colX[c]}" y1="${tblY}" x2="${colX[c]}" y2="${tblY + tblH}" stroke="#ff8038" stroke-opacity="0.14"/>`);
+          inner.push(`<line x1="${colX[c]}" y1="${tblY}" x2="${colX[c]}" y2="${tblY + tblH}" stroke="#ff8038" stroke-opacity="0.14"/>`);
         }
         const isMetric = c >= 1 && c <= activeCols.length;
         const tx = isMetric ? colX[c] + cols[c] - 12 : colX[c] + 12;
         const anchor = isMetric ? 'end' : 'start';
-        parts.push(`<text x="${tx}" y="${tblY + 22}" text-anchor="${anchor}" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700" letter-spacing="1.1">${svgEsc(fitMonoText(colHeaders[c], cols[c] - 20, 10.5))}</text>`);
+        inner.push(`<text x="${tx}" y="${tblY + 22}" text-anchor="${anchor}" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700" letter-spacing="1.0">${svgEsc(fitMonoText(colHeaders[c], cols[c] - 18, 10.5))}</text>`);
       }
 
-      // Compute per-column best & median-duration stats dynamically for honest highlighting
+      // Compute per-column best, baseline (R01 or oldest row), and median-duration stats
       const liveRow = rowsToDraw.find((r) => r.isLive);
       const colStats = activeCols.map((col) => {
         const valsForCol = rowsToDraw.map((r) => r.cells?.[col.id]?.num).filter((n) => n != null && Number.isFinite(n));
@@ -3406,70 +3599,105 @@
           : null;
         const liveVal = liveRow?.cells?.[col.id]?.num;
         const medSec = secsForCol.length ? secsForCol[Math.floor(secsForCol.length / 2)] : null;
-        return { best, liveVal: Number.isFinite(liveVal) ? liveVal : null, medSec, count: valsForCol.length };
+        let baseRow = rowsToDraw.find((r) => r.isBaseline && r.cells?.[col.id]?.num != null && r.cells[col.id].num > 0);
+        if (!baseRow && valsForCol.length >= 2) {
+          for (let i = rowsToDraw.length - 1; i >= 0; i--) {
+            const candidate = rowsToDraw[i];
+            if (!candidate.isLive && candidate.cells?.[col.id]?.num > 0) {
+              baseRow = candidate;
+              break;
+            }
+          }
+        }
+        return {
+          best,
+          liveVal: Number.isFinite(liveVal) ? liveVal : null,
+          medSec,
+          count: valsForCol.length,
+          baseKey: baseRow?.key || null,
+          baseNum: baseRow?.cells?.[col.id]?.num ?? null,
+        };
       });
 
       rowsToDraw.forEach((row, idx) => {
         const ry = tblY + theadH + idx * rowH;
         const ty = ry + 24;
         if (row.isLive) {
-          parts.push(`<rect x="${tblX + 1}" y="${ry}" width="${tblW - 2}" height="${rowH}" fill="#3fb950" fill-opacity="0.08"/>`);
-          parts.push(`<rect x="${tblX + 1}" y="${ry}" width="3" height="${rowH}" fill="#3fb950"/>`);
+          inner.push(`<rect x="${tblX + 1}" y="${ry}" width="${tblW - 2}" height="${rowH}" fill="#3fb950" fill-opacity="0.08"/>`);
+          inner.push(`<rect x="${tblX + 1}" y="${ry}" width="3" height="${rowH}" fill="#3fb950"/>`);
         }
         if (idx < rowsToDraw.length - 1) {
           const lineCol = row.isLive ? '#3fb950' : '#ff8038';
           const lineOp = row.isLive ? '0.35' : '0.14';
-          parts.push(`<line x1="${tblX}" y1="${ry + rowH}" x2="${tblX + tblW}" y2="${ry + rowH}" stroke="${lineCol}" stroke-opacity="${lineOp}"/>`);
+          inner.push(`<line x1="${tblX}" y1="${ry + rowH}" x2="${tblX + tblW}" y2="${ry + rowH}" stroke="${lineCol}" stroke-opacity="${lineOp}"/>`);
         }
 
-        // Col 0: Build name + optional LIVE badge
-        const maxLabelW = row.isLive ? cols[0] - 68 : cols[0] - 24;
-        const labelStr = fitMonoText(row.label, maxLabelW, 12);
-        parts.push(`<text x="${colX[0] + 13}" y="${ty}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="12" font-weight="${row.isLive ? '700' : '600'}">${svgEsc(labelStr)}</text>`);
-        if (row.isLive) {
-          const pillX = colX[0] + cols[0] - 48;
-          parts.push(`<rect x="${pillX}" y="${ry + 10}" width="38" height="17" fill="#3fb950" fill-opacity="0.16" stroke="#3fb950" stroke-opacity="0.6"/>`);
-          parts.push(`<text x="${pillX + 19}" y="${ry + 22}" text-anchor="middle" fill="#3fb950" font-family="${CARD_MONO_FONT}" font-size="9.5" font-weight="700" letter-spacing="0.8">LIVE</text>`);
+        // Col 0: Build name + optional LIVE / R01 badge
+        const rowTag = row.isLive ? 'LIVE' : (row.isBaseline ? 'R01' : '');
+        const maxLabelW = rowTag ? cols[0] - 64 : cols[0] - 24;
+        const labelStr = fitMonoText(safeStr(row.label), maxLabelW, 12);
+        inner.push(`<text x="${colX[0] + 12}" y="${ty}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="12" font-weight="${row.isLive ? '700' : '600'}">${svgEsc(labelStr)}</text>`);
+        if (rowTag) {
+          const pillW = rowTag === 'LIVE' ? 38 : 32;
+          const pillX = colX[0] + cols[0] - pillW - 10;
+          const pCol = row.isLive ? '#3fb950' : '#76685b';
+          inner.push(`<rect x="${pillX}" y="${ry + 10}" width="${pillW}" height="17" fill="${pCol}" fill-opacity="0.14" stroke="${pCol}" stroke-opacity="0.55"/>`);
+          inner.push(`<text x="${pillX + pillW / 2}" y="${ry + 22}" text-anchor="middle" fill="${pCol}" font-family="${CARD_MONO_FONT}" font-size="9.5" font-weight="700" letter-spacing="0.8">${rowTag}</text>`);
         }
 
-        // Dynamic metric columns (1..activeCols.length)
+        // Dynamic metric columns (1..activeCols.length) with automatic % delta vs baseline
         activeCols.forEach((col, mi) => {
           const cIdx = mi + 1;
           const cell = row.cells?.[col.id];
           const st = colStats[mi];
           if (!cell) {
-            parts.push(`<text x="${colX[cIdx] + cols[cIdx] - 12}" y="${ty}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="11.5">-</text>`);
+            inner.push(`<text x="${colX[cIdx] + cols[cIdx] - 12}" y="${ty}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="11.5">-</text>`);
             return;
           }
+
+          let displayText = cell.text;
+          if (!cell.hasExplicitDelta && st.baseNum != null && st.baseNum > 0 && row.key !== st.baseKey && cell.num != null && Number.isFinite(cell.num)) {
+            const pct = ((cell.num - st.baseNum) / st.baseNum) * 100;
+            if (Math.abs(pct) >= 1.0 && Math.abs(pct) < 999) {
+              const pStr = `${pct > 0 ? '+' : ''}${Math.abs(pct) >= 10 ? Math.round(pct) : pct.toFixed(1)}%`;
+              const basePart = cell.compactText || cell.text;
+              const candidate = `${basePart} (${pStr})`;
+              if (candidate.length <= Math.floor((cols[cIdx] - 18) / (11 * 0.605))) {
+                displayText = candidate;
+              }
+            }
+          }
+
           const tol = Math.max(0.001, Math.abs(st.best || 0) * 0.001);
           const isBest = st.count >= 2 && st.best != null && cell.num != null && Math.abs(cell.num - st.best) <= tol;
           const isSlowOutlier = col.direction === 'higher' && st.medSec != null && cell.secNum != null && cell.secNum >= st.medSec * 2.2;
           const isBelowLive = st.count >= 2 && st.liveVal != null && cell.num != null && !row.isLive
             && (col.direction === 'higher' ? cell.num < st.liveVal * 0.985 : false)
-            && /review|eval|ifeval|bfcl|swe|code|score|acc/i.test(`${col.header} ${col.fullLabel}`);
+            && /\b(?:review|eval|ifeval|bfcl|swe-bench|livecodebench|score|acc|accuracy|pass)\b/i.test(`${col.header} ${col.fullLabel}`);
           let fill = row.isLive ? '#f3ede4' : '#a99b8c';
           let weight = '400';
           if (isSlowOutlier || isBelowLive) {
             fill = '#ff6b1a';
             weight = isSlowOutlier ? '700' : '400';
-          } else if (isBest || (row.isLive && st.count >= 2 && col.direction === 'higher' && cell.num != null && st.liveVal != null)) {
-            fill = isBest ? '#3fb950' : (row.isLive ? '#f3ede4' : '#a99b8c');
-            if (isBest) weight = '700';
+          } else if (isBest) {
+            fill = '#3fb950';
+            weight = '700';
           }
-          parts.push(`<text x="${colX[cIdx] + cols[cIdx] - 12}" y="${ty}" text-anchor="end" fill="${fill}" font-family="${CARD_MONO_FONT}" font-size="11.5" font-weight="${weight}">${svgEsc(fitMonoText(cell.text, cols[cIdx] - 22, 11.5))}</text>`);
+          const cellFontSize = displayText.length > 20 ? 10.5 : 11.5;
+          inner.push(`<text x="${colX[cIdx] + cols[cIdx] - 12}" y="${ty}" text-anchor="end" fill="${fill}" font-family="${CARD_MONO_FONT}" font-size="${cellFontSize}" font-weight="${weight}">${svgEsc(fitMonoText(displayText, cols[cIdx] - 18, cellFontSize))}</text>`);
         });
 
-        // Final col: Outcome
+        // Final col: Outcome (no duplicate metric copy!)
         const outIdx = cols.length - 1;
         const outFill = row.isLive ? '#f3ede4' : '#a99b8c';
-        parts.push(`<text x="${colX[outIdx] + 12}" y="${ty}" fill="${outFill}" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(fitMonoText(row.outcome, cols[outIdx] - 22, 11.5))}</text>`);
+        inner.push(`<text x="${colX[outIdx] + 12}" y="${ty}" fill="${outFill}" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(fitMonoText(safeStr(row.outcome), cols[outIdx] - 20, 11.5))}</text>`);
       });
 
       if (notes.length) {
-        parts.push(`<line x1="1" y1="${notesStartY}" x2="${W - 1}" y2="${notesStartY}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+        inner.push(`<line x1="1" y1="${notesStartY}" x2="${W - 1}" y2="${notesStartY}" stroke="#ff8038" stroke-opacity="0.28"/>`);
       }
     } else {
-      // Single Model Layout: 4-column KPI Strip
+      // Single Model Layout: 4-column KPI Strip with generous 3-line subtitle room
       const kpiList = includedKpis.length ? includedKpis : [{
         label: 'STATUS',
         value: fam.tier === 'active' ? 'LIVE' : 'STANDBY',
@@ -3477,28 +3705,31 @@
         desc: fam.desc || '',
       }];
       const kpiW = (W - 2) / kpiList.length;
-      const ky = tableStartY;
-      parts.push(`<rect x="1" y="${ky}" width="${W - 2}" height="${bodyH}" fill="#0f0c09"/>`);
-      parts.push(`<line x1="1" y1="${ky + bodyH}" x2="${W - 1}" y2="${ky + bodyH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+      const ky = bodyStartY;
+      inner.push(`<rect x="1" y="${ky}" width="${W - 2}" height="${bodyH}" fill="#0f0c09"/>`);
+      if (contentShiftY > 0) {
+        inner.push(`<line x1="1" y1="${ky}" x2="${W - 1}" y2="${ky}" stroke="#ff8038" stroke-opacity="0.18"/>`);
+      }
+      inner.push(`<line x1="1" y1="${ky + bodyH}" x2="${W - 1}" y2="${ky + bodyH}" stroke="#ff8038" stroke-opacity="0.28"/>`);
 
       kpiList.forEach((kpi, idx) => {
         const kx = 1 + idx * kpiW;
         if (idx > 0) {
-          parts.push(`<line x1="${kx}" y1="${ky}" x2="${kx}" y2="${ky + bodyH}" stroke="#ff8038" stroke-opacity="0.14"/>`);
+          inner.push(`<line x1="${kx}" y1="${ky}" x2="${kx}" y2="${ky + bodyH}" stroke="#ff8038" stroke-opacity="0.14"/>`);
         }
-        const padX = 22;
-        parts.push(`<text x="${kx + padX}" y="${ky + 26}" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.2">${svgEsc(fitMonoText(kpi.label, kpiW - 76, 10.5))}</text>`);
-        parts.push(`<text x="${kx + kpiW - padX}" y="${ky + 26}" text-anchor="end" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700">${String(idx + 1).padStart(2, '0')}</text>`);
+        const padX = 20;
+        inner.push(`<text x="${kx + padX}" y="${ky + 26}" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.1">${svgEsc(fitMonoText(safeStr(kpi.label), kpiW - 68, 10.5))}</text>`);
+        inner.push(`<text x="${kx + kpiW - padX}" y="${ky + 26}" text-anchor="end" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700">${String(idx + 1).padStart(2, '0')}</text>`);
 
         const valFill = kpi.tone === 'green' ? '#3fb950' : (kpi.tone === 'orange' ? '#ff6b1a' : '#f3ede4');
-        const rawVal = String(kpi.value || '').trim();
-        const valSize = rawVal.length <= 10 ? 28 : (rawVal.length <= 14 ? 22 : 18);
+        const rawVal = safeStr(kpi.value || '');
+        const valSize = rawVal.length <= 10 ? 27 : (rawVal.length <= 14 ? 21 : 17);
         const valText = fitMonoText(rawVal, kpiW - padX * 2, valSize);
-        parts.push(`<text x="${kx + padX}" y="${ky + 68}" fill="${valFill}" font-family="${CARD_MONO_FONT}" font-size="${valSize}" font-weight="700">${svgEsc(valText)}</text>`);
+        inner.push(`<text x="${kx + padX}" y="${ky + 66}" fill="${valFill}" font-family="${CARD_MONO_FONT}" font-size="${valSize}" font-weight="700">${svgEsc(valText)}</text>`);
 
-        const descLines = wrapMonoLines(kpi.desc, kpiW - padX * 2, 11.5, 2);
+        const descLines = wrapMonoLines(safeStr(kpi.desc), kpiW - padX * 2, 11, 3);
         descLines.forEach((line, li) => {
-          parts.push(`<text x="${kx + padX}" y="${ky + 94 + li * 17}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(line)}</text>`);
+          inner.push(`<text x="${kx + padX}" y="${ky + 92 + li * 16}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11">${svgEsc(line)}</text>`);
         });
       });
     }
@@ -3507,48 +3738,64 @@
     if (notes.length) {
       const secNum = isShowdown ? '02' : '01';
       const secTitle = isShowdown ? 'WHAT WE MEASURED · REAL LOCAL SUITES' : 'TESTS EXECUTED · REAL LOCAL BENCHMARKS';
-      const secY = notesStartY + 24;
-      parts.push(`<text x="${M}" y="${secY}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700" letter-spacing="1.5">${secNum} · ${secTitle}</text>`);
-      parts.push(`<text x="${W - M}" y="${secY}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.3">NO MARKETING NUMBERS</text>`);
+      const secY = notesStartY + 22;
+      inner.push(`<text x="${M}" y="${secY}" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="700" letter-spacing="1.5">${secNum} · ${secTitle}</text>`);
+      inner.push(`<text x="${W - M}" y="${secY}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="10.5" letter-spacing="1.3">NO MARKETING NUMBERS</text>`);
 
       const gap = 14;
-      const cardY = notesStartY + 38;
-      const cardH = 128;
+      const cardY = notesStartY + 36;
+      const cardH = 126;
       const cardW = (W - M * 2 - gap * (notes.length - 1)) / notes.length;
 
       notes.forEach((nc, idx) => {
         const cx = M + idx * (cardW + gap);
-        parts.push(`<rect x="${cx}" y="${cardY}" width="${cardW}" height="${cardH}" fill="#130f0b" stroke="#ff8038" stroke-opacity="0.26"/>`);
-        parts.push(`<rect x="${cx}" y="${cardY}" width="2.5" height="${cardH}" fill="#ff6b1a"/>`);
-        parts.push(`<line x1="${cx + 14}" y1="${cardY + 38}" x2="${cx + cardW - 14}" y2="${cardY + 38}" stroke="#ff8038" stroke-opacity="0.14"/>`);
+        inner.push(`<rect x="${cx}" y="${cardY}" width="${cardW}" height="${cardH}" fill="#130f0b" stroke="#ff8038" stroke-opacity="0.26"/>`);
+        inner.push(`<rect x="${cx}" y="${cardY}" width="2.5" height="${cardH}" fill="#ff6b1a"/>`);
+        inner.push(`<line x1="${cx + 14}" y1="${cardY + 38}" x2="${cx + cardW - 14}" y2="${cardY + 38}" stroke="#ff8038" stroke-opacity="0.14"/>`);
 
-        const pillStr = fitMonoText(nc.pill || 'MEASURED', 110, 10.5);
+        const pillStr = fitMonoText(safeStr(nc.pill || 'MEASURED'), 112, 10.5);
         const pillW = Math.max(58, Math.round(pillStr.length * 6.8 + 14));
         const pillX = cx + cardW - 14 - pillW;
-        parts.push(`<rect x="${pillX}" y="${cardY + 11}" width="${pillW}" height="19" fill="#3fb950" fill-opacity="0.14" stroke="#3fb950" stroke-opacity="0.45"/>`);
-        parts.push(`<text x="${pillX + pillW / 2}" y="${cardY + 24}" text-anchor="middle" fill="#3fb950" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700">${svgEsc(pillStr)}</text>`);
+        inner.push(`<rect x="${pillX}" y="${cardY + 11}" width="${pillW}" height="19" fill="#3fb950" fill-opacity="0.14" stroke="#3fb950" stroke-opacity="0.45"/>`);
+        inner.push(`<text x="${pillX + pillW / 2}" y="${cardY + 24}" text-anchor="middle" fill="#3fb950" font-family="${CARD_MONO_FONT}" font-size="10.5" font-weight="700">${svgEsc(pillStr)}</text>`);
 
         const titleMaxW = Math.max(80, pillX - (cx + 14) - 8);
-        parts.push(`<text x="${cx + 14}" y="${cardY + 25}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="12" font-weight="700">${svgEsc(fitMonoText(nc.title, titleMaxW, 12))}</text>`);
+        inner.push(`<text x="${cx + 14}" y="${cardY + 25}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="12" font-weight="700">${svgEsc(fitMonoText(safeStr(nc.title), titleMaxW, 12))}</text>`);
 
-        const bodyLines = wrapMonoLines(nc.body, cardW - 28, 11.5, 4);
+        const bodyLines = wrapMonoLines(safeStr(nc.body), cardW - 28, 11, 4);
         bodyLines.forEach((line, li) => {
-          parts.push(`<text x="${cx + 14}" y="${cardY + 58 + li * 17}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11.5">${svgEsc(line)}</text>`);
+          inner.push(`<text x="${cx + 14}" y="${cardY + 57 + li * 16}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11">${svgEsc(line)}</text>`);
         });
       });
     }
 
-    // Bottom provenance bar
-    const footY = H - footH;
-    parts.push(`<rect x="1" y="${footY}" width="${W - 2}" height="${footH - 1}" fill="#0f0c09"/>`);
-    parts.push(`<line x1="1" y1="${footY}" x2="${W - 1}" y2="${footY}" stroke="#ff8038" stroke-opacity="0.28"/>`);
-    const rightFoot = fitMonoText(draft.footerRight || 'AZIMUTH', 340, 11);
-    const leftFoot = fitMonoText(`PROVENANCE: ${draft.provenance || fam.name}`, W - M * 2 - rightFoot.length * 7 - 24, 11);
-    parts.push(`<text x="${M}" y="${footY + 24}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11">${svgEsc(leftFoot)}</text>`);
-    parts.push(`<text x="${W - M}" y="${footY + 24}" text-anchor="end" fill="#76685b" font-family="${CARD_MONO_FONT}" font-size="11" letter-spacing="0.8">${svgEsc(rightFoot)}</text>`);
+    // Bottom provenance + repo attribution bar (always keeps repo URL visible!)
+    const footY = innerH - footH;
+    inner.push(`<rect x="1" y="${footY}" width="${W - 2}" height="${footH - 1}" fill="#0f0c09"/>`);
+    inner.push(`<line x1="1" y1="${footY}" x2="${W - 1}" y2="${footY}" stroke="#ff8038" stroke-opacity="0.28"/>`);
+    const rightFoot = `MAKE YOURS: ${CARD_REPO_URL}`;
+    const rightFootPx = Math.round(rightFoot.length * 7.2) + 28;
+    const leftFoot = fitMonoText(`PROVENANCE: ${safeStr(draft.provenance || fam.name)}`, Math.max(220, W - M * 2 - rightFootPx), 11);
+    inner.push(`<text x="${M}" y="${footY + 24}" fill="#a99b8c" font-family="${CARD_MONO_FONT}" font-size="11">${svgEsc(leftFoot)}</text>`);
+    inner.push(`<text x="${W - M}" y="${footY + 24}" text-anchor="end" fill="#ff6b1a" font-family="${CARD_MONO_FONT}" font-size="11" font-weight="600" letter-spacing="0.4">${svgEsc(rightFoot)}</text>`);
 
-    parts.push('</svg>');
-    return { svg: parts.join(''), width: W, height: H };
+    let outW = W;
+    let outH = innerH;
+    let svgBody = inner.join('');
+    if (aspectSpec.height != null && innerH > aspectSpec.height) {
+      // Uniformly frame inside the exact requested aspect ratio without clipping any row
+      outW = aspectSpec.width;
+      outH = aspectSpec.height;
+      const scale = Math.min(outW / W, outH / innerH);
+      const dx = ((outW - W * scale) / 2).toFixed(2);
+      const dy = ((outH - innerH * scale) / 2).toFixed(2);
+      svgBody = `<rect x="0" y="0" width="${outW}" height="${outH}" fill="#080706"/>`
+        + `<g transform="translate(${dx},${dy}) scale(${scale.toFixed(5)})">${svgBody}</g>`
+        + `<rect x="0.5" y="0.5" width="${outW - 1}" height="${outH - 1}" fill="none" stroke="#ff8038" stroke-opacity="0.28"/>`;
+    }
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${outW} ${outH}">${svgBody}</svg>`;
+    return { svg, width: outW, height: outH, redactedCount: (draft.privateHiddenCount || 0) + textRedactions };
   }
 
   function rasterizeSvgToPngBlob(svg, width, height, scale = 2) {
@@ -3594,10 +3841,17 @@
     if (!fam || !cardDraft || cardDraft.famId !== fam.id) return;
     const img = $('#export-card-preview');
     const meta = $('#export-card-dims');
+    const safeEl = $('#export-card-safe');
     if (!img) return;
-    const { svg, width, height } = buildTelemetryCardSvg(fam, cardDraft);
+    const { svg, width, height, redactedCount } = buildTelemetryCardSvg(fam, cardDraft);
     img.src = svgDataUri(svg);
     if (meta) meta.textContent = `${width}×${height} SVG · exports ${width * 2}×${height * 2} PNG (2× retina)`;
+    if (safeEl) {
+      safeEl.textContent = redactedCount > 0
+        ? `Redacted ${redactedCount} match${redactedCount === 1 ? '' : 'es'} in preview`
+        : '';
+      safeEl.hidden = redactedCount === 0;
+    }
   }
 
   function currentExportContent(fam) {
@@ -3610,15 +3864,17 @@
   function renderExportCardBody(fam) {
     const draft = ensureCardDraft(fam);
     if (!draft) return '';
-    const { svg, width, height } = buildTelemetryCardSvg(fam, draft);
+    const { svg, width, height, redactedCount } = buildTelemetryCardSvg(fam, draft);
     const isShowdown = draft.layout === 'showdown';
     const secureClipboard = Boolean(window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined');
+    const kpiOnCount = draft.kpis.filter((k) => k.included).length;
+    const kpiAtLimit = kpiOnCount >= 4;
 
     const colSlots = [0, 1, 2];
     const colsPicker = isShowdown && draft.colCatalog.length ? `
       <div class="export-card-section">
         <div class="export-card-sec-head">
-          <span>Metric columns (auto-discovered from your imported runs &amp; YAML metrics)</span>
+          <span>Metric columns (auto-discovered from imported runs &amp; YAML metrics)</span>
           <span class="export-card-hint">Pick any 1–3 suites to compare</span>
         </div>
         <div class="export-col-grid">
@@ -3652,7 +3908,7 @@
             <div class="export-row-item ${r.isLive ? 'is-live' : ''} ${r.included ? '' : 'is-dim'}">
               <label class="export-row-check">
                 <input type="checkbox" data-card-row-toggle="${idx}" ${r.included ? 'checked' : ''}>
-                <span class="export-row-badge ${r.isLive ? 'live' : r.state === 'pruned' ? 'pruned' : 'sup'}">${esc(r.isLive ? 'LIVE' : r.state === 'pruned' ? 'PRUNED' : 'SUP')}</span>
+                <span class="export-row-badge ${r.isLive ? 'live' : r.state === 'pruned' ? 'pruned' : 'sup'}">${esc(r.isLive ? 'LIVE' : r.state === 'pruned' ? 'PRUNED' : 'KEPT')}</span>
               </label>
               <input type="text" class="export-input export-row-label" data-card-row-field="label" data-card-row-idx="${idx}" value="${esc(r.label)}" aria-label="Build name">
               <input type="text" class="export-input export-row-outcome" data-card-row-field="outcome" data-card-row-idx="${idx}" value="${esc(r.outcome)}" aria-label="Outcome note">
@@ -3663,17 +3919,20 @@
     ` : `
       <div class="export-card-section">
         <div class="export-card-sec-head">
-          <span>KPI tiles (${draft.kpis.filter((k) => k.included).length}/4 max)</span>
-          <span class="export-card-hint">Pick up to 4 headline tiles from imported runs &amp; local stats</span>
+          <span>KPI tiles (${kpiOnCount}/4 max)</span>
+          <span class="export-card-hint" id="export-kpi-hint">${kpiAtLimit ? '4/4 selected — uncheck one tile to swap' : 'Pick up to 4 headline tiles from imported runs &amp; local stats'}</span>
         </div>
         <div class="export-kpi-picker">
-          ${draft.kpis.map((k, idx) => `
-            <label class="export-kpi-opt ${k.included ? 'on' : ''}">
-              <input type="checkbox" data-card-kpi-toggle="${idx}" ${k.included ? 'checked' : ''}>
-              <span class="export-kpi-name">${esc(k.label)}</span>
-              <span class="export-kpi-val">${esc(k.value)}</span>
-            </label>
-          `).join('')}
+          ${draft.kpis.map((k, idx) => {
+            const locked = kpiAtLimit && !k.included;
+            return `
+              <label class="export-kpi-opt ${k.included ? 'on' : ''} ${locked ? 'is-limit' : ''}" ${locked ? 'title="Uncheck one of the 4 active tiles to select this one"' : ''}>
+                <input type="checkbox" data-card-kpi-toggle="${idx}" ${k.included ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+                <span class="export-kpi-name">${esc(k.label)}</span>
+                <span class="export-kpi-val">${esc(k.value)}</span>
+              </label>
+            `;
+          }).join('')}
         </div>
       </div>
     `;
@@ -3683,7 +3942,7 @@
         <img id="export-card-preview" class="export-card-img" src="${svgDataUri(svg)}" alt="Azimuth telemetry card preview for ${esc(fam.name)}">
         <div class="export-card-meta">
           <span id="export-card-dims">${width}×${height} SVG · exports ${width * 2}×${height * 2} PNG (2× retina)</span>
-          ${draft.redactPrivate && draft.privateHiddenCount > 0 ? `<span class="export-card-safe">Public-safe filter active (${draft.privateHiddenCount} internal stat${draft.privateHiddenCount === 1 ? '' : 's'} hidden)</span>` : ''}
+          <span id="export-card-safe" class="export-card-safe" ${redactedCount > 0 ? '' : 'hidden'}>${redactedCount > 0 ? `Redacted ${redactedCount} match${redactedCount === 1 ? '' : 'es'} in preview` : ''}</span>
           ${!secureClipboard ? `<span class="export-card-hint">Plain HTTP LAN: use Download PNG (browser blocks image clipboard outside HTTPS/localhost)</span>` : ''}
         </div>
       </div>
@@ -3693,8 +3952,13 @@
             <button type="button" class="btn ${isShowdown ? 'primary' : ''}" data-action="card-layout" data-layout="showdown">Showdown Table</button>
             <button type="button" class="btn ${!isShowdown ? 'primary' : ''}" data-action="card-layout" data-layout="single">Single Model</button>
           </div>
+          <div class="export-tabs" role="group" aria-label="Card aspect ratio">
+            ${Object.entries(CARD_ASPECTS).map(([key, spec]) => `
+              <button type="button" class="btn ${draft.aspect === key ? 'active' : ''}" data-action="card-aspect" data-aspect="${esc(key)}">${esc(spec.label)}</button>
+            `).join('')}
+          </div>
           <div class="export-actions">
-            <label class="export-check" title="Automatically hide internal/field PR review rows, work IDs, and API spend from public cards">
+            <label class="export-check" title="Redact private paths, local IPs, .lan hostnames, internal PR stats, and API spend from public cards">
               <input type="checkbox" data-action="card-toggle-redact" ${draft.redactPrivate ? 'checked' : ''}>
               <span>Public-safe filter</span>
             </label>
@@ -3723,8 +3987,8 @@
             <input type="text" class="export-input" data-card-field="provenance" value="${esc(draft.provenance)}">
           </label>
           <label class="export-field export-field-wide">
-            <span>Hide metrics/rows matching (comma-separated, saved locally in browser)</span>
-            <input type="text" class="export-input" data-card-exclude="1" value="${esc(draft.excludeRaw || '')}" placeholder="e.g. internal, work, private">
+            <span>Redact terms / hide matching rows &amp; metrics (comma-separated, saved locally)</span>
+            <input type="text" class="export-input" data-card-exclude="1" value="${esc(draft.excludeRaw || '')}" placeholder="e.g. myhost, internal, 5070">
           </label>
         </div>
         ${rowsPicker}
@@ -3738,6 +4002,7 @@
     const isMd = exportFormat === 'markdown';
     const isRecipe = exportFormat === 'recipe';
     const text = isCard ? '' : currentExportContent(fam);
+    const secureClipboard = Boolean(window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined');
     return `
       <div class="modal-back" data-action="close-backdrop">
         <section class="modal ${isCard ? 'modal-wide' : ''}" role="dialog" aria-modal="true" aria-label="Export ${esc(fam.name)}">
@@ -3760,7 +4025,7 @@
               <div class="export-actions">
                 ${isCard ? `
                   <button type="button" class="btn" data-action="download-card-svg">Download .svg</button>
-                  <button type="button" class="btn" data-action="copy-card-png">Copy PNG</button>
+                  <button type="button" class="btn" data-action="copy-card-png" ${secureClipboard ? '' : 'disabled title="Browser requires HTTPS or localhost to copy images — use Download PNG on plain HTTP LAN"'}>Copy PNG</button>
                   <button type="button" class="btn primary" data-action="download-card-png">Download PNG</button>
                 ` : `
                   ${isMd ? `
@@ -3775,6 +4040,43 @@
               </div>
             </div>
             ${isCard ? renderExportCardBody(fam) : `<pre class="export-preview">${esc(text)}</pre>`}
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  function renderShortcutsModal() {
+    const shortcuts = [
+      ['0', 'Jump to Overview & Queue'],
+      ['1 – 9', 'Switch active model family by slot number'],
+      ['E', 'Open Export modal (Telemetry Card PNG/SVG, Markdown, Recipe JSON)'],
+      ['F', 'Open Full Spec configuration snapshot'],
+      ['H', 'Expand or collapse earlier lineage history accordion'],
+      ['B', 'Open Recommended Benchmarks & Receipts guide'],
+      ['I', 'Open Upstream Inbox (Releases & Models / PRs & Commits)'],
+      ['?', 'Show or hide this keyboard shortcuts overlay'],
+      ['Esc', 'Blur active text field first, or close open modal / drawer'],
+    ];
+    return `
+      <div class="modal-back" data-action="close-backdrop">
+        <section class="modal modal-compact" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+          <div class="modal-head">
+            <h2>Keyboard Shortcuts</h2>
+            <button type="button" class="btn" data-action="close-modal">Close ×</button>
+          </div>
+          <div class="modal-sub">
+            Shortcuts pause automatically while typing inside any input or select control.
+          </div>
+          <div class="modal-body">
+            <div class="shortcuts-list">
+              ${shortcuts.map(([key, desc]) => `
+                <div class="shortcut-row">
+                  <kbd class="shortcut-key">${esc(key)}</kbd>
+                  <span class="shortcut-desc">${esc(desc)}</span>
+                </div>
+              `).join('')}
+            </div>
           </div>
         </section>
       </div>
@@ -3801,6 +4103,8 @@
       el.innerHTML = renderInboxModal();
     } else if (openModal.kind === 'export') {
       el.innerHTML = renderExportModal(currentFamily());
+    } else if (openModal.kind === 'shortcuts') {
+      el.innerHTML = renderShortcutsModal();
     }
     const closeBtn = el.querySelector('[data-action="close-modal"]');
     if (closeBtn) closeBtn.focus();
@@ -3995,7 +4299,7 @@
   }
 
   function buildPermalink(familyId, nodeId) {
-    const base = window.location.href.split('#')[0];
+    const base = window.location.href.split('#')[0].split('?')[0];
     if (!familyId) return base;
     if (nodeId) {
       return `${base}#${encodeURIComponent(familyId)}/${encodeURIComponent(nodeId)}`;
@@ -4006,28 +4310,35 @@
   function parseRouteHash() {
     const raw = (window.location.hash || '').replace(/^#\/?/, '').trim();
     if (!raw) return null;
-    if (raw.toLowerCase() === 'overview') {
-      return { mode: 'overview', familyId: null, nodeId: null };
+    const low = raw.toLowerCase();
+    if (low === 'overview') {
+      return { mode: 'overview', familyId: null, nodeId: null, modal: null };
+    }
+    if (low === 'export' || low.startsWith('export/')) {
+      const sub = low.split('/')[1] || 'card';
+      return { mode: 'export', familyId: null, nodeId: null, modal: 'export', format: sub };
     }
     if (raw.includes('=')) {
       try {
         const params = new URLSearchParams(raw);
         const fam = params.get('family') || params.get('f');
         const node = params.get('node') || params.get('n');
-        if (fam) return { mode: 'family', familyId: fam, nodeId: node || null };
+        const exp = params.get('export');
+        if (fam) return { mode: 'family', familyId: fam, nodeId: node || null, modal: exp ? 'export' : null, format: exp || 'card' };
       } catch {
         return null;
       }
       return null;
     }
-    const slash = raw.indexOf('/');
+    const parts = raw.split('/').filter(Boolean);
     try {
-      if (slash >= 0) {
-        const fam = decodeURIComponent(raw.slice(0, slash));
-        const node = decodeURIComponent(raw.slice(slash + 1));
-        return { mode: 'family', familyId: fam, nodeId: node || null };
+      const fam = decodeURIComponent(parts[0]);
+      if (parts.length >= 2 && parts[1].toLowerCase() === 'export') {
+        const fmt = parts[2] ? decodeURIComponent(parts[2]).toLowerCase() : 'card';
+        return { mode: 'family', familyId: fam, nodeId: null, modal: 'export', format: fmt };
       }
-      return { mode: 'family', familyId: decodeURIComponent(raw), nodeId: null };
+      const node = parts[1] ? decodeURIComponent(parts[1]) : null;
+      return { mode: 'family', familyId: fam, nodeId: node, modal: null };
     } catch {
       return null;
     }
@@ -4066,12 +4377,28 @@
       mobileMenuOpen = false;
       return { matched: true, scrollNode: false };
     }
+    if (route.mode === 'export') {
+      const firstFam = activeFamilies()[0] || (DATA.families || [])[0];
+      if (!firstFam) return { matched: false, scrollNode: false };
+      viewMode = 'family';
+      focusId = firstFam.id;
+      selectedNode = null;
+      activeSubsystem = null;
+      exportFormat = route.format === 'recipe' ? 'recipe' : (route.format === 'markdown' ? 'markdown' : 'card');
+      openModal = { kind: 'export' };
+      drawerOpen = false;
+      mobileMenuOpen = false;
+      return { matched: true, scrollNode: false };
+    }
     const fam = (DATA.families || []).find((f) => f.id === route.familyId);
     if (!fam) return { matched: false, scrollNode: false };
     viewMode = 'family';
     focusId = fam.id;
     activeSubsystem = null;
-    openModal = null;
+    openModal = route.modal === 'export' ? { kind: 'export' } : null;
+    if (route.modal === 'export') {
+      exportFormat = route.format === 'recipe' ? 'recipe' : (route.format === 'markdown' ? 'markdown' : 'card');
+    }
     mobileMenuOpen = false;
     if (route.nodeId) {
       const fold = computeHistoryFold(fam);
@@ -4326,6 +4653,48 @@
       lastModalTrigger = btn;
       openModal = { kind: 'export' };
       renderOverlay();
+    } else if (action === 'open-demo-export') {
+      const firstFam = activeFamilies()[0] || (DATA?.families || [])[0];
+      if (firstFam) {
+        viewMode = 'family';
+        focusId = firstFam.id;
+        selectedNode = null;
+        activeSubsystem = null;
+        mobileMenuOpen = false;
+        drawerOpen = false;
+        exportFormat = 'card';
+        openModal = { kind: 'export' };
+        render();
+        syncRouteHash();
+      }
+    } else if (action === 'open-standby') {
+      const standbys = standbyFamilies();
+      if (standbys.length === 1) {
+        viewMode = 'family';
+        focusId = standbys[0].id;
+        selectedNode = null;
+        activeSubsystem = null;
+        autoExpandedFamilies.clear();
+        mobileMenuOpen = false;
+        drawerOpen = false;
+        render();
+        syncRouteHash();
+      } else if (standbys.length > 1) {
+        if (window.matchMedia('(max-width: 820px)').matches) {
+          mobileMenuOpen = true;
+          const rail = $('.rail');
+          if (rail) rail.classList.add('mobile-open');
+        }
+        const det = $('.rail-standby');
+        if (det) {
+          det.open = true;
+          det.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    } else if (action === 'open-shortcuts') {
+      lastModalTrigger = btn;
+      openModal = { kind: 'shortcuts' };
+      renderOverlay();
     } else if (action === 'export-format') {
       const nextFmt = btn.dataset.format;
       exportFormat = nextFmt === 'recipe' ? 'recipe' : (nextFmt === 'markdown' ? 'markdown' : 'card');
@@ -4335,14 +4704,25 @@
       const nextLayout = btn.dataset.layout === 'single' ? 'single' : 'showdown';
       if (fam) {
         const cur = ensureCardDraft(fam);
-        cardDraft = buildCardDraft(fam, { layout: nextLayout, redactPrivate: cur.redactPrivate, excludeRaw: cur.excludeRaw, showNotes: cur.showNotes });
+        cardDraft = buildCardDraft(fam, { prevDraft: cur, layout: nextLayout });
         renderOverlay();
+      }
+    } else if (action === 'card-aspect') {
+      const fam = currentFamily();
+      const nextAspect = btn.dataset.aspect;
+      if (fam && CARD_ASPECTS[nextAspect]) {
+        const cur = ensureCardDraft(fam);
+        cur.aspect = nextAspect;
+        document.querySelectorAll('#overlay [data-action="card-aspect"]').forEach((el) => {
+          el.classList.toggle('active', el.dataset.aspect === nextAspect);
+        });
+        refreshCardPreviewInPlace();
       }
     } else if (action === 'card-toggle-redact') {
       const fam = currentFamily();
       if (fam) {
         const cur = ensureCardDraft(fam);
-        cardDraft = buildCardDraft(fam, { layout: cur.layout, redactPrivate: Boolean(btn.checked), excludeRaw: cur.excludeRaw, showNotes: cur.showNotes });
+        cardDraft = buildCardDraft(fam, { prevDraft: cur, redactPrivate: Boolean(btn.checked) });
         renderOverlay();
       }
     } else if (action === 'card-toggle-notes') {
@@ -4355,7 +4735,7 @@
     } else if (action === 'card-reset') {
       const fam = currentFamily();
       if (fam) {
-        cardDraft = buildCardDraft(fam, { excludeRaw: cardDraft?.excludeRaw });
+        cardDraft = buildCardDraft(fam, { reset: true, excludeRaw: cardDraft?.excludeRaw });
         renderOverlay();
       }
     } else if (action === 'download-card-svg') {
@@ -4479,6 +4859,8 @@
       const key = t.dataset.cardField;
       if (['title', 'kicker', 'subtitle', 'provenance'].includes(key)) {
         cardDraft[key] = t.value;
+        if (!cardDraft.editedFields) cardDraft.editedFields = new Set();
+        cardDraft.editedFields.add(key);
         refreshCardPreviewInPlace();
       }
     } else if (t.dataset?.cardRowField && t.dataset.cardRowIdx != null) {
@@ -4487,8 +4869,15 @@
       const row = cardDraft.rows?.[idx];
       if (row && (field === 'label' || field === 'outcome')) {
         row[field] = t.value;
+        if (!cardDraft.editedRows) cardDraft.editedRows = {};
+        if (!cardDraft.editedRows[row.key]) cardDraft.editedRows[row.key] = {};
+        cardDraft.editedRows[row.key][field] = t.value;
         refreshCardPreviewInPlace();
       }
+    } else if (t.dataset?.cardExclude) {
+      cardDraft.excludeRaw = t.value;
+      saveCardExcludeTerms(t.value);
+      refreshCardPreviewInPlace();
     }
   });
 
@@ -4498,9 +4887,15 @@
     if (t.dataset?.cardExclude) {
       const fam = currentFamily();
       if (fam) {
+        const pos = typeof t.selectionStart === 'number' ? t.selectionStart : t.value.length;
         saveCardExcludeTerms(t.value);
-        cardDraft = buildCardDraft(fam, { layout: cardDraft.layout, redactPrivate: cardDraft.redactPrivate, excludeRaw: t.value, showNotes: cardDraft.showNotes });
+        cardDraft = buildCardDraft(fam, { prevDraft: cardDraft, excludeRaw: t.value });
         renderOverlay();
+        const nextInput = $('#overlay [data-card-exclude]');
+        if (nextInput && document.activeElement !== nextInput) {
+          nextInput.focus();
+          try { nextInput.setSelectionRange(pos, pos); } catch { /* ignore */ }
+        }
       }
     } else if (t.dataset?.cardColSlot != null) {
       const slot = Number(t.dataset.cardColSlot);
@@ -4508,6 +4903,7 @@
         const next = [cardDraft.selectedCols?.[0] || '', cardDraft.selectedCols?.[1] || '', cardDraft.selectedCols?.[2] || ''];
         next[slot] = t.value || '';
         cardDraft.selectedCols = next;
+        cardDraft.userPickedCols = true;
         refreshCardPreviewInPlace();
       }
     } else if (t.dataset?.cardRowToggle != null) {
@@ -4531,10 +4927,28 @@
           return;
         }
         kpi.included = Boolean(t.checked);
-        const opt = t.closest('.export-kpi-opt');
-        if (opt) opt.classList.toggle('on', kpi.included);
-        const head = t.closest('.export-card-section')?.querySelector('.export-card-sec-head span');
-        if (head) head.textContent = `KPI tiles (${cardDraft.kpis.filter((k) => k.included).length}/4 max)`;
+        const nextOn = cardDraft.kpis.filter((k) => k.included).length;
+        const atLimit = nextOn >= 4;
+        const sec = t.closest('.export-card-section');
+        if (sec) {
+          const head = sec.querySelector('.export-card-sec-head span');
+          if (head) head.textContent = `KPI tiles (${nextOn}/4 max)`;
+          const hint = sec.querySelector('#export-kpi-hint');
+          if (hint) hint.textContent = atLimit ? '4/4 selected — uncheck one tile to swap' : 'Pick up to 4 headline tiles from imported runs & local stats';
+          sec.querySelectorAll('[data-card-kpi-toggle]').forEach((cb) => {
+            const kIdx = Number(cb.dataset.cardKpiToggle);
+            const item = cardDraft.kpis?.[kIdx];
+            const opt = cb.closest('.export-kpi-opt');
+            const locked = atLimit && !item?.included;
+            cb.disabled = locked;
+            if (opt) {
+              opt.classList.toggle('on', Boolean(item?.included));
+              opt.classList.toggle('is-limit', locked);
+              if (locked) opt.setAttribute('title', 'Uncheck one of the 4 active tiles to select this one');
+              else opt.removeAttribute('title');
+            }
+          });
+        }
         refreshCardPreviewInPlace();
       }
     }
@@ -4542,7 +4956,12 @@
 
   document.addEventListener('keydown', (ev) => {
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const inEditable = Boolean(ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName));
     if (ev.key === 'Escape') {
+      if (inEditable) {
+        ev.target.blur();
+        return;
+      }
       if (openModal) {
         openModal = null;
         renderOverlay();
@@ -4557,7 +4976,18 @@
         return;
       }
     }
-    if (ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
+    if (inEditable) return;
+    if (ev.key === '?' && DATA) {
+      ev.preventDefault();
+      if (openModal?.kind === 'shortcuts') {
+        openModal = null;
+      } else if (!openModal) {
+        lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        openModal = { kind: 'shortcuts' };
+      }
+      renderOverlay();
+      return;
+    }
     if (openModal || !DATA) return;
     if (ev.key === '0') {
       viewMode = 'overview';

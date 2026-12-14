@@ -107,7 +107,23 @@ go run ./cmd/azimuth import <result-file> --config-dir my-rig
 runs:
   - <run-id>
 ```
-Azimuth automatically checks apples-to-apples comparability (suite, task, sample count, context length, rig) before showing a before/after delta, and marks differences inside error bars as `within noise`.
+Azimuth compiles attached receipts into `run_results[]` on each step/branch, automatically checks apples-to-apples comparability (suite, task, sample count, context length, rig) before showing a before/after delta, and marks differences inside error bars as `within noise`.
+
+For any custom harness not natively parsed (`SWE-bench`, `Aider`, `RULER`, `llama-benchy`, or local pytest evals), emit Azimuth's canonical JSON shape and pass it to `azimuth import custom.json --config-dir my-rig`:
+```json
+{
+  "suite": "ruler",
+  "task": "niah_multikey_3@32k",
+  "status": "completed",
+  "rig": "RTX 5070 Ti",
+  "subject": { "model": "qwen4-35b-q4", "engine": "ninfer-serve 2026-12-05.4" },
+  "conditions": { "dataset": "ruler-32k", "context_len": 32768, "sample_count": 100 },
+  "metrics": [
+    { "key": "accuracy", "label": "Accuracy", "value": 94.0, "unit": "%", "direction": "higher", "sample_count": 100 }
+  ]
+}
+```
+Always set explicit `"direction": "higher"` or `"lower"` on each custom metric so Azimuth highlights improvements accurately in both the Inspector and the Telemetry Card Showdown Table.
 
 ### Common operations
 - **Add an untested idea:** Append to `branches[]` with `state: queued`, `parent: <live_step_id>`, `key: <knob>`, `new: <proposed_value>`, `idea_stage: runs_on_hardware` (or add `block: "..."` if blocked), `why`, and `evidence[]` URLs.

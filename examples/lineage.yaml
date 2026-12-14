@@ -6,10 +6,10 @@ footnote: "Example dataset included with Azimuth. Replace examples/ with your ow
 
 scorecard:
   started_on: "2026-12-01"
-  pitches_made: 4
-  pitches_accepted: 3
-  shipped_live: 2
-  pruned_after_test: 1
+  pitches_made: 6
+  pitches_accepted: 4
+  shipped_live: 3
+  pruned_after_test: 2
 
 families:
   - id: qwen4-moe
@@ -18,21 +18,22 @@ families:
     host_role: workstation
     tier: active
     desc: "Sparse MoE · 35B total / 3B active"
-    summary: "256K ctx · 118.5 tok/s · adaptive cache"
+    summary: "256K ctx · 118.5 tok/s · 241.8 s suite (-47%)"
     model_id: "qwen4-35b-a3b-live"
     na: [gdn]
     overview_keys: [base, quant, build, context, cache]
-    hero: "280.2"
+    hero: "241.8"
     unit: "s"
-    delta: "-39.1% vs baseline · 460.1 s → 280.2 s"
+    delta: "-47.4% vs baseline · 460.1 s → 241.8 s"
     stats:
       - ["Throughput", "102–122 tok/s (118.5 @ 126K)"]
       - ["Pass rate", "4 / 4 (0 retries)"]
       - ["VRAM / RAM", "15.7 GiB VRAM / 22 GiB RAM"]
       - ["Cache hit rate", "91.4%"]
     recent:
-      - ["Adaptive cache", "280.2 s full suite (4/4 pass)"]
-      - ["Text-only + Cache", "+33.5% sustained multi-turn throughput"]
+      - ["Sampling tune (R07)", "241.8 s full suite · 84.3% IFEval · 0 tool loops"]
+      - ["Text-only + Cache (R06)", "252.6 s · +1.69 GiB VRAM returned to GPU cache"]
+      - ["Adaptive cache (R05)", "280.2 s (-39.1% vs R01 stock GGUF)"]
     base_config:
       base: "Qwen4-35B-A3B"
       quant: "Q4_K_M"
@@ -45,7 +46,7 @@ families:
       passes: "1"
       omega: "off"
       context: "131,072"
-      kv: "q8_0"
+      kv: "fp16"
       hostkv: "0 MiB"
       vision: "on"
       residency: "host"
@@ -61,23 +62,43 @@ families:
       reason: "conclude"
     steps:
       - id: s1
-        title: "Stock Q4"
+        title: "Stock Q4 GGUF"
         state: sup
-        date: "2026-12-03"
+        date: "2026-12-02"
         hf_repo: "unsloth/Qwen4-35B-A3B-GGUF"
         workbench_id: "qwen4-35b-stock-q4km"
         runs:
           - run-774293cd0836
         why: "Baseline run on stock GGUF Q4_K_M established pass accuracy before engine and cache tuning."
       - id: s2
-        title: "Native engine"
+        title: "Q8_0 KV cache"
         state: sup
-        date: "2026-12-04"
+        date: "2026-12-03"
+        workbench_id: "qwen4-35b-fa-q8kv"
+        set:
+          kv: "q8_0"
+        metrics:
+          - ["KV footprint @ 128K", "6.4 GiB", "3.4 GiB (-47%)"]
+        why: "Quantized KV cache to q8_0 cut prompt-stall memory pressure and trimmed 41.7 s off suite wall time."
+      - id: s3
+        title: "Native NInfer v3"
+        state: sup
+        date: "2026-12-03"
         hf_repo: "WaveCut/Qwen4-35B-A3B-UD-Q4_K_M-NInfer-v3"
+        workbench_id: "qwen4-35b-ninfer-v3"
         set:
           quant: "Q4Q5 + Q8"
           format: "ninfer v3"
           build: "ninfer-serve 2026-12-04.1"
+        metrics:
+          - ["Engine transition", "llama.cpp GGUF", "ninfer v3 SM120a kernels"]
+        why: "Moved to native SM120a Blackwell kernels with preserved MTP heads for cleaner Q4Q5+Q8 routing."
+      - id: s4
+        title: "256K rk8v4 + Disk n-gram"
+        state: sup
+        date: "2026-12-04"
+        workbench_id: "qwen4-35b-disk-ngram"
+        set:
           context: "262,144"
           kv: "rk8v4"
           hostkv: "2,048 MiB"
@@ -85,32 +106,37 @@ families:
         metrics:
           - ["Max context", "131,072", "262,144 (rk8v4)"]
           - ["N-gram RAM overhead", "11 GiB", "0 GiB (NVMe disk)"]
-        why: "Moved to native SM120a runtime with disk-backed n-gram table and 256K rk8v4 KV cache."
-      - id: s3
+        why: "Doubled usable context to 256K with rk8v4 KV compression and moved the 11 GiB n-gram table onto NVMe."
+      - id: s5
         title: "Adaptive cache"
         state: sup
         date: "2026-12-04"
         workbench_id: "qwen4-35b-adaptive"
+        kept_reason: "-39% wall-clock via adaptive expert cache"
         set:
           cache: "auto (7,963 MiB)"
           adaptive: "on"
-        why: "Adaptive GPU expert caching eliminated thrashing and more than doubled active decode throughput."
-      - id: s4
+        why: "Adaptive GPU expert caching eliminated PCIe thrashing and cut wall time from 344.2 s to 280.2 s."
+      - id: s6
         title: "Text-only + Cache"
         state: sup
         date: "2026-12-04"
+        workbench_id: "qwen4-35b-textonly"
+        kept_reason: "+1.69 GiB VRAM returned to GPU expert cache"
         set:
           vision: "off"
           hostkv: "6,144 MiB"
           cache: "auto (9,655 MiB)"
         metrics:
-          - ["Sustained throughput", "62.1 tok/s", "+33.5% (82.9 tok/s)"]
+          - ["Sustained throughput", "84.2 tok/s", "+29.9% (109.4 tok/s)"]
           - ["Expert cache", "7,963 MiB", "9,655 MiB (+21.2%)"]
         why: "Disabling the unused vision tower returned 1.69 GiB of VRAM directly to the GPU expert cache."
-      - id: s5
+      - id: s7
         title: "Sampling tune"
         state: live
-        date: "2026-12-04"
+        date: "2026-12-05"
+        workbench_id: "qwen4-35b-sampling-live"
+        kept_reason: "Fastest 4/4 run (-47% vs R01) + 84.3% IFEval"
         runs:
           - run-e39fabc31bc6
           - run-93f0f86883b2
@@ -119,7 +145,11 @@ families:
           minp: "0.10"
         metrics:
           - ["Tail pruning", "min_p=0.00", "min_p=0.10 @ temp=0.8"]
-        why: "Tightened low-probability token tail while preserving enough entropy to avoid tool-call loops."
+        why: |-
+          Tightened the low-probability token tail to stop rambling retries without triggering tool-call loops.
+          - Cut full 4-task suite wall time to 241.8 s (-47.4% vs R01 Stock Q4) at 118.5 tok/s average decode.
+          - Verified +12.1% prefill gain in llama-bench (1592.4 tok/s @ d4096) and 84.29% ±1.56 IFEval accuracy.
+          - Zero false positives and zero schema/tool retries across all four coding and review scenarios.
     branches:
       - id: b-iq4nl
         key: quant
@@ -131,12 +161,21 @@ families:
         workbench_id: "qwen4-35b-ud-iq4nl"
         runs:
           - run-2427ef4b12c1
-        why: "Dynamic IQ4_NL quant passed all checks but ran 56.7s slower than Q4_K_M on the same hardware."
+        why: "Dynamic IQ4_NL quant passed all checks but ran 56.7 s slower than Q4_K_M on the same hardware."
+      - id: b-q3km
+        key: quant
+        title: "Q3_K_M compact"
+        state: pruned
+        parent: s2
+        date: "2026-12-03"
+        new: "Q3_K_M"
+        workbench_id: "qwen4-35b-q3km-pruned"
+        why: "Smaller 3-bit quant ran faster than R01 but missed 1 of 4 coding review checks (3/4 pass, 2 FP)."
       - id: b-loop
         key: adapter
         title: "Looped-Qwen4 · T=3"
         state: queued
-        parent: s5
+        parent: s7
         idea_stage: has_numbers
         stage: "Published weights + benchmarks"
         block: "Runtime 4-stream HC loop-adapter support"
@@ -150,7 +189,7 @@ families:
         key: draft
         title: "DFlash2"
         state: queued
-        parent: s5
+        parent: s7
         idea_stage: runs_on_hardware
         stage: "Engine support merged"
         date: "2026-12-05"
@@ -219,8 +258,8 @@ families:
     stats:
       - ["VRAM / RAM", "17.7 GiB usable Metal"]
     base_config:
-      base: "Compact MoE"
-      quant: "EXL3 / 4-bit"
+      base: "Qwen4-35B-A3B"
+      quant: "MLX 4-bit"
       format: "MLX"
       build: "mlx-serve"
       gpu: "Apple Metal"
@@ -245,4 +284,5 @@ families:
         title: "Mobile baseline"
         state: live
         date: "2026-12-02"
+        hf_repo: "mlx-community/Qwen4-35B-A3B-4bit"
         why: "Portable offline profile sized strictly within the 24 GB unified memory Metal budget."

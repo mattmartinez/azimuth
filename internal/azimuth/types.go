@@ -250,6 +250,7 @@ type TreeCounts struct {
 // TreePayload is the top-level /api/tree.json document.
 type TreePayload struct {
 	SchemaVersion int                  `json:"schema_version"`
+	Version       string               `json:"version,omitempty"`
 	GeneratedAt   string               `json:"generated_at"`
 	Snapshot      map[string]any       `json:"snapshot"`
 	Footnote      string               `json:"footnote"`

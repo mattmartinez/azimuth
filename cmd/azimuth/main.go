@@ -39,6 +39,7 @@ func main() {
 }
 
 func run(args []string) int {
+	azimuth.BuildVersion = resolvedVersion()
 	if len(args) == 0 {
 		printUsage()
 		return 0

@@ -1761,13 +1761,17 @@ func TestExportBaseURLPermalinksAndStaticSite(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## [Qwen4-35B-A3B](https://example.test/azimuth/#qwen4-moe)",
-		"[05. Sampling tune](https://example.test/azimuth/#qwen4-moe/s5)",
+		"[07. Sampling tune](https://example.test/azimuth/#qwen4-moe/s7)",
 		"**[UD-IQ4_NL GGUF](https://example.test/azimuth/#qwen4-moe/b-iq4nl):**",
 	} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("expected permalink %q in Markdown export, got:\n%s", want, md)
 		}
 	}
+
+	prevVer := azimuth.BuildVersion
+	azimuth.BuildVersion = "v0.9.12-test"
+	defer func() { azimuth.BuildVersion = prevVer }()
 
 	siteDir := filepath.Join(t.TempDir(), "dist")
 	siteRes, err := azimuth.ExportSite(azimuth.ExportSiteOptions{
@@ -1819,11 +1823,19 @@ func TestExportBaseURLPermalinksAndStaticSite(t *testing.T) {
 	if err := json.Unmarshal(treeData, &tree); err != nil {
 		t.Fatalf("parsing exported tree.json: %v", err)
 	}
+	if tree.Version != "v0.9.12-test" {
+		t.Fatalf("expected tree.json version v0.9.12-test, got %q", tree.Version)
+	}
 	if tree.Counts.ConfigDrifts < 1 {
 		t.Fatalf("expected ExportSite demo snapshot to showcase >=1 config drift, got %d", tree.Counts.ConfigDrifts)
 	}
-	if len(tree.Families) == 0 || len(tree.Families[0].HFLineage) < 2 {
-		t.Fatalf("expected ExportSite demo snapshot to populate hf_lineage for 00 UPSTREAM BASE, got %+v", tree.Families[0].HFLineage)
+	if len(tree.Families) < 3 || len(tree.Families[0].Steps) < 7 || len(tree.Families[0].Benchmarks) < 9 {
+		t.Fatalf("expected demo qwen4-moe to have >=7 steps and >=9 benchmarks for accordion & chart cap, got steps=%d bench=%d", len(tree.Families[0].Steps), len(tree.Families[0].Benchmarks))
+	}
+	for _, fam := range tree.Families {
+		if len(fam.HFLineage) < 2 {
+			t.Fatalf("expected every demo family to populate hf_lineage for 00 UPSTREAM BASE, family %s got %+v", fam.ID, fam.HFLineage)
+		}
 	}
 }
 
