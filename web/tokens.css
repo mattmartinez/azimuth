@@ -13,8 +13,8 @@
   --hover: rgba(255, 107, 26, 0.09);
   --active: rgba(255, 107, 26, 0.16);
   --text: #f3ede4;
-  --muted: #a99b8c;
-  --quiet: #76685b;
+  --muted: #b8aa99;
+  --quiet: #9f9080;
   --green: #3fb950;
   --green-dim: rgba(63, 185, 80, 0.14);
   --warn: #e3b341;
@@ -22,8 +22,8 @@
   --danger: #f85149;
   --danger-dim: rgba(248, 81, 73, 0.14);
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --rail-width: 224px;
-  --inspector-width: 364px;
-  --topbar-height: 44px;
+  --rail-width: clamp(208px, 14vw, 252px);
+  --inspector-width: clamp(368px, 25vw, 476px);
+  --topbar-height: 48px;
   --status-height: 26px;
 }

@@ -110,6 +110,7 @@
   let activeSubsystem = null; // optional group title filter in loadout bar
   let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' } | { kind: 'benchmarks' } | { kind: 'inbox' } | { kind: 'export' }
   let inboxFilter = 'all'; // 'all' | 'releases' | 'prs'
+  let chartMetric = 'wall_s';
   let demoBannerDismissed = (() => {
     try {
       return sessionStorage.getItem('azimuth_demo_banner_dismissed') === '1';
@@ -140,7 +141,7 @@
   const HISTORY_FOLD_THRESHOLD = 5; // auto-fold middle steps when a family has more than 5 kept steps
   const HISTORY_HEAD_VISIBLE = 1; // keep R01 baseline visible at the top
   const HISTORY_RECENT_VISIBLE = 2; // keep the newest N steps visible at the bottom
-  const CHART_VISIBLE_LIMIT = 8; // cap workbench chart to top N fastest (+ LIVE & R01 always pinned)
+  const CHART_VISIBLE_LIMIT = 10; // keep live, first and selected runs visible even outside the top ten
 
   function loadExpandedHistory() {
     const out = new Set();
@@ -324,10 +325,6 @@
     return INTAKE?.count ?? 0;
   }
 
-  function priorityIntakeCount() {
-    return INTAKE?.priority_count ?? 0;
-  }
-
   function lastUpstreamCheck() {
     let latest = null;
     for (const s of STATUS?.sources || []) {
@@ -421,7 +418,7 @@
       return {
         tagCls: 'benchmarked',
         tagText: '● BENCHMARKED',
-        kicker: '● BENCHMARKED · DECIDE',
+        kicker: '● BENCHMARKED EXPERIMENT',
         explain: 'Already measured on your rig. Compare the numbers below against your live setup to promote it to the next step or reject it.',
         cta: 'RESULTS ›',
       };
@@ -457,16 +454,33 @@
     return 'Earlier kept change in your active build chain. Select to see what changed at this step and why you kept it.';
   }
 
-  function derivePayoff(item) {
-    if (item?.wall_s != null) {
-      return `${item.wall_s} s`;
+  function timeChange(item) {
+    const row = item.metrics?.find(([label]) => label === 'Benchmark time');
+    if (!row) return null;
+    const before = parseSecondsVal(row[1]);
+    const after = parseSecondsVal(row[2]);
+    if (!(before > 0 && after > 0)) return null;
+    const pct = 100 * (after - before) / before;
+    return {
+      before,
+      label: `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%`,
+      tone: pct < 0 ? 'good' : pct > 0 ? 'bad' : '',
+    };
+  }
+
+  function renderPayoff(item) {
+    if (item.wall_s != null) {
+      const change = timeChange(item);
+      const comparison = change ? ` vs ${change.before} s` : '';
+      return `<span class="tnode-payoff" title="Workbench time${comparison} · lower is faster">${esc(item.wall_s)} s${change ? ` <span class="${change.tone}">${change.label}</span>` : ''}</span>`;
     }
-    const metrics = item?.metrics || [];
-    for (const row of metrics) {
-      if (row[2] && /[+-]\d/.test(String(row[2]))) {
-        const m = String(row[2]).match(/[+-]\d+(?:\.\d+)?(?:\s*(?:%|pp|GiB|MiB))?/);
-        return m ? m[0] : String(row[2]).slice(0, 18);
-      }
+    const result = item.run_results?.[0];
+    const metric = primaryMetricOf(result);
+    if (metric) return `<span class="tnode-payoff" title="${esc(metric.label)}">${esc(formatMetricVal(metric.value, metric.unit, metric.stderr))}</span>`;
+    // Without a Workbench run, only show explicitly signed deltas with units.
+    for (const [label, , value] of item.metrics || []) {
+      const delta = String(value).match(/[+-]\d+(?:\.\d+)?\s*(?:%|pp\b|GiB\b|MiB\b)/);
+      if (delta) return `<span class="tnode-payoff" title="${esc(label)}: ${esc(value)}">${esc(delta[0])}</span>`;
     }
     return '';
   }
@@ -496,20 +510,18 @@
     return m ? parseFloat(m[1]) : null;
   }
 
-  function deriveCallout(item, state) {
+  function deriveCallout(item, state, baselineLabel) {
     const runResults = item?.run_results || [];
     if (runResults.length) {
       const rr = runResults[0];
       const m = primaryMetricOf(rr);
       if (m) {
         const primary = formatMetricVal(m.value, m.unit, m.stderr);
-        const d = (rr.deltas || []).find((x) => x.key === m.key);
+        const d = rr.comparable && (rr.deltas || []).find((x) => x.key === m.key);
         const deltaStr = d
           ? (d.within_noise ? 'within noise' : (d.delta_pct != null ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : ''))
           : (rr.source === 'imported' ? 'IMPORTED' : '');
-        const sub = d && !d.within_noise && d.delta_pct != null
-          ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}% vs baseline`
-          : (rr.source === 'imported' ? 'IMPORTED' : '');
+        const sub = d ? `Baseline ${formatMetricVal(d.before, d.unit, d.before_stderr)}` : rr.task;
         return {
           label: `${rr.suite_label || 'BENCHMARK'}${m.label ? ` · ${m.label}` : ''}`,
           value: primary,
@@ -523,28 +535,16 @@
     const bench = metrics.find(([m]) => /benchmark/i.test(m));
     if (bench && !isUnset(bench[2])) {
       const hasBefore = !isUnset(bench[1]);
-      let delta = '';
-      let deltaCls = '';
-      if (hasBefore) {
-        const bVal = parseSecondsVal(bench[1]);
-        const aVal = parseSecondsVal(bench[2]);
-        if (bVal && aVal && bVal > 0) {
-          const pct = ((aVal - bVal) / bVal) * 100;
-          if (Math.abs(pct) >= 0.5) {
-            delta = `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%${pct < 0 ? ' faster' : ' slower'}`;
-            deltaCls = pct < 0 ? 'good' : 'bad';
-          }
-        }
-      }
+      const change = bench[0] === 'Benchmark time' && timeChange(item);
       const sub = hasBefore
-        ? `${bench[1]} → ${bench[2]}${state === 'pruned' ? ' · REJECTED' : ''}`
+        ? `${change && baselineLabel ? `${baselineLabel} · ` : ''}${bench[1]} → ${bench[2]}`
         : `${state === 'pruned' ? 'REJECTED' : 'Measured wall-clock'}`;
       return {
         label: String(bench[0] || 'Benchmark time'),
         value: String(bench[2]),
         sub,
-        delta,
-        deltaCls,
+        delta: change ? `${change.label} elapsed` : '',
+        deltaCls: change?.tone || '',
       };
     }
     for (const row of metrics) {
@@ -633,6 +633,22 @@
     return /^\d+(?:\.\d+)?$/.test(h) ? `${h}s` : h;
   }
 
+  function renderRig(fam) {
+    const rig = DATA.rig?.[fam.host_role];
+    if (!rig) return '';
+    const memory = [
+      rig.vram_gib && `${rig.vram_gib} GiB VRAM`,
+      rig.ram_gib && `${rig.ram_gib} GiB RAM`,
+      rig.unified_memory_gib && `${rig.unified_memory_gib} GiB unified`,
+    ].filter(Boolean).join(' · ');
+    return `<div class="rig-profile">
+      <p class="rail-label">${esc(rig.name || fam.host_role)}</p>
+      <strong>${esc(rig.gpu || rig.chip || fam.host_role)}</strong>
+      <span>${esc(memory)}</span>
+      ${rig.models_max === 1 ? '<span>One model at a time</span>' : ''}
+    </div>`;
+  }
+
   function renderRail() {
     const actives = activeFamilies();
     const standbys = standbyFamilies();
@@ -649,7 +665,7 @@
     const standbyHasDrift = standbys.some((f) => (f.config_drift || []).length > 0);
     const standbyOpen = (viewMode === 'family' && standbys.some((f) => f.id === focusId)) || standbyHasDrift;
     const curFam = currentFamily();
-    const activeLabel = viewMode === 'overview' ? 'Overview & Queue' : (curFam?.name || 'Models');
+    const activeLabel = viewMode === 'overview' ? 'Overview' : (curFam?.name || 'Models');
 
     return `
       <aside class="rail ${mobileMenuOpen ? 'mobile-open' : ''}" aria-label="Models and navigation">
@@ -665,12 +681,12 @@
         </div>
         <div class="rail-body">
           <div class="rail-scroll">
-            <p class="rail-label">Command</p>
+            <p class="rail-label">Workspace</p>
             <nav aria-label="Overview">
               <button type="button" class="rail-btn" data-action="overview" aria-pressed="${viewMode === 'overview'}">
                 <span class="digit">0</span>
-                <span class="nav-name">Overview &amp; Queue</span>
-                <span class="nav-meta">${benchCount > 0 ? `${benchCount} DEC` : untestedCount > 0 ? `${untestedCount} READY` : `${DATA.counts?.queued || 0} ◇`}</span>
+                <span class="nav-name">Overview</span>
+                <span class="nav-meta">${benchCount ? `${benchCount} tested` : untestedCount ? `${untestedCount} runnable` : ''}</span>
               </button>
             </nav>
 
@@ -680,6 +696,7 @@
                 const hasDrift = (f.config_drift || []).length > 0;
                 const bCount = (f.branches || []).filter((b) => b.state === 'testing' || b.state === 'queued').length;
                 const heroMeta = fmtHeroMeta(f.hero);
+                const live = f.benchmarks?.find((r) => r.state === 'live');
                 const meta = hasDrift
                   ? 'DRIFT'
                   : heroMeta
@@ -688,10 +705,12 @@
                       ? `${bCount} ◇`
                       : f.host_role === 'laptop' ? 'LAPTOP' : 'LIVE';
                 return `
-                  <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
+                  <button type="button" class="rail-btn model-slot" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
                     <span class="digit">${idx + 1}</span>
                     <span class="nav-name">${esc(f.name)}</span>
                     <span class="nav-meta ${hasDrift ? 'warn' : ''}">${esc(meta)}</span>
+                    ${f.model_id ? `<span class="model-id">${esc(f.model_id)}</span>` : ''}
+                    ${live ? `<span class="model-result">${esc([live.avg_tok_s != null && `${live.avg_tok_s} tok/s`, live.pass_rate, live.false_positives != null && `${live.false_positives} FP`].filter(Boolean).join(' · '))}</span>` : ''}
                   </button>
                 `;
               }).join('')}
@@ -718,6 +737,7 @@
                 </nav>
               </details>
             ` : ''}
+            ${viewMode === 'family' ? renderRig(curFam) : ''}
           </div>
           <div class="rail-foot">
             <button type="button" class="rail-health ${hLvl !== 'ok' ? hLvl : ''}" data-action="open-health">
@@ -732,9 +752,7 @@
   function renderTopbar(fam) {
     const ws = DATA.rig?.workstation || {};
     const lap = DATA.rig?.laptop || {};
-    const pendingCnt = pendingIntakeCount();
-    const prioCnt = priorityIntakeCount();
-    const inboxBtn = `<button type="button" class="btn ${prioCnt > 0 ? 'inbox-prio' : ''}" data-action="open-inbox" title="Upstream release &amp; PR inbox (I)">Inbox (${pendingCnt})</button>`;
+    const inboxBtn = `<button type="button" class="btn" data-action="open-inbox" title="Upstream releases, models and development activity (I)">Inbox</button>`;
     const demoPill = isDemoMode() ? '<span class="demo-pill" title="Interactive sample dataset">DEMO</span>' : '';
     const ghCta = isDemoMode()
       ? '<a class="btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">★ GitHub ↗</a>'
@@ -748,7 +766,7 @@
       ].filter(Boolean).join(' · ');
       return `
         <header class="topbar">
-          <h1>Overview &amp; Queue</h1>
+          <h1>Overview</h1>
           ${demoPill}
           <span class="topbar-sub">/ ${esc(rigSub || 'Local LLM rig')}</span>
           <div class="topbar-actions">
@@ -767,9 +785,9 @@
     );
     return `
       <header class="topbar">
-        <h1>${esc(fam.name)}</h1>
+        <h1 title="${esc(fam.name)}">${esc(fam.name)}</h1>
         ${demoPill}
-        <span class="topbar-sub">/ ${esc(fam.desc)} · ${fam.tier === 'active' ? 'ACTIVE' : 'STANDBY'}</span>
+        <span class="topbar-sub" title="${esc(fam.desc)}">/ ${esc(fam.desc)} · ${fam.tier === 'active' ? 'ACTIVE' : 'STANDBY'}</span>
         <div class="topbar-actions">
           ${inboxBtn}
           <button type="button" class="btn" data-action="open-export" title="Export Telemetry Card PNG/SVG, Markdown, or Recipe JSON (E)">Export</button>
@@ -788,15 +806,16 @@
 
     const hfChain = fam.hf_lineage || [];
     const hfLeaf = hfChain.length ? hfChain[hfChain.length - 1] : null;
+    const live = liveStepOf(fam);
     const hfRoot = hfChain.length > 1 ? hfChain[0] : null;
     const modelSub = hfRoot
-      ? `from ${hfRoot.repo_id.split('/').pop()} · ${[vals.quant, vals.format].filter((x) => x && x !== 'none').join(' ')}`
+      ? `${[vals.quant, vals.format].filter((x) => x && x !== 'none').join(' ')} · from ${hfRoot.repo_id.split('/').pop()}`
       : [vals.quant, vals.format].filter((x) => x && x !== 'none').join(' · ');
 
     const slotDefs = [
       {
         group: 'Model & weights',
-        val: hfLeaf ? hfLeaf.repo_id : (vals.base || '-'),
+        val: fam.model_id || hfLeaf?.repo_id || vals.base || '-',
         sub: modelSub,
         tip: 'Weights & quantization currently running. Click to highlight Model steps.',
       },
@@ -818,8 +837,9 @@
       },
       {
         group: 'Cache & offload',
-        val: !na.has('cache') ? (vals.cache || '-') : '100% VRAM',
+        val: !na.has('cache') ? (vals.cache || '-').replace(/^auto \((.+)\)$/, '$1') : '100% VRAM',
         sub: [
+          !na.has('cache') && vals.cache?.startsWith('auto ') ? 'auto' : null,
           !na.has('adaptive') && vals.adaptive ? `adapt ${vals.adaptive}` : null,
           !na.has('ngram') && vals.ngram ? `disk ngram` : null,
         ].filter(Boolean).join(' · '),
@@ -854,16 +874,19 @@
       <section class="loadout-bar" aria-label="Active subsystem configuration, click to filter lineage tree">
         ${slotDefs.map((slot) => {
           const stepHits = (fam.steps || []).filter((s) => (s.subsystems || []).includes(slot.group)).length;
-          const expHits = (fam.branches || []).filter(
-            (b) => (b.state === 'queued' || b.state === 'testing') && (b.subsystems || [groupForKnob(b.key)]).includes(slot.group)
-          ).length;
-          const badge = expHits > 0 ? `◇${expHits}` : stepHits > 0 ? `×${stepHits}` : '';
+          const expHits = (fam.branches || []).filter((b) => branchMatches(b, slot.group)).length;
+          const hits = stepHits + expHits;
+          const changed = live?.state === 'live' && live.subsystems?.includes(slot.group);
+          const tip = [slot.group, slot.val, slot.sub, slot.tip, `${stepHits} revisions · ${expHits} experiments`];
+          if (changed) tip.push('◆ Changed in the live revision');
+          if (slot.group === 'Model & weights') tip.push(hfLeaf?.repo_id, vals.base);
+          if (slot.group === 'Cache & offload') tip.push(vals.cache);
           const pressed = activeSubsystem === slot.group;
           return `
-            <button type="button" class="loadout-slot" data-action="filter-sub" data-group="${esc(slot.group)}" aria-pressed="${pressed}" title="${esc(slot.tip)}">
+            <button type="button" class="loadout-slot ${changed ? 'changed' : ''}" data-action="filter-sub" data-group="${esc(slot.group)}" aria-pressed="${pressed}" title="${esc(tip.filter(Boolean).join('\n'))}">
               <div class="loadout-slot-head">
                 <span>${esc(shortGroup(slot.group))}</span>
-                ${badge ? `<span class="loadout-slot-badge">${esc(badge)}</span>` : ''}
+                ${hits ? `<span class="loadout-slot-badge" aria-label="${hits} matches${changed ? ', changed in live revision' : ''}">${changed ? '◆ ' : ''}${hits}</span>` : ''}
               </div>
               <div class="loadout-slot-val">${esc(slot.val)}</div>
               <div class="loadout-slot-sub">${esc(slot.sub || 'click to filter')}</div>
@@ -876,7 +899,7 @@
 
   function renderMainNode(fam, step, idx, isSelected) {
     const changes = Object.entries(step.changes || {});
-    const payoff = derivePayoff(step);
+    const payoff = renderPayoff(step);
     const isMatch = !activeSubsystem || (step.subsystems || []).includes(activeSubsystem);
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
 
@@ -888,9 +911,9 @@
       chipsHtml = visible.map(([k, [oldV, newV]]) => {
         const showPair = changes.length <= 2;
         const val = showPair
-          ? `<span class="old">${esc(oldV)}</span> <span class="arr">→</span> ${esc(newV)}`
+          ? `<span class="old">${esc(oldV)}</span> <span class="arr">→</span> <span class="new">${esc(newV)}</span>`
           : esc(newV);
-        return `<span class="tchip" title="${esc(knobLabel(k))}: ${esc(oldV)} → ${esc(newV)}"><span class="tchip-k">${esc(knobLabel(k))}</span> ${val}</span>`;
+        return `<span class="tchip ${showPair ? 'pair' : ''}" title="${esc(knobLabel(k))}: ${esc(oldV)} → ${esc(newV)}"><span class="tchip-k">${esc(knobLabel(k))}</span> ${val}</span>`;
       }).join('') + (hiddenCount > 0 ? `<span class="tchip-more">+${hiddenCount} more</span>` : '');
     } else {
       const eff = step.effective_config || {};
@@ -902,25 +925,29 @@
     return `
       <button type="button" class="tnode compact ${esc(step.state)} ${matchCls}" data-action="select-node" data-kind="step" data-id="${esc(step.id)}" aria-pressed="${isSelected}">
         <div class="tnode-top">
-          <span class="tnode-title">${esc(step.title)}</span>
+          <span class="tnode-title" title="${esc(step.title)}">${esc(step.title)}</span>
           <span class="tnode-right">
-            ${payoff ? `<span class="tnode-payoff">${esc(payoff)}</span>` : ''}
+            ${payoff}
             <span class="tnode-tag ${step.state === 'live' ? 'live' : step.state === 'planned' ? 'untested' : step.state === 'testing' ? 'benchmarked' : ''}">${step.state === 'live' ? 'LIVE ◆' : step.state === 'planned' ? 'PLANNED' : step.state === 'testing' ? 'TESTING' : 'KEPT'}</span>
           </span>
         </div>
         <div class="tnode-chips">
-          ${step.kept_reason ? `<span class="tnode-reason" title="Why kept: ${esc(step.kept_reason)}">${esc(step.kept_reason)}</span>` : ''}
+          ${step.kept_reason ? `<span class="tnode-reason" title="${esc(step.kept_reason)}">${esc(step.kept_reason.split(' · ')[0])}</span>` : ''}
           ${chipsHtml}
         </div>
       </button>
     `;
   }
 
+  function branchMatches(branch, group) {
+    return branch.subsystems?.length ? branch.subsystems.includes(group) : groupForKnob(branch.key) === group;
+  }
+
   function renderBranchNode(br, isSelected, hasNext) {
     const grp = (br.subsystems && br.subsystems[0]) || groupForKnob(br.key);
     const meta = branchStatusMeta(br);
-    const payoff = derivePayoff(br);
-    const isMatch = !activeSubsystem || grp === activeSubsystem;
+    const payoff = renderPayoff(br);
+    const isMatch = !activeSubsystem || branchMatches(br, activeSubsystem);
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
 
     return `
@@ -928,26 +955,33 @@
         <div class="branch-rail" aria-hidden="true"></div>
         <button type="button" class="tnode compact ${esc(br.state)} ${meta.tagCls} ${matchCls}" data-action="select-node" data-kind="branch" data-id="${esc(br.id)}" aria-pressed="${isSelected}">
           <div class="tnode-top">
-            <span class="tnode-title">${esc(br.title)}</span>
+            <span class="tnode-title" title="${esc(br.title)}">${esc(br.title)}</span>
             <span class="tnode-right">
-              ${payoff ? `<span class="tnode-payoff">${esc(payoff)}</span>` : ''}
+              ${payoff}
               <span class="tnode-tag ${meta.tagCls}">${meta.tagText}</span>
             </span>
           </div>
           <div class="tnode-chips">
             <span class="tchip" title="${esc(knobLabel(br.key))}: ${esc(br.old || '-')} → ${esc(br.new || '-')}"><span class="tchip-k">${esc(shortGroup(grp))}</span> ${esc(br.new || '-')}</span>
-            ${br.block ? `<span class="tchip tchip-block">Blocked: ${esc(br.block.slice(0, 32))}</span>` : ''}
+            ${br.block ? `<span class="tchip tchip-block" title="${esc(br.block)}">Blocked: ${esc(br.block)}</span>` : ''}
           </div>
         </button>
       </div>
     `;
   }
 
-  function renderBenchmarkChart(rows, title, fam) {
-    if (!rows || !rows.length) return '';
-    const maxWall = Math.max(...rows.map((r) => Number(r.wall_s) || 0), 1);
-    const chartKey = fam ? fam.id : title;
-    const baselineId = fam && fam.steps && fam.steps[0] ? fam.steps[0].id : null;
+  function renderBenchmarkChart(fam) {
+    const rows = [...(fam.benchmarks || [])];
+    if (rows.length < 2) return '';
+    const hasSpeed = rows.some((r) => Number.isFinite(r.avg_tok_s));
+    const speed = hasSpeed && chartMetric === 'avg_tok_s';
+    const metric = speed ? 'avg_tok_s' : 'wall_s';
+    const value = (r) => Number.isFinite(r[metric]) ? r[metric] : null;
+    const missing = speed ? -Infinity : Infinity;
+    rows.sort((a, b) => ((value(a) ?? missing) - (value(b) ?? missing)) * (speed ? -1 : 1));
+    const maximum = Math.max(...rows.map((r) => value(r) ?? 0));
+    const chartKey = fam.id;
+    const baselineId = fam.steps?.[0]?.id;
     const rowKey = (r) => `${r.kind}:${r.id}`;
     const isExpanded = expandedBenchCharts.has(chartKey) || rows.length <= CHART_VISIBLE_LIMIT;
 
@@ -970,14 +1004,24 @@
     const showToggle = rows.length > CHART_VISIBLE_LIMIT && (isExpanded || hiddenCount > 0);
 
     return `
-      <section class="chart-block">
+      <section class="chart-block" tabindex="-1" aria-label="Measured Workbench runs">
         <div class="chart-head">
-          <span>${esc(title)}</span>
-          <span>LOWER WALL-CLOCK = FASTER · CLICK ANY BAR</span>
+          <strong>Workbench · ${rows.length} runs</strong>
+          <span>${speed ? 'Higher throughput first' : 'Shorter time first'}</span>
+          <div class="chart-order">
+            ${hasSpeed ? `
+              <button class="btn-inline" data-action="chart-metric" data-metric="wall_s" aria-pressed="${!speed}">Time</button>
+              <button class="btn-inline" data-action="chart-metric" data-metric="avg_tok_s" aria-pressed="${speed}">Throughput</button>
+            ` : ''}
+            <button class="btn-inline" data-action="locate-node">Tree ↑</button>
+          </div>
+        </div>
+        <div class="chart-cols" aria-hidden="true">
+          <span>Revision or experiment</span><span></span><span>Time</span><span>tok/s</span><span>Pass</span><span title="False positives">FP</span>
         </div>
         <div class="chart-list">
           ${visibleRows.map((r) => {
-            const w = Math.max(8, Math.round((Number(r.wall_s) / maxWall) * 320));
+            const w = maximum > 0 ? ((value(r) ?? 0) / maximum) * 320 : 0;
             const passParts = String(r.pass_rate || '').split('/');
             const isPartialPass = passParts.length === 2 && Number(passParts[0]) < Number(passParts[1]);
             const barCls = r.state === 'pruned'
@@ -1001,7 +1045,7 @@
                       ? 'R01'
                       : '';
             return `
-              <button type="button" class="chart-row"
+              <button type="button" class="chart-row" aria-label="${esc(r.title)}${subTag ? `, ${esc(subTag)}` : ''}, ${esc(r.wall_s ?? '—')} seconds, ${esc(r.avg_tok_s ?? '—')} tokens per second, passed ${esc(r.pass_rate || '—')}, false positives ${esc(r.false_positives ?? '—')}"
                 data-action="select-node"
                 data-family="${esc(r.family_id)}"
                 data-kind="${esc(r.kind)}"
@@ -1012,7 +1056,10 @@
                   <rect class="bar-track" x="0" y="2" width="320" height="10"/>
                   <rect class="bar-fill ${barCls}" x="0" y="2" width="${w}" height="10"/>
                 </svg>
-                <span class="chart-val">${esc(r.wall_s)} s${r.avg_tok_s ? ` · ${esc(r.avg_tok_s)} tok/s` : ''}<span class="cta">›</span></span>
+                <span class="chart-val ${!speed ? 'primary' : ''}">${r.wall_s == null ? '—' : `${esc(r.wall_s)} s`}</span>
+                <span class="chart-val ${speed ? 'primary' : ''}">${esc(r.avg_tok_s ?? '—')}</span>
+                <span class="chart-val ${isPartialPass ? 'partial' : ''}">${esc(r.pass_rate || '—')}</span>
+                <span class="chart-val">${esc(r.false_positives ?? '—')}</span>
               </button>
             `;
           }).join('')}
@@ -1175,10 +1222,9 @@
     const benchCount = branches.filter((b) => b.state === 'testing').length;
     const untestedCount = branches.filter((b) => b.state === 'queued').length;
     const hasAnyBranches = branches.length > 0;
-    const famBench = [...(fam.benchmarks || [])].sort((a, b) => a.wall_s - b.wall_s);
     const filterMatchCount = activeSubsystem
       ? steps.filter((s) => (s.subsystems || []).includes(activeSubsystem)).length
-        + branches.filter((b) => ((b.subsystems && b.subsystems[0]) || groupForKnob(b.key)) === activeSubsystem).length
+        + branches.filter((b) => branchMatches(b, activeSubsystem)).length
       : 0;
 
     const summaryParts = [
@@ -1288,9 +1334,10 @@
     return `
       <section class="tree-pane" aria-label="Model lineage tree">
         <div class="pane-head">
-          <div class="pane-title">Lineage Tree · ${esc(summaryParts)}</div>
+          <div class="pane-title"><strong>Lineage</strong> · ${esc(summaryParts)}</div>
           <div class="pane-head-actions">
             ${historyToggleBtn}
+            ${fam.benchmarks?.length >= 2 ? `<button class="btn-inline" data-action="show-chart">Workbench ↓</button>` : ''}
             ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} (${filterMatchCount} match${filterMatchCount === 1 ? '' : 'es'}) ×</button>` : ''}
           </div>
         </div>
@@ -1298,8 +1345,8 @@
         ${hasAnyBranches ? `
           <div class="tree-col-guide" aria-hidden="true">
             <span></span>
-            <span>KEPT HISTORY (HOW THIS BUILD EVOLVED)</span>
-            <span>EXPERIMENTS &amp; NEXT IDEAS</span>
+            <span>Kept revisions</span>
+            <span>Experiments &amp; ideas</span>
           </div>
         ` : ''}
 
@@ -1308,7 +1355,7 @@
           ${visibleStepRowsHtml}
         </div>
 
-        ${famBench.length >= 2 ? renderBenchmarkChart(famBench, `${fam.name}: Measured Workbench Runs`, fam) : ''}
+        ${renderBenchmarkChart(fam)}
       </section>
     `;
   }
@@ -1524,7 +1571,6 @@
             ? '● TESTING REVISION'
             : '□ KEPT REVISION';
     const statusExplain = isBranch ? bMeta.explain : stepStatusExplain(st);
-    const callout = deriveCallout(item, st);
     const diffItems = isBranch
       ? [{ key: item.key, label: knobLabel(item.key), oldV: item.old || '-', newV: item.new || '-' }]
       : Object.entries(item.changes || {}).map(([k, [o, n]]) => ({ key: k, label: knobLabel(k), oldV: o, newV: n }));
@@ -1532,29 +1578,41 @@
     const evidence = item.evidence || [];
     const threadHref = safeUrl(item.thread_url);
     const stepIdx = !isBranch ? (fam.steps || []).indexOf(item) : -1;
+    const steps = fam.steps || [];
+    const parent = isBranch ? steps.find((s) => s.id === item.parent) || liveStepOf(fam) : steps[stepIdx - 1];
+    const parentIndex = parent ? steps.indexOf(parent) : -1;
+    const bench = fam.benchmarks?.find((r) => r.id === item.id && r.kind === sel.kind);
+    // Workbench skips unmeasured revisions; the config parent may be a different run.
+    let baseline = parentIndex;
+    if (bench && isBranch && parent?.wall_s == null) {
+      baseline = steps.findIndex((s) => s.state === 'live' && s.wall_s != null);
+    } else if (bench && !isBranch) {
+      while (baseline >= 0 && steps[baseline].wall_s == null) baseline--;
+    }
+    const baselineLabel = bench && baseline >= 0 && steps[baseline].wall_s === timeChange(item)?.before
+      ? `R${String(baseline + 1).padStart(2, '0')}` : '';
+    const callout = deriveCallout(item, st, baselineLabel);
     const showLiveStats = !isBranch && st === 'live' && (fam.stats || []).length > 0;
     const isDecisionFrame = st === 'testing' && hasDecisiveRunDelta(item);
     const calloutCls = isDecisionFrame ? 'decision' : st;
 
     return `
-      ${!isBranch ? `
-        <div class="insp-top-action">
-          <button type="button" class="btn primary" data-action="open-spec" data-step="${esc(item.id)}">
-            <span>Inspect Full Snapshot @ R${String(stepIdx + 1).padStart(2, '0')}</span>
-          </button>
-        </div>
-      ` : ''}
-
       <div class="insp-head">
         <div class="insp-kicker ${esc(isBranch ? bMeta.tagCls : st)}" title="${esc(statusExplain)}">
-          <span>${esc(kickerText)}</span>
+          <span>${esc(kickerText)}${isBranch ? '' : ` · R${String(stepIdx + 1).padStart(2, '0')}`}</span>
           <span class="insp-head-right">
             <span>${esc(item.date || '-')}</span>
             <button type="button" class="btn insp-close-btn" data-action="close-drawer">Close ×</button>
           </span>
         </div>
         <h2>${esc(item.title)}</h2>
-        <div class="insp-meta">${esc(fam.name)} · ${isBranch ? `Target knob: ${esc(knobLabel(item.key))}` : `Revision R${String(stepIdx + 1).padStart(2, '0')}`}</div>
+        ${parent ? `<button class="insp-parent" data-action="select-node" data-kind="step" data-id="${esc(parent.id)}" title="${esc(parent.title)}">↖ Parent R${String(parentIndex + 1).padStart(2, '0')} · ${esc(parent.title)}</button>` : ''}
+        <div class="insp-jumps">
+          ${!isBranch ? `<button type="button" class="btn-inline" data-action="open-spec" data-step="${esc(item.id)}">Full snapshot</button>` : ''}
+          <button class="btn-inline" data-action="inspect-section" data-section="changes">Changes</button>
+          ${metrics.length || item.run_results?.length ? '<button class="btn-inline" data-action="inspect-section" data-section="results">Results</button>' : ''}
+          <button class="btn-inline" data-action="inspect-section" data-section="why">Why</button>
+        </div>
       </div>
 
       ${callout ? `
@@ -1567,6 +1625,11 @@
             <strong>${esc(callout.value)}</strong>
             ${callout.sub ? `<span class="insp-callout-sub">${esc(callout.sub)}</span>` : ''}
           </div>
+          ${bench ? `<div class="insp-run-summary">${esc([
+            bench.pass_rate && `${bench.pass_rate} passed`,
+            bench.false_positives != null && `${bench.false_positives} false positive${bench.false_positives === 1 ? '' : 's'}`,
+            bench.avg_tok_s != null && `${bench.avg_tok_s} tok/s`,
+          ].filter(Boolean).join(' · '))}</div>` : ''}
         </div>
       ` : ''}
 
@@ -1576,14 +1639,10 @@
         </div>
       ` : ''}
 
-      <div class="insp-sec">
-        <h3>${st === 'pruned' ? 'Why It Was Rejected' : st === 'queued' ? 'What It Is & Why Watch It' : st === 'testing' ? 'Benchmark Takeaways' : 'Why This Change Was Kept'}</h3>
-        ${renderWhyProse(item.why)}
-      </div>
-
-      <div class="insp-sec">
+      ${item.kept_reason ? `<p class="kept-note">${esc(item.kept_reason)}</p>` : ''}
+      <div class="insp-sec" id="changes" tabindex="-1">
         <div class="insp-sec-head">
-          <h3>${isBranch ? 'What This Experiment Changes' : 'Config Changes at This Revision'}</h3>
+          <h3>${isBranch ? 'Experiment change' : 'Config changes'}</h3>
           ${diffItems.length ? `<button type="button" class="btn-inline" data-action="toggle-knob-help" aria-pressed="${showKnobHelp}">Explain knobs</button>` : ''}
         </div>
         ${diffItems.length
@@ -1591,6 +1650,7 @@
           : '<p class="insp-prose muted">Foundation baseline: starting point for this model family. Open Full Snapshot above to inspect every knob.</p>'}
       </div>
 
+      <div id="results" tabindex="-1">
       ${renderRunReceipts(item)}
 
       ${metrics.length ? `
@@ -1602,6 +1662,11 @@
           ${renderTable(metrics, ['Metric', 'Before', 'After'])}
         </div>
       ` : ''}
+      </div>
+      <div class="insp-sec" id="why" tabindex="-1">
+        <h3>${st === 'pruned' ? 'Why it was rejected' : st === 'queued' ? 'Why watch it' : st === 'testing' ? 'Benchmark notes' : st === 'planned' ? 'Plan' : 'Why it was kept'}</h3>
+        ${renderWhyProse(item.why)}
+      </div>
 
       ${renderHfProvenance(item)}
 
@@ -1680,12 +1745,18 @@
       const match = sel.kind === 'step' && sock.dataset.socketStep === sel.id;
       sock.classList.toggle('selected', match);
     });
+    const chart = $('.chart-block');
+    if (chart && !chart.querySelector('.chart-row[aria-pressed="true"]') && chart.querySelector('.chart-toggle-btn') &&
+        fam.benchmarks.some((r) => r.id === sel.id && r.kind === sel.kind)) {
+      chart.outerHTML = renderBenchmarkChart(fam);
+    }
 
     const insp = $('#inspector-pane');
     if (insp) {
       insp.innerHTML = renderInspectorInner(fam);
       insp.scrollTop = 0;
       insp.classList.toggle('open', drawerOpen);
+      if (drawerOpen && isNarrowViewport()) insp.querySelector('.insp-close-btn')?.focus({ preventScroll: true });
     }
     const bd = $('.drawer-backdrop');
     if (bd) bd.classList.toggle('open', drawerOpen);
@@ -1745,7 +1816,7 @@
           <div class="kpi-tile">
             <span class="kpi-lbl">Benchmarked</span>
             <span class="kpi-val ${totalBenchmarkedBranches() > 0 ? 'warn' : ''}">${totalBenchmarkedBranches()}</span>
-            <span class="kpi-note">Measured · awaiting promote/reject</span>
+            <span class="kpi-note">Measured experiments</span>
           </div>
           <div class="kpi-tile">
             <span class="kpi-lbl">Untested ideas</span>
@@ -1755,7 +1826,7 @@
           <div class="kpi-tile">
             <span class="kpi-lbl">Rejected</span>
             <span class="kpi-val">${DATA.counts?.pruned || 0}</span>
-            <span class="kpi-note">Kept as taste memory</span>
+            <span class="kpi-note">Preserved in lineage</span>
           </div>
           <div class="kpi-tile">
             <span class="kpi-lbl">Run receipts</span>
@@ -1808,7 +1879,7 @@
 
           <section class="ov-col">
             <div class="pane-head">
-              <span class="pane-title">Decision &amp; Idea Queue (${allCandidates.length})</span>
+              <span class="pane-title">Experiments &amp; ideas (${allCandidates.length})</span>
               <span class="pane-legend">BENCHMARKED FIRST</span>
             </div>
             <div class="queue-list">
@@ -1828,7 +1899,7 @@
                     </div>
                   </button>
                 `;
-              }).join('') : '<p class="insp-prose">No experiments or ideas in queue.</p>'}
+              }).join('') : '<p class="insp-prose">No open experiments.</p>'}
             </div>
           </section>
         </div>
@@ -2046,36 +2117,35 @@
   }
 
   function renderInboxStream({ streamKey, icon, title, subtitle, streamItems, emptyMsg, defaultOpenRegular }) {
-    const prioItems = streamItems.filter((it) => it.priority || (it.priority_hits || []).length > 0);
-    const regularItems = streamItems.filter((it) => !(it.priority || (it.priority_hits || []).length > 0));
     const bySource = new Map();
-    for (const it of regularItems) {
+    for (const it of streamItems) {
       const key = it.source_id || 'upstream';
       if (!bySource.has(key)) bySource.set(key, []);
       bySource.get(key).push(it);
     }
 
     const groups = [];
-    if (prioItems.length) {
-      const prioTitle = streamKey === 'releases' ? 'Priority releases & models' : 'Priority PRs & commits';
-      groups.push(`
-        <details class="inbox-group priority" open>
-          <summary>
-            <span class="inbox-group-title">${prioTitle}</span>
-            <span class="inbox-group-count">${prioItems.length}</span>
-          </summary>
-          <div class="inbox-list">
-            ${prioItems.map(renderInboxItem).join('')}
-          </div>
-        </details>
-      `);
-    }
-    for (const [srcId, srcItems] of bySource.entries()) {
-      const openAttr = defaultOpenRegular ? 'open' : '';
+    for (const [srcId, srcItems] of bySource) {
+      const src = STATUS?.sources?.find((s) => s.id === srcId);
+      const target = src?.target || srcId;
+      const repo = target.toLowerCase();
+      // A watched repo in the collector's title prefix is not a topical match.
+      const topics = new Set();
+      for (const it of srcItems) {
+        for (const hit of it.priority_hits || []) {
+          if (hit && !repo.includes(hit.toLowerCase())) topics.add(hit);
+        }
+      }
+      const latest = srcItems[0].title || srcItems[0].id;
+      const preview = latest.startsWith(`${target} `) ? latest.slice(target.length + 1) : latest;
+      const openAttr = defaultOpenRegular || (streamKey === 'releases' && srcItems.length === 1) ? 'open' : '';
       groups.push(`
         <details class="inbox-group" ${openAttr}>
           <summary>
-            <span class="inbox-group-title">${esc(srcId)}</span>
+            <span class="inbox-group-title">${esc(target)}<span class="inbox-preview">${esc(preview)}</span>
+              ${topics.size ? `<span class="inbox-topics">Mentions: ${esc([...topics].slice(0, 5).join(' · '))}</span>` : ''}
+              ${src && isBadSource(src) ? `<span class="inbox-topics">Source: ${esc(src.state)} · check health</span>` : ''}
+            </span>
             <span class="inbox-group-count">${srcItems.length}</span>
           </summary>
           <div class="inbox-list">
@@ -2093,7 +2163,6 @@
             <span class="inbox-stream-sub">${esc(subtitle)}</span>
           </div>
           <div class="inbox-stream-badges">
-            ${prioItems.length ? `<span class="inbox-stream-pill prio">${prioItems.length} priority</span>` : ''}
             <span class="inbox-stream-pill count ${streamItems.length > 0 ? 'has-items' : ''}">${streamItems.length}</span>
           </div>
         </div>
@@ -2108,7 +2177,6 @@
     const sources = STATUS?.sources || [];
     const items = INTAKE?.items || [];
     const pending = pendingIntakeCount();
-    const prioCnt = priorityIntakeCount();
     const lastOk = lastUpstreamCheck();
     const releaseItems = items.filter((it) => inboxItemBucket(it) === 'releases');
     const prItems = items.filter((it) => inboxItemBucket(it) === 'prs');
@@ -2119,12 +2187,9 @@
     const ackCmd = ackTs ? `azimuth ack my-rig --through ${ackTs}` : 'azimuth ack my-rig --all';
     const dockerAckCmd = ackTs ? `azimuth ack --through ${ackTs}` : 'azimuth ack --all';
 
-    const splitSummary = items.length
-      ? ` (${releaseItems.length} release${releaseItems.length === 1 ? '' : 's'} · ${prItems.length} PR${prItems.length === 1 ? '' : 's'})`
-      : '';
     const subText = intakeError
       ? intakeError
-      : `Last upstream check: ${lastOk ? fmtTs(lastOk) : 'not polled yet'} · ${pending} pending${splitSummary} · ${prioCnt} priority match${prioCnt === 1 ? '' : 'es'}${pending > items.length ? ` · Showing newest ${items.length} of ${pending}` : ''}`;
+      : `Last successful check: ${lastOk ? fmtTs(lastOk) : 'not polled yet'} · ${items.length < pending ? `Showing ${items.length} of ${pending} updates` : `${items.length} updates`}${healthLevel() !== 'ok' ? ' · Check source health' : ''}`;
 
     let bodyHtml = '';
     if (intakeError) {
@@ -2153,7 +2218,7 @@
       } else {
         bodyHtml = `
           <div class="inbox-empty">
-            <h3>Caught up · 0 pending upstream items</h3>
+            <h3>${healthLevel() === 'ok' ? 'No new upstream activity' : 'Source coverage incomplete'}</h3>
             <p>Azimuth polls your ${sources.length} configured source${sources.length === 1 ? '' : 's'} every hour${lastOk ? ` (last checked ${esc(fmtTs(lastOk))})` : ''}. New releases, commits, and Hugging Face uploads since your last baseline or ack appear here automatically.</p>
           </div>
           <div class="inbox-footer">
@@ -2171,8 +2236,6 @@
       const activeTab = ['all', 'releases', 'prs'].includes(inboxFilter) ? inboxFilter : 'all';
       const showReleases = activeTab === 'all' || activeTab === 'releases';
       const showPrs = activeTab === 'all' || activeTab === 'prs';
-      const regularPrCount = prItems.filter((it) => !(it.priority || (it.priority_hits || []).length > 0)).length;
-      const openRegularPrs = activeTab === 'prs' || releaseItems.length === 0 || regularPrCount <= 25;
 
       const filterBarHtml = `
         <div class="inbox-filter-bar" role="tablist" aria-label="Filter inbox by item type">
@@ -2200,7 +2263,7 @@
           subtitle: 'Engine releases, tags & Hugging Face drops',
           streamItems: releaseItems,
           emptyMsg: 'No new engine releases or model drops since last ack.',
-          defaultOpenRegular: true,
+          defaultOpenRegular: activeTab === 'releases',
         }));
       }
       if (showPrs) {
@@ -2208,16 +2271,17 @@
           streamKey: 'prs',
           icon: '◇',
           title: 'PRs & Commits',
-          subtitle: 'Upstream dev & horizon stream',
+          subtitle: 'Development activity by source',
           streamItems: prItems,
           emptyMsg: 'No pending PRs or commits since last ack.',
-          defaultOpenRegular: openRegularPrs,
+          defaultOpenRegular: activeTab === 'prs',
         }));
       }
 
       bodyHtml = `
         ${filterBarHtml}
         <div class="inbox-streams">${streamSections.join('')}</div>
+        <details class="inbox-group inbox-tools"><summary>Scout and acknowledgment tools</summary>
         <div class="inbox-footer">
           <div class="inbox-action-box">
             <div class="inbox-action-head">
@@ -2235,6 +2299,7 @@
             <div class="inbox-hint">Inside Docker / k8s (uses <code>AZIMUTH_STATE</code>): <code>${esc(dockerAckCmd)}</code></div>
           </div>
         </div>
+        </details>
       `;
     }
 
@@ -2242,7 +2307,7 @@
       <div class="modal-back" data-action="close-backdrop">
         <section class="modal" role="dialog" aria-modal="true" aria-label="Upstream release inbox">
           <div class="modal-head">
-            <h2>Upstream Inbox (${esc(pending)})</h2>
+            <h2>Upstream Inbox</h2>
             <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
           <div class="modal-sub">${esc(subText)}</div>
@@ -4048,7 +4113,7 @@
 
   function renderShortcutsModal() {
     const shortcuts = [
-      ['0', 'Jump to Overview & Queue'],
+      ['0', 'Jump to Overview'],
       ['1 – 9', 'Switch active model family by slot number'],
       ['E', 'Open Export modal (Telemetry Card PNG/SVG, Markdown, Recipe JSON)'],
       ['F', 'Open Full Spec configuration snapshot'],
@@ -4085,6 +4150,7 @@
 
   function renderOverlay() {
     const el = $('#overlay');
+    $('#app').inert = Boolean(openModal);
     if (!openModal || !DATA) {
       el.innerHTML = '';
       if (lastModalTrigger && document.contains(lastModalTrigger)) {
@@ -4127,6 +4193,7 @@
     const preserveScroll = Boolean(opts.preserveScroll);
     const prevTreeScroll = preserveScroll ? ($('.tree-pane')?.scrollTop ?? 0) : 0;
     const prevRailScroll = preserveScroll ? ($('.rail-scroll')?.scrollTop ?? 0) : 0;
+    const prevInspectorScroll = preserveScroll ? ($('#inspector-pane')?.scrollTop ?? 0) : 0;
     const prevLoadoutScroll = preserveScroll ? ($('.loadout-bar')?.scrollLeft ?? 0) : 0;
 
     // Remember keyboard focus across full #app re-renders (e.g. toggling a subsystem filter via Space/Enter)
@@ -4195,6 +4262,8 @@
       if (rs) rs.scrollTop = prevRailScroll;
       const lb = $('.loadout-bar');
       if (lb) lb.scrollLeft = prevLoadoutScroll;
+      const inspector = $('#inspector-pane');
+      if (inspector) inspector.scrollTop = prevInspectorScroll;
     }
     if (focusSelector) {
       const restored = $('#app').querySelector(focusSelector);
@@ -4268,13 +4337,6 @@
     await fetchStatusAndIntake();
     const after = telemetrySig();
     if (before === after) return;
-
-    const pendingCnt = pendingIntakeCount();
-    const prioCnt = priorityIntakeCount();
-    document.querySelectorAll('[data-action="open-inbox"]').forEach((el) => {
-      el.textContent = `Inbox (${pendingCnt})`;
-      el.classList.toggle('inbox-prio', prioCnt > 0);
-    });
 
     const hLvl = healthLevel();
     const okCnt = okSourceCount();
@@ -4431,7 +4493,7 @@
     const targetSel = `.tree-pane [data-action="select-node"][data-kind="${cssEsc(selectedNode.kind)}"][data-id="${cssEsc(selectedNode.id)}"]`;
     const targetEl = $(targetSel);
     if (targetEl) {
-      targetEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      targetEl.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
       targetEl.classList.remove('impact-flash');
       void targetEl.offsetWidth;
       targetEl.classList.add('impact-flash');
@@ -4555,6 +4617,7 @@
       render();
       syncRouteHash();
     } else if (action === 'select-node') {
+      const fromInspector = Boolean(btn.closest('.inspector'));
       selectedNode = { kind: btn.dataset.kind, id: btn.dataset.id };
       if (isNarrowViewport()) drawerOpen = true;
       const inTree = Boolean($(`.lineage-tree [data-action="select-node"][data-kind="${cssEsc(selectedNode.kind)}"][data-id="${cssEsc(selectedNode.id)}"]`));
@@ -4565,12 +4628,32 @@
       } else {
         updateSelectionInPlace();
       }
+      if (fromInspector && !drawerOpen) {
+        const node = $('.lineage-tree .tnode[aria-pressed="true"]');
+        node?.focus({ preventScroll: true });
+        node?.scrollIntoView({ block: 'nearest' });
+      }
       syncRouteHash();
     } else if (action === 'toggle-history') {
       const fid = btn.dataset.family || focusId;
       if (fid) {
         toggleHistoryForFamily(fid, btn.dataset.source || 'header');
       }
+    } else if (action === 'inspect-section') {
+      const pane = $('#inspector-pane');
+      const section = pane.querySelector(`#${cssEsc(btn.dataset.section)}`);
+      const header = pane.querySelector('.insp-head');
+      const top = getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().bottom : pane.getBoundingClientRect().top;
+      pane.scrollTop += section.getBoundingClientRect().top - top;
+      section.focus({ preventScroll: true });
+    } else if (action === 'show-chart' || action === 'locate-node') {
+      const target = action === 'show-chart' ? $('.chart-block') : $('.lineage-tree [aria-pressed="true"]') || $('.history-fold-btn');
+      target?.scrollIntoView({ block: action === 'show-chart' ? 'start' : 'center' });
+      target?.focus({ preventScroll: true });
+    } else if (action === 'chart-metric') {
+      chartMetric = btn.dataset.metric;
+      $('.chart-block').outerHTML = renderBenchmarkChart(currentFamily());
+      $('.chart-order [aria-pressed="true"]').focus({ preventScroll: true });
     } else if (action === 'toggle-chart') {
       const key = btn.dataset.chartKey || focusId;
       if (key) {
@@ -4634,6 +4717,7 @@
       if (insp) insp.classList.remove('open');
       const bd = $('.drawer-backdrop');
       if (bd) bd.classList.remove('open');
+      $('.lineage-tree .tnode[aria-pressed="true"]')?.focus({ preventScroll: true });
     } else if (action === 'toggle-mobile-menu') {
       mobileMenuOpen = !mobileMenuOpen;
       const rail = $('.rail');
@@ -4641,7 +4725,7 @@
       const toggle = $('.mobile-menu-btn');
       if (toggle) {
         const curFam = currentFamily();
-        const activeLabel = viewMode === 'overview' ? 'Overview & Queue' : (curFam?.name || 'Models');
+        const activeLabel = viewMode === 'overview' ? 'Overview' : (curFam?.name || 'Models');
         toggle.textContent = mobileMenuOpen ? 'Close ×' : `${activeLabel} ▾`;
         toggle.setAttribute('aria-expanded', String(mobileMenuOpen));
       }
@@ -4968,11 +5052,7 @@
         return;
       }
       if (drawerOpen) {
-        drawerOpen = false;
-        const insp = $('#inspector-pane');
-        if (insp) insp.classList.remove('open');
-        const bd = $('.drawer-backdrop');
-        if (bd) bd.classList.remove('open');
+        $('.insp-close-btn')?.click();
         return;
       }
     }
