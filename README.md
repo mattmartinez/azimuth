@@ -5,31 +5,23 @@
 [![Live Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-ff6b1a)](https://mattmartinez.github.io/azimuth/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Everything is a hypothesis.**
+Azimuth is a model lineage dashboard and experiment tracker for local LLMs. It records each model configuration you run, the settings you change between steps, and the experiments you reject. The server also polls configured GitHub repositories and Hugging Face organizations for new releases, pull requests, and model uploads. Azimuth compiles into a single static Go binary with no runtime dependencies.
 
-Azimuth is a local-first model lineage dashboard and experiment tracker for running local LLMs. It tracks what you're running, what changed at each step, what you already tested and rejected, and watches GitHub and Hugging Face for updates that fit your hardware. Ships as a single static Go binary with zero runtime dependencies.
-
-### [Try the live demo (example snapshot) ->](https://mattmartinez.github.io/azimuth/) · [Open the Telemetry Card export builder ->](https://mattmartinez.github.io/azimuth/#qwen4-moe/export)
+Explore the [live demo dashboard](https://mattmartinez.github.io/azimuth/) or open the [Telemetry Card export builder](https://mattmartinez.github.io/azimuth/#qwen4-moe/export) on the example dataset.
 
 <p align="center">
-  <img src="assets/azimuth-preview-desktop.png" alt="Azimuth UI preview" width="100%">
+	<img src="assets/azimuth-preview-desktop.png" alt="Azimuth dashboard with a model lineage tree, revision inspector, and benchmark chart" width="100%">
 </p>
 
-## Export & Share Your Local Benchmarks (< 60 Seconds)
+## Quick start
 
-Run `azimuth init --write my-rig && azimuth serve my-rig --open`, import your `llama-bench`, KLD, Inspect AI, or custom JSON results, and hit **Export (`e`)** to generate a zero-dependency **2× retina Telemetry Card PNG/SVG** (Showdown Table or Single Model, with `Auto` / `16:9` / `1200×630` / `1:1` presets and one-click public-safe redaction), a **Markdown Rig Card**, or **Recipe JSON** directly in your browser.
+Choose one of these setup paths to start Azimuth on your machine.
 
-<p align="center">
-  <a href="https://mattmartinez.github.io/azimuth/#qwen4-moe/export">
-    <img src="assets/azimuth-telemetry-card.png" alt="Azimuth exported Benchmark Showdown Telemetry Card" width="100%">
-  </a>
-</p>
+### Set up with a coding agent
 
-## Quick Start
+Before you run the prompt below, audit [`AGENTS.md`](AGENTS.md) and [`skills/azimuth/SKILL.md`](skills/azimuth/SKILL.md). Neither file downloads remote install scripts. On every push and pull request, the [Agent Security workflow](.github/workflows/agent-security.yml) scans `skills/` with [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner). That workflow also runs [`scripts/check-unicode.py`](scripts/check-unicode.py) to reject hidden Unicode characters across tracked text files.
 
-### With Your Coding Agent (Recommended)
-
-Open a blank session with any coding agent chat and paste:
+Open a new coding agent session and paste this prompt:
 
 ```text
 Clone https://github.com/mattmartinez/azimuth and set it up
@@ -38,9 +30,9 @@ what I'm running (or what fits on my hardware), get Azimuth
 running, and open the dashboard in my browser once it's done.
 ```
 
-> **Audit before running:** Your agent reads two small plain-markdown files ([AGENTS.md](AGENTS.md) + [skills/azimuth/SKILL.md](skills/azimuth/SKILL.md)), with no remote install scripts and no hidden Unicode. Scanned on every push by [Cisco AI Defense `skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner) and [scripts/check-unicode.py](scripts/check-unicode.py).
+### Run with Docker
 
-### With Docker
+1. Clone the repository and start Azimuth with the example dataset:
 
 ```bash
 git clone https://github.com/mattmartinez/azimuth.git ~/azimuth
@@ -48,16 +40,22 @@ cd ~/azimuth
 docker compose up --build -d
 ```
 
-Open **http://127.0.0.1:8045**. Runs in one distroless container (~11 MB), auto-restarts, refreshes GitHub/Hugging Face hourly, and reloads within 2 seconds when you edit your YAML. Point it at your own config folder via `.env`:
+2. Open `http://127.0.0.1:8045` in your browser. The dashboard loads the example models from `examples/`.
+
+Azimuth runs in one distroless container that restarts after reboots and polls upstream sources every hour. When you edit `lineage.yaml` or `tuneables.yaml`, the server reloads within 2 seconds.
+
+To use your own configuration directory instead of `examples/`, write a `.env` file and restart the container:
 
 ```bash
 printf 'AZIMUTH_CONFIG_DIR=./my-rig\nAZIMUTH_PORT=8045\n' > .env
 docker compose up --build -d
 ```
 
-### Single Binary (No Docker)
+### Run as a single binary
 
-Install with Go (`go 1.24+`) or download a prebuilt binary from [Releases](https://github.com/mattmartinez/azimuth/releases):
+Install Azimuth with Go 1.24 or later, or download a prebuilt binary from the [GitHub Releases page](https://github.com/mattmartinez/azimuth/releases).
+
+1. Install Azimuth, create `my-rig`, and start the server:
 
 ```bash
 go install github.com/mattmartinez/azimuth/cmd/azimuth@latest
@@ -65,35 +63,90 @@ azimuth init --write my-rig
 azimuth serve my-rig --open
 ```
 
-Already use `llama-swap` or `inference-optimisation-skill`? Bootstrap directly with zero manual YAML:
+2. Confirm that `http://127.0.0.1:8045` opens in your default browser.
+
+If you already use `llama-swap` or `inference-optimisation-skill`, generate `my-rig` from your current configuration and ledger files:
 
 ```bash
 azimuth init --write my-rig --from-llama-swap /path/to/config.yaml --from-ledger /path/to/ledger.jsonl
 ```
 
-## What It Tracks
+## What Azimuth tracks
 
-- **Lineage & knob diffs:** Declare `base_config` once and record only what changed (`set:`) at each step, with plain-English explanations for every knob.
-- **Hugging Face provenance:** Add `hf_repo: "owner/repo"` to trace derived checkpoints back to their root model, weight format, quant scheme, and model card summary.
-- **Verified benchmark receipts (`azimuth import`):** Import real outputs from `llama-bench`, `llama-perplexity --kl-divergence`, `inspect-ai` (IFEval, BFCL, LiveCodeBench), `inference-optimisation-skill` (`ledger.jsonl`), or custom JSON into immutable `runs/` receipts with `±` error bars, `IMPORTED` / `CUSTOM` / `DECLARED` badges, and mechanical apples-to-apples comparability checks. Keep rejected experiments (`pruned`) as receipts so you don't re-test them.
-- **Live config drift:** Watches `ninfer-serve`, `llama-server` INI presets, and `llama-swap` `config.yaml` (`router_config`) every 2 seconds and flashes an amber `CONFIG DRIFT` banner with a one-click reconcile prompt whenever a manual edit diverges from `lineage.yaml`.
-- **Upstream release watch & Inbox:** Polls allowlisted GitHub repos and Hugging Face orgs hourly with ETag caching, per-source auto-baselining, and 3-strike health checks. Click **Inbox (N)** in the topbar (or press `i`) to inspect new releases, copy a safe agent triage prompt, or clear triaged items with `./azimuth ack my-rig --through <timestamp>`.
+Azimuth compiles `tuneables.yaml`, `lineage.yaml`, and receipts in `runs/` into a read-only web dashboard.
 
-### Keeping It Fresh (Outside One Chat)
+| Area | Behavior |
+| --- | --- |
+| Configuration lineage | You declare `base_config` once per model family in `lineage.yaml`. Azimuth computes setting diffs from the `set` map on each step. Rejected branches with `state: pruned` remain visible in the tree. |
+| Hugging Face provenance | You add `hf_repo` to a step or branch. Azimuth resolves up to four hops of upstream model ancestry along with weight formats, quantization schemes, and model card summaries. |
+| Benchmark receipts | You import benchmark output into immutable JSON files under `runs/`. Azimuth labels each result `IMPORTED`, `CUSTOM`, or `DECLARED` and shows standard error intervals. It computes deltas only when the suite, task, context length, sample count, and rig match. |
+| Live configuration drift | You set `router_config` in `tuneables.yaml` to a `ninfer-serve` preset, a `llama-server` INI preset, or a `llama-swap` `config.yaml` file. Azimuth checks that file every 2 seconds. When live settings diverge from `lineage.yaml`, the dashboard shows a `CONFIG DRIFT` banner. |
+| Upstream updates | You list GitHub repositories and Hugging Face organizations under `sources` in `tuneables.yaml`. Azimuth polls each source every hour with ETag headers and sets a baseline on the first successful poll. After three consecutive poll failures, Azimuth marks the source as broken. |
 
-- **Point any future chat at Azimuth:** During setup, let your agent add a 2-line pointer (with your absolute `~/azimuth/my-rig` path) to your global `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md` so edits made in other threads get logged too.
-- **Reconcile manual tweaks:** Edit your INI preset directly and Azimuth flags drift within 2 seconds; for Ollama, LM Studio, vLLM, or CLI flags, ask any agent to *"Reconcile Azimuth with what I'm actually running right now."*
-- **Optional morning scout:** Want an automated daily brief? Copy the 1-line schedule prompt from the **Inbox** pop-up into Claude Code, Codex, or T3 Code to review `/api/intake.json` against your hardware every morning and clear triaged items with `azimuth ack`.
-- **Shareable exports & permalinks:** Click **Export** (or press `e`) in any model view to generate a **Telemetry Card PNG/SVG** (Showdown Table or Single Model, auto-discovered columns from your own test suites, `16:9` / `1200×630` / `1:1` presets, and built-in public-safe redaction), **Markdown Rig Card**, or **Recipe JSON** straight from your browser, or click **Copy link** in any Inspector pane for a `#family/node` deep link. Press `?` anywhere for keyboard shortcuts. From the CLI or an agent, `azimuth export my-rig --format markdown|recipe|site` supports `--base-url` permalinks and self-contained static site builds (`--format site --out ./dist`).
-- **Import receipts from anywhere:** `./azimuth import <file> --config-dir ~/azimuth/my-rig` works straight from any terminal or benchmark script with no chat required.
+## Import benchmark receipts
 
-## Docs & Deployment
+Run `azimuth import` from a terminal or a benchmark script to write a receipt under `runs/`:
 
-- Schema reference: [docs/schema.md](docs/schema.md)
-- Roadmap & non-goals: [ROADMAP.md](ROADMAP.md)
-- Kubernetes manifest: [examples/k8s/azimuth.yaml](examples/k8s/azimuth.yaml)
-- Run tests: `go test -race ./...`
+```bash
+azimuth import results.json --config-dir my-rig
+```
+
+The command reads five input formats:
+
+- `llama-bench` JSON output from `llama-bench -o json`
+- `llama-perplexity --kl-divergence` text output
+- Inspect AI `.eval` archives and `.json` exports for suites such as IFEval, BFCL, and LiveCodeBench
+- `inference-optimisation-skill` `ledger.jsonl` logs
+- Azimuth canonical JSON files for custom benchmark scripts
+
+After `azimuth import` prints the `run_id`, add that value to the `runs` list on the target step or branch in `lineage.yaml`.
+
+## Export benchmark cards and static sites
+
+Open a model family in the dashboard and select **Export**, or press `e`, to open the export dialog. The dialog supports three output formats:
+
+- **Telemetry Card** creates a 2x resolution PNG or SVG image in **Showdown Table** or **Single Model** layout. You can select the **Auto**, **16:9**, **1200×630**, or **1:1** aspect preset. Select **Public-safe filter** to redact private paths, local IP addresses, and `.lan` hostnames.
+- **Markdown Rig Card** creates a Markdown summary of the open model family, its measured steps, and its rejected branches.
+- **Recipe JSON** writes the model weights, engine, live settings, measured results, and rejected branches as JSON.
+
+<p align="center">
+	<a href="https://mattmartinez.github.io/azimuth/#qwen4-moe/export">
+		<img src="assets/azimuth-telemetry-card.png" alt="Exported Azimuth Benchmark Showdown Telemetry Card with local model benchmark results" width="100%">
+	</a>
+</p>
+
+You can also run Markdown, recipe, and static site exports from the command line:
+
+```bash
+azimuth export my-rig --format markdown --base-url https://example.com/rig/
+azimuth export my-rig --format recipe
+azimuth export my-rig --format site --out ./dist
+```
+
+Pass `--base-url` with `--format markdown` to include `#family/node` deep links in the Markdown output. Pass `--format site --out ./dist` to build a static dashboard in `./dist`.
+
+To share a single step or branch from the dashboard, select **Copy link** in the inspector. Press `?` in any view to open the keyboard shortcuts dialog.
+
+## Keep Azimuth current
+
+Use these steps to reconcile manual edits and review upstream updates:
+
+- To log changes from other agent sessions, add your absolute `my-rig` path to `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`.
+- To reconcile manual edits to a watched router file, select **Copy reconcile prompt** on the `CONFIG DRIFT` banner.
+- To reconcile Ollama, LM Studio, vLLM, or standalone CLI servers, ask your coding agent to compare your live setup against `lineage.yaml`.
+- To review upstream releases and pull requests, select **Inbox** in the top bar or press `i`. Inside that dialog, open **Scout and acknowledgment tools** to copy a triage prompt or an `azimuth ack` command.
+- To mark upstream items as reviewed through a specific snapshot, run `azimuth ack my-rig --through <timestamp>`.
+- To schedule a daily upstream check, empty the inbox, open **Inbox**, and select **Copy prompt**. Paste that prompt into Claude Code, Codex, or T3 Code.
+
+## Reference and deployment
+
+Use these references and commands to inspect the schema, deploy to Kubernetes, or run tests:
+
+- Read the [schema and API reference](docs/schema.md) for `tuneables.yaml`, `lineage.yaml`, receipt formats, and `/api/*.json` endpoints.
+- Check the [roadmap and non-goals](ROADMAP.md) for project scope and planned work.
+- Deploy Azimuth on Kubernetes with the [Kubernetes manifest](examples/k8s/azimuth.yaml).
+- Run the Go test suite with `go test -race ./...`.
 
 ## License
 
-[MIT](LICENSE)
+Azimuth uses the [MIT License](LICENSE).
