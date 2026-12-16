@@ -227,6 +227,8 @@ img { display: block; }
 .btn.active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.warn { border-color: var(--warn); color: var(--warn); }
 .btn.danger { border-color: var(--danger); color: var(--danger); }
+.btn.inbox-rel { border-color: var(--accent); color: var(--accent); }
+.btn.inbox-rel:hover { color: var(--text); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: auto; }
 .btn:disabled:hover { border-color: var(--line); color: var(--text); background: transparent; }
 

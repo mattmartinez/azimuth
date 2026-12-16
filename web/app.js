@@ -325,6 +325,38 @@
     return INTAKE?.count ?? 0;
   }
 
+  function inboxButtonState() {
+    const items = INTAKE?.items || [];
+    const pending = pendingIntakeCount();
+    let releases = 0;
+    let prs = 0;
+    for (const it of items) {
+      if (inboxItemBucket(it) === 'prs') prs += 1;
+      else releases += 1;
+    }
+    const capped = pending > items.length;
+    const relStr = capped && releases >= 100 ? `${releases}+` : String(releases);
+    const prStr = capped && releases < 100 ? `${prs}+` : String(prs);
+    let label = 'Inbox';
+    if (releases > 0 && prs > 0) {
+      label = `Inbox (${relStr} · ${prStr} PR)`;
+    } else if (releases > 0) {
+      label = `Inbox (${relStr})`;
+    } else if (prs > 0) {
+      label = `Inbox (${prStr} PR)`;
+    } else if (pending > 0) {
+      label = `Inbox (${pending})`;
+    }
+    const parts = [];
+    if (releases > 0) parts.push(`${releases} in Releases & Models`);
+    if (prs > 0) parts.push(`${prs} in PRs & Commits`);
+    if (!parts.length && pending > 0) parts.push(`${pending} pending`);
+    const title = parts.length
+      ? `${parts.join(' · ')}${capped ? ` (${pending} total)` : ''} (I)`
+      : 'Upstream releases, models and development activity (I)';
+    return { label, title, hasReleases: releases > 0 };
+  }
+
   function lastUpstreamCheck() {
     let latest = null;
     for (const s of STATUS?.sources || []) {
@@ -752,7 +784,8 @@
   function renderTopbar(fam) {
     const ws = DATA.rig?.workstation || {};
     const lap = DATA.rig?.laptop || {};
-    const inboxBtn = `<button type="button" class="btn" data-action="open-inbox" title="Upstream releases, models and development activity (I)">Inbox</button>`;
+    const inbox = inboxButtonState();
+    const inboxBtn = `<button type="button" class="btn ${inbox.hasReleases ? 'inbox-rel' : ''}" data-action="open-inbox" title="${esc(inbox.title)}">${esc(inbox.label)}</button>`;
     const demoPill = isDemoMode() ? '<span class="demo-pill" title="Interactive sample dataset">DEMO</span>' : '';
     const ghCta = isDemoMode()
       ? '<a class="btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">★ GitHub ↗</a>'
@@ -4328,6 +4361,7 @@
       INTAKE?.generated_at || '',
       INTAKE?.count ?? -1,
       INTAKE?.priority_count ?? -1,
+      inboxButtonState().label,
       intakeError || '',
     ]);
   }
@@ -4337,6 +4371,13 @@
     await fetchStatusAndIntake();
     const after = telemetrySig();
     if (before === after) return;
+
+    const inbox = inboxButtonState();
+    document.querySelectorAll('[data-action="open-inbox"]').forEach((el) => {
+      el.textContent = inbox.label;
+      el.title = inbox.title;
+      el.classList.toggle('inbox-rel', inbox.hasReleases);
+    });
 
     const hLvl = healthLevel();
     const okCnt = okSourceCount();
