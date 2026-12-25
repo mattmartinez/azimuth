@@ -81,7 +81,9 @@ Azimuth compiles `tuneables.yaml`, `lineage.yaml`, and receipts in `runs/` into 
 | Hugging Face provenance | You add `hf_repo` to a step or branch. Azimuth resolves up to four hops of upstream model ancestry along with weight formats, quantization schemes, and model card summaries. |
 | Benchmark receipts | You import benchmark output into immutable JSON files under `runs/`. Azimuth labels each result `IMPORTED`, `CUSTOM`, or `DECLARED` and shows standard error intervals. It computes deltas only when the suite, task, context length, sample count, and rig match. |
 | Live configuration drift | You set `router_config` in `tuneables.yaml` to a `ninfer-serve` preset, a `llama-server` INI preset, or a `llama-swap` `config.yaml` file. Azimuth checks that file every 2 seconds. When live settings diverge from `lineage.yaml`, the dashboard shows a `CONFIG DRIFT` banner. |
-| Upstream updates | You list GitHub repositories and Hugging Face organizations under `sources` in `tuneables.yaml`. Azimuth polls each source every hour with ETag headers and sets a baseline on the first successful poll. After three consecutive poll failures, Azimuth marks the source as broken. |
+| Upstream updates | You list GitHub repositories, Hugging Face organizations, and base models under `sources` in `tuneables.yaml`. Azimuth polls each source every hour with ETag headers and sets a baseline on the first successful poll. After three consecutive poll failures, Azimuth marks the source as broken. |
+| Live model updates | You add `hf_repo` to a live step. Azimuth watches that repo and its base models without a source entry. The Inbox lists the model when its weights or chat template change. |
+| Engine commits | You set `engine`, `commit`, and `repo` for the build you run under `pinned` in `tuneables.yaml`. Azimuth lists the upstream commits since that build and groups them by the live models they name. |
 
 ## Import benchmark receipts
 

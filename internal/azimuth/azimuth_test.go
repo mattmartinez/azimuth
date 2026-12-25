@@ -288,6 +288,7 @@ func TestSourceHealthStateMachineAndQuietDetection(t *testing.T) {
 		},
 	}
 
+	authOK := false
 	hooks := &azimuth.FetchHooks{
 		GitHubTags: func(cfg map[string]any, etag *string, _ string) (int, []azimuth.FetchedItem, *string, error) {
 			id := cfg["id"].(string)
@@ -303,6 +304,9 @@ func TestSourceHealthStateMachineAndQuietDetection(t *testing.T) {
 					Summary: "adds dflash2",
 				}}, &v1, nil
 			case "src_auth":
+				if authOK {
+					return 200, nil, nil, nil
+				}
 				return 401, nil, etag, fmt.Errorf("HTTP 401: Bad credentials")
 			case "src_quiet":
 				oldTS := "2020-01-01T00:00:00Z"
@@ -336,8 +340,14 @@ func TestSourceHealthStateMachineAndQuietDetection(t *testing.T) {
 	if byID3["src_fail"].State != "broken" || byID3["src_fail"].ConsecutiveFailures != 3 {
 		t.Fatalf("expected 3-strike broken, got %+v", byID3["src_fail"])
 	}
-	if byID3["src_auth"].State != "needs_auth" || byID3["src_auth"].ConsecutiveFailures != 1 {
-		t.Fatalf("expected needs_auth paused at 1 failure, got %+v", byID3["src_auth"])
+	if byID3["src_auth"].State != "needs_auth" || byID3["src_auth"].ConsecutiveFailures != 3 {
+		t.Fatalf("expected needs_auth to keep trying, got %+v", byID3["src_auth"])
+	}
+	authOK = true
+	for _, s := range azimuth.PollSources(st, tuneables, false, false, azimuth.DefaultUserAgent, hooks).Sources {
+		if s.ID == "src_auth" && s.State != "ok" {
+			t.Fatalf("expected src_auth to recover once the token works, got %+v", s)
+		}
 	}
 
 	intake := azimuth.BuildIntakeJSON(st)

@@ -303,17 +303,51 @@ type IntakeItem struct {
 	FirstSeen    string   `json:"first_seen"`
 	Priority     bool     `json:"priority"`
 	PriorityHits []string `json:"priority_hits"`
+	State        string   `json:"state,omitempty"`      // pull requests: open, closed, or merged
+	Reason       string   `json:"reason,omitempty"`     // why the item is here: new weights, or pack size and fit
+	LiveModel    string   `json:"live_model,omitempty"` // the live model this repo is behind
 	Summary      string   `json:"summary"`
+}
+
+// EngineSince lists what landed upstream after the engine build a rig host runs.
+type EngineSince struct {
+	Host      string           `json:"host"`
+	Engine    string           `json:"engine"`
+	Repo      string           `json:"repo"`
+	Build     string           `json:"build"`
+	URL       string           `json:"url"`
+	CheckedAt string           `json:"checked_at"`
+	Count     int              `json:"count"`
+	Complete  bool             `json:"complete"` // false when the list does not reach back to the build
+	Mentions  []EngineMentions `json:"mentions"`
+}
+
+// EngineMentions groups the commits that name one live model. Family is empty for other keyword matches.
+type EngineMentions struct {
+	Family  string         `json:"family"`
+	Name    string         `json:"name"`
+	Term    string         `json:"term"`
+	Count   int            `json:"count"`
+	Commits []EngineCommit `json:"commits"`
+}
+
+// EngineCommit is one upstream commit. The title is untrusted text.
+type EngineCommit struct {
+	SHA   string `json:"sha"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+	Date  string `json:"date"`
 }
 
 // IntakePayload is the top-level /api/intake.json document.
 type IntakePayload struct {
-	SchemaVersion       int          `json:"schema_version"`
-	GeneratedAt         string       `json:"generated_at"`
-	UntrustedDataNotice string       `json:"untrusted_data_notice"`
-	Count               int          `json:"count"`
-	PriorityCount       int          `json:"priority_count"`
-	Items               []IntakeItem `json:"items"`
+	SchemaVersion       int           `json:"schema_version"`
+	GeneratedAt         string        `json:"generated_at"`
+	UntrustedDataNotice string        `json:"untrusted_data_notice"`
+	Count               int           `json:"count"`
+	PriorityCount       int           `json:"priority_count"`
+	Items               []IntakeItem  `json:"items"`
+	SinceBuild          []EngineSince `json:"since_build"`
 }
 
 // HealthPayload is the top-level /api/health.json probe document.

@@ -22,6 +22,10 @@ rig:
     ram_gib: 64
     router_config: profile-router.conf      # optional, relative to --repo-root
     workbench_results: results.jsonl        # optional, relative to --repo-root
+    pinned:                                 # optional, the engine build you run
+      engine: engine-name
+      commit: a1b2c3d4e5                    # full or short commit SHA
+      repo: owner/repo                      # optional if a GitHub source has the engine's name
   laptop:
     name: laptop
     chip: "Apple Silicon"
@@ -53,7 +57,24 @@ sources:
       author: OrgName
       quiet_after_days: 30
       limit: 10
+  hf_derivatives:
+    - id: hf_builds
+      base: owner/base-model
+      formats: [gguf, basalt]               # optional, keeps only these formats
+      max_gib: 16                           # optional, defaults to VRAM plus RAM
+      quiet_after_days: 30
+      limit: 100
 ```
+
+#### How Azimuth reads sources
+
+- Azimuth reads `github_prs`, `hf_orgs`, and `hf_derivatives` back to the newest update it has already seen. `limit` sets the page size. One poll reads at most 10 pages per source.
+- Each pull request has one row in the Inbox. Azimuth updates its state in place. A cleared pull request stays cleared.
+- A model returns to the Inbox when its weights or chat template change. Model card edits do not count.
+- `hf_derivatives` lists new quantized builds of the model in `base`. Azimuth checks the file sizes and skips a repo when its smallest build is larger than `max_gib`.
+- `live_models` is a built-in source. It watches the Hugging Face repo behind each `live` step and every model in its ancestry. The step needs `hf_repo`.
+- `engine_workstation` and `engine_laptop` are built-in sources. They list the commits on the default branch after the build in `pinned`. Azimuth keeps up to 1,000 commits.
+- An unauthenticated client gets 60 GitHub requests per hour. Set `GITHUB_TOKEN` to raise that limit.
 
 ### 2. `lineage.yaml`
 
@@ -155,13 +176,14 @@ If `router_config` is configured but missing, unreadable, or has no `[model]` se
 |---|---|
 | `GET /api/tree.json` | `schema_version`, `generated_at`, `snapshot`, `footnote`, `rig`, `router_models`, `counts`, `scorecard`, `groups`, and resolved `families[]` (with `values`, `config_drift`, per-step `effective_config` & `changes`, and `branches`). |
 | `GET /api/status.json` | `schema_version`, `generated_at`, `collector_last_run`, `overall` (`ok` / `warning` / `degraded`), `validation_error`, `new_items_this_run`, `pending_intake_count`, and per-source status (`ok` / `degraded` / `broken` / `quiet` / `needs_auth` / `skipped`). |
-| `GET /api/intake.json` | Un-triaged upstream items queued from watched GitHub/HF sources (`count`, `priority_count`, `items[]` with `priority_hits`, `url`, `summary`). Capped to the newest 200 items in `items[]`; `status.json` `pending_intake_count` reports the full pending total. |
+| `GET /api/intake.json` | Un-triaged upstream items queued from watched GitHub/HF sources (`count`, `priority_count`, `items[]` with `priority_hits`, `url`, `summary`). `state` is the state of a pull request. `reason` says what changed in a model, how large its files are, and whether they fit. `live_model` names the live model that comes from this repo. `items[]` holds up to 200 items, newest first. When more are pending, Azimuth keeps repos behind live models first, then priority keyword matches. `status.json` `pending_intake_count` reports the full pending total. `since_build[]` lists the commits after each `pinned` build (`host`, `engine`, `repo`, `build`, `url`, `checked_at`, `count`, `complete`, and `mentions[]` grouped by the live models they name). `complete: false` means that Azimuth did not reach the build, so `count` is a minimum. |
 | `GET /api/health.json` | Compact probe endpoint (`ok`, `overall`, `validation_error`, `collector_last_run`, `pending_intake_count`, `live_families`, `queued_ideas`, `config_drifts`). |
 
 ## Upstream Inbox, Auto-Baseline & `azimuth ack`
 
 - **Per-source auto-baseline:** In `azimuth serve` (and `azimuth compile --auto-seed`), each watched source in `tuneables.yaml` automatically marks its initial historical backlog as already triaged on its first successful poll (`last_ok == null`). Only genuinely new releases/commits/uploads after that baseline enter `/api/intake.json` and the UI **Inbox (N)** modal. Adding a new source later baselines only that new source; removing a source hides its orphaned items immediately.
 - **State file resolution & locking:** `serve`, `compile`, and `ack` resolve the state JSON path in order: `--state` (or `--db`), `AZIMUTH_STATE` environment variable (set in Docker and Kubernetes manifests), then `<config-dir>/.state/azimuth-state.json`. All load-modify-save cycles acquire an exclusive advisory flock on `<state>.lock` and write via `os.CreateTemp` + atomic rename.
+- **State file upgrades:** The state file has its own version number. Azimuth upgrades an older file on the first run. Copy the file first if you may go back to v0.9.14 or earlier, because those releases list every recent pull request as new after the upgrade. If the file is not valid JSON, Azimuth keeps it as `<state>.corrupt`, logs the error, and starts with an empty state.
 - **Acknowledging triaged items (`azimuth ack`):**
   - `azimuth ack my-rig` prints pending counts (`acked`, `pending`, `priority_pending`, `state_path`) without mutating state.
   - `azimuth ack my-rig --through <RFC3339>` marks all active pending items with `first_seen <= timestamp` as triaged (recommended: pass `intake.json`'s `generated_at` so items arriving mid-triage are not cleared).

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -63,6 +64,7 @@ type FetchedItem struct {
 	URL         string
 	PublishedAt *string
 	Summary     string
+	State       string // pull requests only
 }
 
 // SourceFetchFunc allows unit tests to inject mock fetchers without network calls.
@@ -228,10 +230,13 @@ func SanitizeUpstreamURL(raw string) string {
 
 var httpClient = &http.Client{Timeout: HTTPTimeout}
 
-func httpGetJSON(rawURL string, etag *string, extraHeaders map[string]string, userAgent string) (int, any, *string, error) {
+const maxReplyBytes = 16 << 20
+
+// httpGet decodes a JSON reply into out. It returns 304 and leaves out alone when the ETag still matches.
+func httpGet(rawURL string, etag *string, extraHeaders map[string]string, userAgent string, out any) (int, http.Header, error) {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
-		return 0, nil, etag, err
+		return 0, nil, err
 	}
 	if userAgent == "" {
 		userAgent = DefaultUserAgent
@@ -246,33 +251,37 @@ func httpGetJSON(rawURL string, etag *string, extraHeaders map[string]string, us
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, nil, etag, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotModified {
-		return 304, nil, etag, nil
+		return resp.StatusCode, resp.Header, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes+1))
 	if err != nil {
-		return resp.StatusCode, nil, etag, err
+		return resp.StatusCode, resp.Header, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := SanitizeUntrustedText(string(body), 240)
 		if snippet == "" {
 			snippet = resp.Status
 		}
-		return resp.StatusCode, nil, etag, fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
+		return resp.StatusCode, resp.Header, fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
 	}
+	if len(body) > maxReplyBytes {
+		return resp.StatusCode, resp.Header, fmt.Errorf("reply is larger than %d MiB. Set a lower limit for this source", maxReplyBytes>>20)
+	}
+	return resp.StatusCode, resp.Header, json.Unmarshal(body, out)
+}
+
+func httpGetJSON(rawURL string, etag *string, extraHeaders map[string]string, userAgent string) (int, any, *string, error) {
 	var parsed any
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return resp.StatusCode, nil, etag, err
+	status, header, err := httpGet(rawURL, etag, extraHeaders, userAgent, &parsed)
+	if err != nil || status == http.StatusNotModified {
+		return status, nil, etag, err
 	}
-	var newETag *string
-	if e := resp.Header.Get("ETag"); e != "" {
-		newETag = strPtr(e)
-	}
-	return resp.StatusCode, parsed, newETag, nil
+	return status, parsed, firstNonEmptyPtr(header.Get("ETag")), nil
 }
 
 func httpGetText(rawURL, userAgent string, maxBytes int64) string {
@@ -397,110 +406,102 @@ func fetchGitHubReleases(cfg map[string]any, etag *string, userAgent string) (in
 	return status, out, newETag, nil
 }
 
-func fetchGitHubPRs(cfg map[string]any, etag *string, userAgent string) (int, []FetchedItem, *string, error) {
+// fetchGitHubPRs reads pull requests, latest update first, back to the newest update already seen.
+func fetchGitHubPRs(cfg map[string]any, etag *string, userAgent, since string) (int, []FetchedItem, *string, error) {
 	repo := strings.TrimSpace(asString(cfg["repo"]))
 	if !isValidRepoSlug(repo) {
 		return 0, nil, etag, fmt.Errorf("invalid GitHub repo %q", repo)
 	}
-	limit := asIntDefault(cfg["limit"], 15)
 	state := asString(cfg["state"])
 	if state == "" {
 		state = "all"
 	}
+	type pullRequest struct {
+		Number    int    `json:"number"`
+		State     string `json:"state"`
+		Title     string `json:"title"`
+		Body      string `json:"body"`
+		HTMLURL   string `json:"html_url"`
+		CreatedAt string `json:"created_at"`
+		UpdatedAt string `json:"updated_at"`
+		MergedAt  string `json:"merged_at"`
+	}
 	u := fmt.Sprintf("https://api.github.com/repos/%s/pulls?state=%s&sort=updated&direction=desc&per_page=%d",
-		escapeHFRepoPath(repo), url.QueryEscape(state), limit)
-	status, raw, newETag, err := httpGetJSON(u, etag, githubHeaders(), userAgent)
-	if err != nil || status == 304 {
-		return status, nil, newETag, err
-	}
-	arr, ok := raw.([]any)
-	if !ok {
-		return status, nil, newETag, nil
-	}
+		escapeHFRepoPath(repo), url.QueryEscape(state), asIntDefault(cfg["limit"], 15))
 	var out []FetchedItem
-	for _, entry := range arr {
-		pr, ok := entry.(map[string]any)
-		if !ok {
-			continue
+	status, newETag, err := getPages(u, etag, githubHeaders(), userAgent, func(prs []pullRequest) bool {
+		for _, pr := range prs {
+			if pr.State == "" {
+				pr.State = "open"
+			}
+			if pr.MergedAt != "" {
+				pr.State = "merged"
+			}
+			if pr.HTMLURL == "" {
+				pr.HTMLURL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, pr.Number)
+			}
+			out = append(out, FetchedItem{
+				ItemID:      fmt.Sprintf("gh_pr:%s:#%d", repo, pr.Number),
+				Kind:        "github_pr",
+				Title:       fmt.Sprintf("%s #%d [%s]: %s", repo, pr.Number, pr.State, pr.Title),
+				URL:         pr.HTMLURL,
+				PublishedAt: firstNonEmptyPtr(pr.MergedAt, pr.UpdatedAt, pr.CreatedAt),
+				Summary:     SanitizeUntrustedBody(pr.Body, 280),
+				State:       pr.State,
+			})
 		}
-		num := asString(pr["number"])
-		prState := asString(pr["state"])
-		if prState == "" {
-			prState = "open"
-		}
-		if asString(pr["merged_at"]) != "" {
-			prState = "merged"
-		}
-		link := asString(pr["html_url"])
-		if link == "" {
-			link = fmt.Sprintf("https://github.com/%s/pull/%s", repo, num)
-		}
-		pub := firstNonEmptyPtr(asString(pr["merged_at"]), asString(pr["updated_at"]), asString(pr["created_at"]))
-		body := SanitizeUntrustedBody(asString(pr["body"]), 280)
-		out = append(out, FetchedItem{
-			ItemID:      fmt.Sprintf("gh_pr:%s:#%s:%s", repo, num, prState),
-			Kind:        "github_pr",
-			Title:       fmt.Sprintf("%s #%s [%s]: %s", repo, num, prState, asString(pr["title"])),
-			URL:         link,
-			PublishedAt: pub,
-			Summary:     body,
-		})
-	}
-	return status, out, newETag, nil
+		return since != "" && len(prs) > 0 && prs[len(prs)-1].UpdatedAt >= since
+	})
+	return status, out, newETag, err
 }
 
-func fetchHFOrg(cfg map[string]any, etag *string, userAgent string) (int, []FetchedItem, *string, error) {
-	author := asString(cfg["author"])
-	limit := asIntDefault(cfg["limit"], 15)
-	qs := url.Values{}
-	qs.Set("author", author)
-	qs.Set("sort", "lastModified")
-	qs.Set("direction", "-1")
-	qs.Set("limit", fmt.Sprintf("%d", limit))
-	u := "https://huggingface.co/api/models?" + qs.Encode()
-	status, raw, newETag, err := httpGetJSON(u, etag, nil, userAgent)
-	if err != nil || status == 304 {
-		return status, nil, newETag, err
-	}
-	arr, ok := raw.([]any)
-	if !ok {
-		return status, nil, newETag, nil
-	}
+func fetchHFOrg(cfg map[string]any, etag *string, userAgent, since string) (int, []FetchedItem, *string, error) {
+	return fetchHFModels(url.Values{"author": {asString(cfg["author"])}}, cfg, etag, userAgent, since, nil)
+}
+
+// fetchHFModels lists models, latest change first, back to the newest change already seen.
+// Models that keep turns down come back without an ID, so they only mark how far the list was read.
+func fetchHFModels(query url.Values, cfg map[string]any, etag *string, userAgent, since string, keep func(map[string]any) bool) (int, []FetchedItem, *string, error) {
+	query.Set("sort", "lastModified")
+	query.Set("direction", "-1")
+	query.Set("limit", fmt.Sprintf("%d", asIntDefault(cfg["limit"], 15)))
 	var out []FetchedItem
-	for _, entry := range arr {
-		m, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		mid := asString(m["id"])
-		if mid == "" {
-			mid = asString(m["modelId"])
-		}
-		if mid == "" {
-			continue
-		}
-		lm := firstNonEmptyPtr(asString(m["lastModified"]), asString(m["createdAt"]))
-		var tags []string
-		if rawTags, ok := m["tags"].([]any); ok {
-			for i, t := range rawTags {
-				if i >= 12 {
-					break
-				}
-				tags = append(tags, asString(t))
+	status, newETag, err := getPages("https://huggingface.co/api/models?"+query.Encode(), etag, nil, userAgent, func(models []map[string]any) bool {
+		oldest := ""
+		for _, m := range models {
+			mid := asString(m["id"])
+			if mid == "" {
+				mid = asString(m["modelId"])
 			}
+			if mid == "" {
+				continue
+			}
+			modified := firstNonEmptyPtr(asString(m["lastModified"]), asString(m["createdAt"]))
+			if modified != nil {
+				oldest = *modified
+			}
+			if keep != nil && !keep(m) {
+				out = append(out, FetchedItem{PublishedAt: modified})
+				continue
+			}
+			tags := toStringSlice(m["tags"])
+			if len(tags) > 12 {
+				tags = tags[:12]
+			}
+			dl := asIntDefault(m["downloads"], 0)
+			likes := asIntDefault(m["likes"], 0)
+			out = append(out, FetchedItem{
+				ItemID:      "hf_model:" + mid,
+				Kind:        "hf_model",
+				Title:       mid,
+				URL:         "https://huggingface.co/" + mid,
+				PublishedAt: modified,
+				Summary:     fmt.Sprintf("downloads=%d likes=%d tags=[%s]", dl, likes, strings.Join(tags, ", ")),
+			})
 		}
-		dl := asIntDefault(m["downloads"], 0)
-		likes := asIntDefault(m["likes"], 0)
-		out = append(out, FetchedItem{
-			ItemID:      "hf_model:" + mid,
-			Kind:        "hf_model",
-			Title:       mid,
-			URL:         "https://huggingface.co/" + mid,
-			PublishedAt: lm,
-			Summary:     fmt.Sprintf("downloads=%d likes=%d tags=[%s]", dl, likes, strings.Join(tags, ", ")),
-		})
-	}
-	return status, out, newETag, nil
+		return since != "" && oldest != "" && !after(since, oldest)
+	})
+	return status, out, newETag, err
 }
 
 // ExtractReadmeSummary pulls the first clean descriptive paragraph from a Hugging Face README.md.
@@ -603,23 +604,12 @@ func ExtractHFQuantInfo(meta map[string]any) HFQuantInfo {
 				continue
 			}
 			fn := asString(s["rfilename"])
-			low := strings.ToLower(fn)
-			switch {
-			case strings.HasSuffix(low, ".gguf"):
-				addUnique(&formats, "GGUF")
+			if format := weightFormat(fn); format != "" {
+				addUnique(&formats, format)
 				weightFiles++
-				if len(sampleFiles) < 6 {
+				if format != "safetensors" && len(sampleFiles) < 6 {
 					sampleFiles = append(sampleFiles, fn)
 				}
-			case strings.HasSuffix(low, ".ninfer"):
-				addUnique(&formats, "NInfer")
-				weightFiles++
-				if len(sampleFiles) < 6 {
-					sampleFiles = append(sampleFiles, fn)
-				}
-			case strings.HasSuffix(low, ".safetensors"):
-				addUnique(&formats, "safetensors")
-				weightFiles++
 			}
 			for _, m := range quantSchemeRe.FindAllString(fn, -1) {
 				if len(m) <= 6 {
@@ -757,14 +747,14 @@ func escapeHFRepoPath(repoID string) string {
 	return strings.Join(parts, "/")
 }
 
-func fetchHFModelRecord(st *StateStore, repoID string, skipNetwork bool, userAgent string, hooks *FetchHooks) *StoredHFModel {
+func fetchHFModelRecord(st *StateStore, repoID string, skipNetwork bool, userAgent string, hooks *FetchHooks) (*StoredHFModel, error) {
 	cached := st.HFModels[repoID]
 	if skipNetwork {
-		return cached
+		return cached, nil
 	}
 
 	var etag *string
-	if cached != nil {
+	if cached != nil && cached.LastModified != "" { // records from older releases lack it, so read them again
 		etag = cached.ETag
 	}
 
@@ -786,14 +776,8 @@ func fetchHFModelRecord(st *StateStore, repoID string, skipNetwork bool, userAge
 			}
 		}
 	}
-	if err != nil {
-		return cached
-	}
-	if status == 304 && cached != nil {
-		return cached
-	}
-	if meta == nil {
-		return cached
+	if err != nil || status == 304 || meta == nil {
+		return cached, err
 	}
 
 	parents, relation := parseHFBaseModels(meta)
@@ -839,23 +823,31 @@ func fetchHFModelRecord(st *StateStore, repoID string, skipNetwork bool, userAge
 	}
 
 	rec := &StoredHFModel{
-		RepoID:      repoID,
-		ETag:        newETag,
-		FetchedAt:   isoNow(),
-		BaseModels:  parents,
-		Relation:    relation,
-		License:     licPtr,
-		PipelineTag: pipePtr,
-		Tags:        quant.KeyTags,
-		Quant:       quant,
-		Summary:     summary,
+		RepoID:       repoID,
+		ETag:         newETag,
+		FetchedAt:    isoNow(),
+		LastModified: asString(meta["lastModified"]),
+		BaseModels:   parents,
+		Relation:     relation,
+		License:      licPtr,
+		PipelineTag:  pipePtr,
+		Tags:         quant.KeyTags,
+		Quant:        quant,
+		Summary:      summary,
 	}
 	st.HFModels[repoID] = rec
-	return rec
+	return rec, nil
 }
 
 // ResolveHFLineageMap walks base_model recursively on Hugging Face for all hf_repo entries in lineage.yaml.
 func ResolveHFLineageMap(st *StateStore, lineage map[string]any, skipNetwork bool, userAgent string, maxDepth int, hooks *FetchHooks) map[string][]HFLineageNode {
+	chains, _ := resolveHFLineage(st, lineage, skipNetwork, userAgent, maxDepth, hooks)
+	return chains
+}
+
+// resolveHFLineage also returns the repos Hugging Face did not return, with the reason.
+func resolveHFLineage(st *StateStore, lineage map[string]any, skipNetwork bool, userAgent string, maxDepth int, hooks *FetchHooks) (map[string][]HFLineageNode, map[string]error) {
+	failed := map[string]error{}
 	if maxDepth <= 0 {
 		maxDepth = 4
 	}
@@ -924,7 +916,11 @@ func ResolveHFLineageMap(st *StateStore, lineage map[string]any, skipNetwork boo
 			continue
 		}
 		seen[cur.rid] = true
-		rec := fetchHFModelRecord(st, cur.rid, skipNetwork, userAgent, hooks)
+		rec, err := fetchHFModelRecord(st, cur.rid, skipNetwork, userAgent, hooks)
+		if err != nil {
+			failed[cur.rid] = err
+			logCollector("could not read %s from Hugging Face: %v", cur.rid, err)
+		}
 		if rec == nil {
 			continue
 		}
@@ -1008,7 +1004,7 @@ func ResolveHFLineageMap(st *StateStore, lineage map[string]any, skipNetwork boo
 		}
 		chains[rid] = chain
 	}
-	return chains
+	return chains, failed
 }
 
 func matchKeywords(text string, keywords []string) []string {
@@ -1024,32 +1020,37 @@ func matchKeywords(text string, keywords []string) []string {
 
 // PollSources polls all allowlisted upstream sources with ETag caching and 3-strike / quiet-source tracking.
 func PollSources(st *StateStore, tuneables map[string]any, seed, skipNetwork bool, userAgent string, hooks *FetchHooks) StatusPayload {
-	return pollSourcesInternal(st, tuneables, seed, false, skipNetwork, userAgent, hooks)
+	return pollSourcesInternal(st, tuneables, seed, false, skipNetwork, userAgent, hooks, liveWatch{})
 }
 
-func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSeedNewSources, skipNetwork bool, userAgent string, hooks *FetchHooks) StatusPayload {
+func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSeedNewSources, skipNetwork bool, userAgent string, hooks *FetchHooks, live liveWatch) StatusPayload {
 	now := isoNow()
 	nowTime := time.Now().UTC()
-	var keywords []string
-	if rawKW, ok := tuneables["priority_keywords"].([]any); ok {
-		for _, k := range rawKW {
-			if s := asString(k); s != "" {
-				keywords = append(keywords, s)
-			}
-		}
-	}
+	keywords := toStringSlice(tuneables["priority_keywords"])
+	rig := rigMemoryOf(tuneables)
 
 	type sourceJob struct {
-		id     string
-		kind   string
-		target string
-		cfg    map[string]any
-		fn     SourceFetchFunc
+		id      string
+		kind    string
+		target  string
+		cfg     map[string]any
+		fn      SourceFetchFunc
+		builtin bool // comes from the lineage or the rig, not from sources
+	}
+	// Lists sorted by update time are read back to the newest update already seen.
+	paged := func(fn func(map[string]any, *string, string, string) (int, []FetchedItem, *string, error)) SourceFetchFunc {
+		return func(cfg map[string]any, etag *string, userAgent string) (int, []FetchedItem, *string, error) {
+			since := ""
+			if row := st.Sources[asString(cfg["id"])]; row != nil && row.LastItemSeen != nil {
+				since = *row.LastItemSeen
+			}
+			return fn(cfg, etag, userAgent, since)
+		}
 	}
 	ghTagsFn := fetchGitHubTags
 	ghRelFn := fetchGitHubReleases
-	ghPRFn := fetchGitHubPRs
-	hfOrgFn := fetchHFOrg
+	ghPRFn := paged(fetchGitHubPRs)
+	hfOrgFn := paged(fetchHFOrg)
 	if hooks != nil {
 		if hooks.GitHubTags != nil {
 			ghTagsFn = hooks.GitHubTags
@@ -1087,7 +1088,19 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 		appendJobs("github_tags", "repo", ghTagsFn)
 		appendJobs("github_releases", "repo", ghRelFn)
 		appendJobs("github_prs", "repo", ghPRFn)
+		// Before hf_orgs, so a repo that both list is described as a new build of its base model.
+		appendJobs("hf_derivatives", "base", paged(fetchHFDerivatives))
 		appendJobs("hf_orgs", "author", hfOrgFn)
+	}
+	if len(live.repos) > 0 {
+		jobs = append(jobs, sourceJob{
+			id: liveModelsID, kind: "hf_models", target: "Repos behind your live models", fn: live.fetch(st), builtin: true,
+		})
+	}
+	for _, b := range pinnedBuilds(tuneables) {
+		jobs = append(jobs, sourceJob{
+			id: "engine_" + b.host, kind: "github_commits", target: b.repo, fn: fetchSinceBuild(st, b), builtin: true,
+		})
 	}
 
 	activeIDs := map[string]bool{}
@@ -1103,19 +1116,21 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 	newTotal := 0
 	for _, job := range jobs {
 		row := st.Sources[job.id]
+		if row != nil && row.Target != job.target {
+			row = nil // the source now watches something else, so start over
+			delete(st.Sources, job.id)
+		}
 		var etag, prevLastOK, prevLastItem *string
 		prevFails := 0
-		prevState := "new"
 		if row != nil {
 			etag = row.ETag
 			prevLastOK = row.LastOK
 			prevLastItem = row.LastItemSeen
 			prevFails = row.ConsecutiveFailures
-			prevState = row.State
 		}
 
 		if skipNetwork {
-			if row == nil {
+			if row == nil && !job.builtin {
 				st.Sources[job.id] = &StoredSource{
 					SourceID: job.id,
 					Kind:     job.kind,
@@ -1126,17 +1141,113 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 			continue
 		}
 
-		if prevState == "needs_auth" {
-			row.LastTry = strPtr(now)
-			continue
+		_, fetched, newETag, err := job.fn(job.cfg, etag, userAgent)
+
+		// What a live model comes from is never backlog, so its first poll is not a baseline.
+		baseline := seed || (autoSeedNewSources && prevLastOK == nil && !job.builtin)
+		latestItemTS := prevLastItem
+		recheck := false
+		for _, item := range fetched {
+			pub := now
+			if item.PublishedAt != nil && *item.PublishedAt != "" {
+				pub = *item.PublishedAt
+			}
+			if latestItemTS == nil || pub > *latestItemTS {
+				latestItemTS = strPtr(pub)
+			}
+			itemID := SanitizeItemID(item.ItemID)
+			if itemID == "" {
+				continue
+			}
+			repo, isModel := strings.CutPrefix(itemID, "hf_model:")
+
+			it := st.Items[itemID]
+			isNew := it == nil
+			if isNew {
+				it = &StoredItem{ItemID: itemID, SourceID: job.id, FirstSeen: now, Triaged: baseline}
+				st.Items[itemID] = it
+			} else if st.Sources[it.SourceID] == nil {
+				it.SourceID = job.id // the source that found it is gone
+			}
+			if it.SourceID == job.id {
+				it.Kind = SanitizeUntrustedText(item.Kind, 40)
+				it.Title = SanitizeUntrustedText(item.Title, 200)
+				it.URL = SanitizeUpstreamURL(item.URL)
+				it.Summary = SanitizeUntrustedBody(item.Summary, 280)
+				it.PriorityHits = matchKeywords(it.Title+" "+it.Summary, keywords)
+				it.State = item.State
+			}
+			if !isModel {
+				it.PublishedAt = item.PublishedAt
+				if isNew {
+					newTotal++
+				}
+				continue
+			}
+
+			liveSince := ""
+			m, isLive := live.repos[repo]
+			if isLive && after(now, m.since) {
+				liveSince = m.since
+			}
+			if isNew && isLive {
+				// You already run this one, so only a change after it went live is news.
+				it.Triaged = true
+				if liveSince != "" {
+					it.FirstSeen = liveSince
+				}
+			} else if isNew {
+				newTotal++
+				it.PublishedAt = item.PublishedAt
+				if !baseline {
+					it.Reason, it.Triaged = describeNewModel(job.cfg, repo, rig, userAgent)
+				}
+				continue
+			}
+			if !after(pub, deref(it.PublishedAt)) {
+				continue
+			}
+			if baseline && !seed && (isLive || it.SourceID != job.id) {
+				continue // a new source must not hide news about a model you run or one another source watches
+			}
+			if !baseline {
+				// Older releases never updated PublishedAt, so also skip changes from before the model went live.
+				seen := it.FirstSeen
+				if it.PublishedAt != nil {
+					seen = *it.PublishedAt
+				}
+				if after(liveSince, seen) {
+					seen = liveSince
+				}
+				change, cerr := newModelFiles(repo, seen, userAgent)
+				if cerr != nil {
+					logCollector("%s: could not check %s for new weights, will retry: %v", job.id, repo, cerr)
+					recheck = true
+					continue
+				}
+				if change != "" {
+					it.Reason, it.Triaged, it.FirstSeen = change, false, now
+					if !isLive {
+						size, _ := describeNewModel(nil, repo, rig, userAgent)
+						it.Reason = strings.TrimSpace(strings.TrimRight(change, ".") + ". " + size)
+					}
+					newTotal++
+					logCollector("%s: %s is in the inbox again: %s", job.id, repo, it.Reason)
+				}
+			}
+			it.PublishedAt = item.PublishedAt
+		}
+		if recheck {
+			newETag, latestItemTS = nil, prevLastItem // read the same rows again next time
 		}
 
-		_, fetched, newETag, err := job.fn(job.cfg, etag, userAgent)
 		if err != nil {
 			errStr := truncateRunes(err.Error(), 300)
 			fails := prevFails + 1
 			state := "degraded"
-			if strings.Contains(errStr, "HTTP 401") || strings.Contains(errStr, "HTTP 402") {
+			if job.builtin {
+				// A repo you no longer control can vanish. That is a warning, not an outage.
+			} else if strings.Contains(errStr, "HTTP 401") || strings.Contains(errStr, "HTTP 402") {
 				state = "needs_auth"
 			} else if strings.Contains(errStr, "HTTP 403") && !strings.Contains(strings.ToLower(errStr), "rate limit") {
 				state = "needs_auth"
@@ -1158,44 +1269,9 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 			continue
 		}
 
-		latestItemTS := prevLastItem
-		seedThisSource := seed || (autoSeedNewSources && prevLastOK == nil)
-		for _, item := range fetched {
-			itemID := SanitizeItemID(item.ItemID)
-			if itemID == "" {
-				continue
-			}
-			cleanTitle := SanitizeUntrustedText(item.Title, 200)
-			cleanSummary := SanitizeUntrustedBody(item.Summary, 280)
-			cleanURL := SanitizeUpstreamURL(item.URL)
-			if _, exists := st.Items[itemID]; !exists {
-				hits := matchKeywords(cleanTitle+" "+cleanSummary, keywords)
-				st.Items[itemID] = &StoredItem{
-					ItemID:       itemID,
-					SourceID:     job.id,
-					Kind:         SanitizeUntrustedText(item.Kind, 40),
-					Title:        cleanTitle,
-					URL:          cleanURL,
-					PublishedAt:  item.PublishedAt,
-					Summary:      cleanSummary,
-					PriorityHits: hits,
-					FirstSeen:    now,
-					Triaged:      seedThisSource,
-				}
-				newTotal++
-			}
-			pub := now
-			if item.PublishedAt != nil && *item.PublishedAt != "" {
-				pub = *item.PublishedAt
-			}
-			if latestItemTS == nil || pub > *latestItemTS {
-				latestItemTS = strPtr(pub)
-			}
-		}
-
 		state := "ok"
 		quietDays := asIntDefault(job.cfg["quiet_after_days"], 30)
-		if latestItemTS != nil && *latestItemTS != "" {
+		if latestItemTS != nil && *latestItemTS != "" && !job.builtin {
 			if ts, parseErr := parseISOTime(*latestItemTS); parseErr == nil {
 				if int(nowTime.Sub(ts).Hours()/24) > quietDays {
 					state = "quiet"
@@ -1234,6 +1310,16 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 				cnt30++
 			}
 		}
+		if r.Kind == "github_commits" {
+			// Commits are kept with the engine build, not as inbox items.
+			if e := st.Engines[strings.TrimPrefix(sid, "engine_")]; e != nil {
+				for _, c := range e.Commits {
+					if c.Date >= cutoff {
+						cnt30++
+					}
+				}
+			}
+		}
 		if r.State == "broken" || r.State == "needs_auth" {
 			overall = "degraded"
 		} else if (r.State == "degraded" || r.State == "quiet") && overall == "ok" {
@@ -1253,13 +1339,6 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 		})
 	}
 
-	pending := 0
-	for _, it := range st.Items {
-		if !it.Triaged && st.Sources[it.SourceID] != nil {
-			pending++
-		}
-	}
-
 	return StatusPayload{
 		SchemaVersion:      SchemaVersion,
 		GeneratedAt:        now,
@@ -1267,10 +1346,48 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 		Overall:            overall,
 		ValidationError:    nil,
 		NewItemsThisRun:    newTotal,
-		PendingIntakeCount: pending,
+		PendingIntakeCount: pendingCount(st),
 		SeedMode:           seed,
 		Sources:            sourcesOut,
 	}
+}
+
+// describeNewModel returns the size line for a new repo. A new build of a watched base model goes
+// straight to cleared when even its smallest file is over the source's max_gib or this rig's memory.
+func describeNewModel(cfg map[string]any, repo string, rig rigMemory, userAgent string) (reason string, cleared bool) {
+	files, err := fetchRepoFiles(repo, userAgent)
+	if err != nil {
+		logCollector("could not read file sizes for %s: %v", repo, err)
+		return "", false
+	}
+	text, smallest := describeBuilds(files, toStringSlice(cfg["formats"]), rig)
+	base := asString(cfg["base"])
+	if base == "" {
+		return text, false
+	}
+	limit := asFloatDefault(cfg["max_gib"], rig.fast+rig.ram)
+	if limit > 0 && smallest > limit {
+		logCollector("%s: left out %s: %s Limit is %g GiB", asString(cfg["id"]), repo, text, limit)
+		cleared = true
+	}
+	return strings.TrimSpace("New build of " + path.Base(base) + ". " + text), cleared
+}
+
+func pendingCount(st *StateStore) int {
+	pending := 0
+	for _, it := range st.Items {
+		if !it.Triaged && st.Sources[it.SourceID] != nil {
+			pending++
+		}
+	}
+	return pending
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func parseISOTime(raw string) (time.Time, error) {

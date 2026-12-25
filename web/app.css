@@ -2174,7 +2174,7 @@ img { display: block; }
 .inbox-group > summary:hover { background: var(--hover); color: var(--text); }
 .inbox-group > summary .inbox-group-title::before { content: "▸ "; color: var(--accent); }
 .inbox-group[open] > summary .inbox-group-title::before { content: "▾ "; }
-.inbox-group-count { color: var(--text); font-size: 12px; }
+.inbox-group-count { flex: none; color: var(--text); font-size: 12px; }
 
 .inbox-list { display: flex; flex-direction: column; }
 .inbox-item {
@@ -2239,6 +2239,8 @@ a.inbox-item-title { color: var(--accent); }
   color: var(--quiet);
   white-space: nowrap;
 }
+.inbox-reason { font-size: 11px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.inbox-reason b { font-weight: 400; color: var(--green); }
 .inbox-hits { display: flex; flex-wrap: wrap; gap: 5px; }
 .inbox-hit {
   padding: 0 5px;
@@ -2268,6 +2270,38 @@ a.inbox-item-title { color: var(--accent); }
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+
+.inbox-rest { border-top: 1px solid var(--line-hair); }
+.inbox-rest > summary {
+  list-style: none;
+  padding: 7px 12px;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--quiet);
+}
+.inbox-rest > summary::-webkit-details-marker { display: none; }
+.inbox-rest > summary:hover { background: var(--hover); color: var(--text); }
+.inbox-rest > summary::before { content: "▸ "; color: var(--accent); }
+.inbox-rest[open] > summary::before { content: "▾ "; }
+
+.since-body { padding: 8px 12px 10px; }
+.since-body h4 { margin: 8px 0 4px; font-size: 11px; font-weight: 400; color: var(--text); }
+.since-body h4:first-child { margin-top: 0; }
+.since-body h4 span { color: var(--quiet); }
+.since-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line-hair); }
+.since-list li {
+  display: flex;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line-hair);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.since-list a, .since-list span:last-child { color: var(--text); overflow-wrap: anywhere; }
+.since-list a:hover { color: var(--accent); }
+.since-list .since-date { flex: none; color: var(--quiet); }
+.since-note { margin-top: 6px; font-size: 10px; color: var(--quiet); }
+.since-note a { color: var(--accent); }
 
 .inbox-footer {
   display: flex;

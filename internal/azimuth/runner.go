@@ -203,45 +203,62 @@ func RunCollector(opts CompileOptions) (int, *CompileResult, error) {
 	if lockErr != nil {
 		return publishDegraded(opts, fmt.Sprintf("locking state %s: %v", opts.StatePath, lockErr), nil, nil)
 	}
-	defer unlock()
-
 	st, existed, err := LoadState(opts.StatePath)
 	if err != nil {
+		unlock()
 		return publishDegraded(opts, fmt.Sprintf("loading state %s: %v", opts.StatePath, err), nil, nil)
+	}
+	pending := pendingItems(st)
+	if !opts.SkipNetwork {
+		// Upstream can take minutes to answer. Let `azimuth ack` write while this pass waits.
+		unlock()
 	}
 	effectiveSeed := opts.Seed || (opts.AutoSeed && !existed)
 
-	status := pollSourcesInternal(st, tuneables, effectiveSeed, opts.AutoSeed, opts.SkipNetwork, opts.UserAgent, opts.Hooks)
-	intake := BuildIntakeJSON(st)
-
+	started := time.Now()
 	var (
 		tree   *TreePayload
 		valErr *string
+		live   liveWatch
 	)
 	lineageRaw, lerr := loadYAMLMap(filepath.Join(resolvedCfg, "lineage.yaml"))
 	if lerr != nil {
-		msg := fmt.Sprintf("YAMLError: %v", lerr)
-		valErr = &msg
-		status.ValidationError = valErr
-		status.Overall = "degraded"
+		valErr = strPtr(fmt.Sprintf("YAMLError: %v", lerr))
 	} else if _, _, verr := ValidateLineage(lineageRaw); verr != nil {
-		msg := verr.Error()
-		valErr = &msg
-		status.ValidationError = valErr
-		status.Overall = "degraded"
+		valErr = strPtr(verr.Error())
 	} else {
 		lineageMap := lineageRaw.(map[string]any)
-		hfMap := ResolveHFLineageMap(st, lineageMap, opts.SkipNetwork, opts.UserAgent, 4, opts.Hooks)
+		hfMap, hfErrs := resolveHFLineage(st, lineageMap, opts.SkipNetwork, opts.UserAgent, 4, opts.Hooks)
 		compiled, berr := BuildTreeJSON(resolvedRepo, resolvedCfg, tuneables, lineageMap, hfMap)
 		if berr != nil {
-			msg := berr.Error()
-			valErr = &msg
-			status.ValidationError = valErr
-			status.Overall = "degraded"
+			valErr = strPtr(berr.Error())
 		} else {
 			tree = compiled
+			live = liveWatch{repos: liveRepos(tree), errs: hfErrs}
 		}
 	}
+
+	status := pollSourcesInternal(st, tuneables, effectiveSeed, opts.AutoSeed, opts.SkipNetwork, opts.UserAgent, opts.Hooks, live)
+	if !opts.SkipNetwork {
+		logCollector("read upstream in %.1fs", time.Since(started).Seconds())
+		if unlock, lockErr = LockState(opts.StatePath); lockErr != nil {
+			return publishDegraded(opts, fmt.Sprintf("locking state %s: %v", opts.StatePath, lockErr), &status, nil)
+		}
+		keepAcks(st, pending, opts.StatePath)
+		status.PendingIntakeCount = pendingCount(st)
+	}
+	defer unlock()
+	if valErr != nil {
+		status.ValidationError = valErr
+		status.Overall = "degraded"
+	}
+	for repo, m := range live.repos {
+		if it := st.Items["hf_model:"+repo]; it != nil {
+			it.liveModel = m.name
+		}
+	}
+	intake := BuildIntakeJSON(st)
+	intake.SinceBuild = buildEngineSince(st, tuneables, tree)
 
 	if err := SaveState(opts.StatePath, st); err != nil {
 		return publishDegraded(opts, fmt.Sprintf("saving state: %v", err), &status, &intake)
@@ -327,6 +344,35 @@ func RunCollector(opts CompileOptions) (int, *CompileResult, error) {
 		return 2, res, nil
 	}
 	return 0, res, nil
+}
+
+// pendingItems records what `azimuth ack` could clear while a poll waits for upstream.
+func pendingItems(st *StateStore) map[string]string {
+	pending := map[string]string{}
+	for id, it := range st.Items {
+		if !it.Triaged {
+			pending[id] = it.FirstSeen
+		}
+	}
+	return pending
+}
+
+// keepAcks applies what was cleared on disk during the poll. An item that came back in the same poll
+// has a new FirstSeen and stays pending.
+func keepAcks(st *StateStore, pending map[string]string, statePath string) {
+	onDisk, err := LoadStateStrict(statePath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			logCollector("could not re-read %s after the poll: %v", statePath, err)
+		}
+		return
+	}
+	for id, firstSeen := range pending {
+		saved, it := onDisk.Items[id], st.Items[id]
+		if saved != nil && saved.Triaged && it != nil && it.FirstSeen == firstSeen {
+			it.Triaged = true
+		}
+	}
 }
 
 // ConfigFingerprint returns a cheap mtime+size snapshot for watched YAML, provenance, runs/*.json, and extra files.
