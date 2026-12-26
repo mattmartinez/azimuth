@@ -93,12 +93,15 @@ Run `azimuth import` from a terminal or a benchmark script to write a receipt un
 azimuth import results.json --config-dir my-rig
 ```
 
-The command reads five input formats:
+The command reads eight input formats:
 
 - `llama-bench` JSON output from `llama-bench -o json`
 - `llama-perplexity --kl-divergence` text output
 - Inspect AI `.eval` archives and `.json` exports for suites such as IFEval, BFCL, and LiveCodeBench
 - `inference-optimisation-skill` `ledger.jsonl` logs
+- KILN `run.json` records (pass multiple files to pool repeat seeds with Wilson 95% confidence ranges)
+- `swe26` JSONL logs (pool seeds with `--run` or `--model`)
+- `sregym` JSONL logs (mitigation pass rates only)
 - Azimuth canonical JSON files for custom benchmark scripts
 
 After `azimuth import` prints the `run_id`, add that value to the `runs` list on the target step or branch in `lineage.yaml`.

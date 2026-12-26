@@ -23,7 +23,8 @@
   --danger-dim: rgba(248, 81, 73, 0.14);
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --rail-width: clamp(208px, 14vw, 252px);
-  --inspector-width: clamp(368px, 25vw, 476px);
+  --tree-max-width: 1100px;
+  --inspector-min-width: 440px;
   --topbar-height: 48px;
   --status-height: 26px;
 }

@@ -19,17 +19,19 @@ import (
 
 // ImportOptions configures `azimuth import`.
 type ImportOptions struct {
-	InputPath string
-	ConfigDir string
-	Format    string // "auto" | "llama-bench" | "kld" | "inspect" | "inference-ledger" | "canonical"
-	RunName   string // optional row selector for multi-run ledgers (e.g. inference-optimisation ledger.jsonl)
-	Rig       string
-	Model     string
-	Dataset   string
-	Reference string
-	Context   *int
-	Command   string
-	Force     bool
+	InputPath  string
+	InputPaths []string
+	ConfigDir  string
+	Format     string // "auto" | "llama-bench" | "kld" | "inspect" | "inference-ledger" | "kiln-run" | "swe26" | "sregym" | "canonical"
+	RunName    string // optional run selector for multi-run ledgers or swe26/sregym JSONL (exact, comma-separated, or glob)
+	RunID      string // optional explicit run_id override
+	Rig        string
+	Model      string
+	Dataset    string
+	Reference  string
+	Context    *int
+	Command    string
+	Force      bool
 }
 
 // ImportResult reports what `azimuth import` parsed and wrote.
@@ -41,21 +43,35 @@ type ImportResult struct {
 	AvailableRuns []string  `json:"available_runs,omitempty"`
 }
 
-// ImportArtifact parses a supported benchmark output file and writes an immutable RunRecord under `<config-dir>/runs/`.
+// ImportArtifact parses one or more supported benchmark output files and writes an immutable RunRecord under `<config-dir>/runs/`.
 func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
-	raw, err := os.ReadFile(opts.InputPath)
+	paths := make([]string, 0, 1+len(opts.InputPaths))
+	if len(opts.InputPaths) > 0 {
+		paths = append(paths, opts.InputPaths...)
+	} else if strings.TrimSpace(opts.InputPath) != "" {
+		paths = append(paths, opts.InputPath)
+	}
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("at least one input file path is required")
+	}
+
+	raw, err := os.ReadFile(paths[0])
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", opts.InputPath, err)
+		return nil, fmt.Errorf("reading %s: %w", paths[0], err)
 	}
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("input file %s is empty", opts.InputPath)
+		return nil, fmt.Errorf("input file %s is empty", paths[0])
 	}
 
 	sum := sha256.Sum256(raw)
 	shaHex := hex.EncodeToString(sum[:])
 	format := strings.ToLower(strings.TrimSpace(opts.Format))
 	if format == "" || format == "auto" {
-		format = detectArtifactFormat(opts.InputPath, raw)
+		format = detectArtifactFormat(paths[0], raw)
+	}
+	multiSupported := format == "kiln-run" || format == "swe26" || format == "sregym"
+	if len(paths) > 1 && !multiSupported {
+		return nil, fmt.Errorf("format %q expects 1 input file, got %d", format, len(paths))
 	}
 
 	var rec *RunRecord
@@ -74,13 +90,32 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 		if rowSHA != "" {
 			shaHex = rowSHA
 		}
+	case "kiln-run", "kiln":
+		format = "kiln-run"
+		var combinedSHA string
+		rec, combinedSHA, err = parseKilnRunFiles(paths)
+		if combinedSHA != "" {
+			shaHex = combinedSHA
+		}
+	case "swe26":
+		var combinedSHA string
+		rec, combinedSHA, availableRuns, err = parseSwe26Files(paths, opts.RunName, opts.Model)
+		if combinedSHA != "" {
+			shaHex = combinedSHA
+		}
+	case "sregym":
+		var combinedSHA string
+		rec, combinedSHA, availableRuns, err = parseSREGymFiles(paths, opts.RunName, opts.Model)
+		if combinedSHA != "" {
+			shaHex = combinedSHA
+		}
 	case "canonical":
 		rec, err = parseCanonicalRunJSON(raw)
 	default:
-		return nil, fmt.Errorf("unrecognized benchmark format %q (supported: llama-bench, kld, inspect, inference-ledger, canonical)", format)
+		return nil, fmt.Errorf("unrecognized benchmark format %q (supported: llama-bench, kld, inspect, inference-ledger, kiln-run, swe26, sregym, canonical)", format)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parsing %s as %s: %w", filepath.Base(opts.InputPath), format, err)
+		return nil, fmt.Errorf("parsing %s as %s: %w", filepath.Base(paths[0]), format, err)
 	}
 
 	if opts.Rig != "" {
@@ -101,6 +136,9 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 	if opts.Command != "" {
 		rec.Artifact.Command = opts.Command
 	}
+	if strings.TrimSpace(opts.RunID) != "" {
+		rec.RunID = strings.TrimSpace(opts.RunID)
+	}
 
 	if rec.RunID == "" {
 		rec.RunID = "run-" + shaHex[:12]
@@ -116,7 +154,11 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 	}
 	rec.ImportedAt = isoNow()
 	rec.Artifact.Format = format
-	rec.Artifact.Filename = filepath.Base(opts.InputPath)
+	if len(paths) == 1 {
+		rec.Artifact.Filename = filepath.Base(paths[0])
+	} else {
+		rec.Artifact.Filename = fmt.Sprintf("%s (+%d more)", filepath.Base(paths[0]), len(paths)-1)
+	}
 	rec.Artifact.SHA256 = shaHex
 	rec.ComparisonKey = ComputeComparisonKey(rec)
 
@@ -186,6 +228,12 @@ func detectArtifactFormat(path string, raw []byte) string {
 					return "inspect"
 				}
 			}
+			if isKilnRunObject(obj) {
+				return "kiln-run"
+			}
+			if suite := detectJSONLRowFormat(obj); suite != "" {
+				return suite
+			}
 			if _, hasSuite := obj["suite"]; hasSuite {
 				if _, hasMetrics := obj["metrics"]; hasMetrics {
 					return "canonical"
@@ -195,15 +243,20 @@ func detectArtifactFormat(path string, raw []byte) string {
 				return "inference-ledger"
 			}
 		} else {
-			// Check newline-delimited JSONL (e.g. inference-optimisation-skill ledger.jsonl).
+			// Check newline-delimited JSONL (swe26, sregym, or inference-optimisation ledger.jsonl).
 			for _, line := range bytes.Split(trimmed, []byte("\n")) {
 				line = bytes.TrimSpace(line)
 				if len(line) == 0 || line[0] != '{' {
 					continue
 				}
 				var row map[string]any
-				if json.Unmarshal(line, &row) == nil && isInferenceLedgerObject(row) {
-					return "inference-ledger"
+				if json.Unmarshal(line, &row) == nil {
+					if suite := detectJSONLRowFormat(row); suite != "" {
+						return suite
+					}
+					if isInferenceLedgerObject(row) {
+						return "inference-ledger"
+					}
 				}
 				break
 			}

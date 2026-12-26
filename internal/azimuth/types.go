@@ -105,7 +105,7 @@ func DefaultGroups() []GroupSpec {
 
 var (
 	validStepStates   = map[string]bool{"live": true, "sup": true, "testing": true, "planned": true}
-	validBranchStates = map[string]bool{"queued": true, "pruned": true, "testing": true}
+	validBranchStates = map[string]bool{"queued": true, "pruned": true, "testing": true, "settled": true}
 	validHostRoles    = map[string]bool{"workstation": true, "laptop": true}
 	validTiers        = map[string]bool{"active": true, "standby": true}
 )
@@ -185,7 +185,7 @@ type CompiledStep struct {
 	WorkbenchID     *string             `json:"workbench_id"`
 }
 
-// CompiledBranch is an off-spine candidate, benchmarked test, or pruned dead end in tree.json.
+// CompiledBranch is an off-spine candidate, benchmarked test, settled reference, or pruned dead end in tree.json.
 type CompiledBranch struct {
 	ID          string              `json:"id"`
 	Key         string              `json:"key"`
@@ -244,6 +244,7 @@ type TreeCounts struct {
 	Live         int `json:"live"`
 	Queued       int `json:"queued"`
 	Pruned       int `json:"pruned"`
+	Settled      int `json:"settled,omitempty"`
 	ConfigDrifts int `json:"config_drifts"`
 }
 

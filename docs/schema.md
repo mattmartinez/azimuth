@@ -55,6 +55,8 @@ sources:
   hf_orgs:
     - id: hf_org
       author: OrgName
+      include: ["(?i)qwen|muse"]            # optional regex or list of regexes
+      exclude: ["(?i)image|flux|diffusion"] # optional regex or list of regexes
       quiet_after_days: 30
       limit: 10
   hf_derivatives:
@@ -72,6 +74,7 @@ sources:
 - Each pull request has one row in the Inbox. Azimuth updates its state in place. A cleared pull request stays cleared.
 - A model returns to the Inbox when its weights or chat template change. Model card edits do not count.
 - `hf_derivatives` lists new quantized builds of the model in `base`. Azimuth checks the file sizes and skips a repo when its smallest build is larger than `max_gib`.
+- Any source accepts optional `include` and `exclude` Go regular expressions (a string or list of strings) matched against the item title, identifier, and summary. Repos behind a live model bypass source filters.
 - `live_models` is a built-in source. It watches the Hugging Face repo behind each `live` step and every model in its ancestry. The step needs `hf_repo`.
 - `engine_workstation` and `engine_laptop` are built-in sources. They list the commits on the default branch after the build in `pinned`. Azimuth keeps up to 1,000 commits.
 - An unauthenticated client gets 60 GitHub requests per hour. Set `GITHUB_TOKEN` to raise that limit.
@@ -99,7 +102,7 @@ Defines model families, their chronological evolution spines (`steps`), and reje
     - `metrics`: list of `[measurement, before, after]` rows (displayed as `DECLARED` unless hydrated)
     - `why`, `evidence: [{url, note}]`, `thread_url`
   - `branches[]`:
-    - `id`, `key` (target knob), `title`, `state` (`queued` | `pruned` | `testing`)
+    - `id`, `key` (target knob), `title`, `state` (`queued`, `pruned`, `testing`, or `settled`). Use `testing` for open promote or reject decisions and `settled` for finished reference runs or standby variants.
     - `parent` *(optional)*: step `id` where this experiment forked
     - `idea_stage` *(optional)*: `heard_of` | `has_code` | `has_numbers` | `runs_on_hardware` | `tested`
     - `stage`, `block`, `date`, `old`, `new`, `workbench_id`, `runs`, `baseline_run_id`, `metrics`, `why`, `evidence`, `thread_url`
@@ -111,6 +114,7 @@ Run `azimuth import <artifact> --config-dir my-rig` to import native outputs fro
 - **`llama-perplexity --kl-divergence`** (mean/median/p99 KLD, same-top-1 %, PPL)
 - **`inspect-ai` logs** (`.eval` zip or `.json`: IFEval, BFCL, LiveCodeBench, etc. with exact `*_stderr` pairing or binomial `±` error bars)
 - **`inference-optimisation-skill` `ledger.jsonl`** (pass `--run <name>` to pick a specific hill-climb run or omit for the latest row; imports `c1_decode` with SEM from `c1_all`, `cN_aggregate`, cold `prefill_<L>`, `ttft_short_ms`, `startup_s`, `mem_peak_gib`, `long` retrieval, and `LOOP`/`MEM_CAP`/`ON_BATTERY` flags)
+- **`kiln-run` (`run.json`), `swe26` JSONL, and `sregym` JSONL**: pass one or more files to `azimuth import` to pool repeat seeds into one setup receipt with `passed/total`, Wilson 95% confidence ranges, per-seed scores, per-task pass counts, and run-time standard error. KILN `run.json` records carry `engine` build, `context`, `thinking`, and `time_limit_s` into the receipt. SREGym compares mitigation pass rates only.
 - **Canonical JSON** (any custom runner like `llama-benchy`, `RULER`, or private agent evals; always badged `CUSTOM`)
 
 Example canonical JSON input for `azimuth import custom.json --config-dir my-rig`:

@@ -107,9 +107,12 @@
   let viewMode = 'overview'; // 'overview' | 'family'
   let focusId = null;
   let selectedNode = null; // { kind: 'step'|'branch', id: string }
+  let compareMode = 'parent'; // 'parent' | 'live'
   let activeSubsystem = null; // optional group title filter in loadout bar
   let openModal = null; // null | { kind: 'spec', stepId?: string } | { kind: 'health' } | { kind: 'benchmarks' } | { kind: 'inbox' } | { kind: 'export' }
   let inboxFilter = 'all'; // 'all' | 'releases' | 'prs'
+  let searchQuery = '';
+  let searchActiveIdx = 0;
   let chartMetric = 'wall_s';
   let demoBannerDismissed = (() => {
     try {
@@ -218,7 +221,117 @@
 
   function fmtTs(ts) {
     if (!ts) return '-';
-    return String(ts).replace('T', ' ').replace(/Z$/, ' UTC');
+    const raw = String(ts).trim();
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw.replace('T', ' ').replace(/Z$/, ' UTC');
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(d);
+    } catch {
+      return d.toLocaleString();
+    }
+  }
+
+  function fmtShortDate(raw) {
+    if (!raw || raw === '-') return '';
+    const s = String(raw).trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return s;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (Number.isNaN(d.getTime())) return s;
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    try {
+      return new Intl.DateTimeFormat(undefined, sameYear
+        ? { month: 'short', day: 'numeric' }
+        : { month: 'short', day: 'numeric', year: 'numeric' }).format(d);
+    } catch {
+      return s;
+    }
+  }
+
+  function tokenizeDiffValue(raw) {
+    return String(raw ?? '').match(/--?[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z0-9._/-]+|\s+|[^\sA-Za-z0-9._/-]+/g) || [];
+  }
+
+  function computeInlineDiff(oldRaw, newRaw) {
+    const oldS = String(oldRaw ?? '');
+    const newS = String(newRaw ?? '');
+    const a = tokenizeDiffValue(oldS);
+    const b = tokenizeDiffValue(newS);
+    let p = 0;
+    while (p < a.length && p < b.length && a[p] === b[p]) p++;
+    let s = 0;
+    while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    return {
+      prefix: a.slice(0, p).join(''),
+      suffix: s > 0 ? a.slice(a.length - s).join('') : '',
+      delMid: a.slice(p, a.length - s).join(''),
+      addMid: b.slice(p, b.length - s).join(''),
+    };
+  }
+
+  function renderCompactDiff(oldV, newV) {
+    if (isUnset(oldV) && isUnset(newV)) return '<span class="old">-</span>';
+    if (isUnset(oldV)) return `<span class="diff-add">${esc(newV)}</span>`;
+    if (isUnset(newV)) return `<span class="diff-del">${esc(oldV)}</span>`;
+    if (String(oldV) === String(newV)) return `<span>${esc(newV)}</span>`;
+    const d = computeInlineDiff(oldV, newV);
+    const delClean = d.delMid.replace(/^[\s,;·]+|[\s,;·]+$/g, '');
+    const addClean = d.addMid.replace(/^[\s,;·]+|[\s,;·]+$/g, '');
+    if (d.prefix.length >= 12 && (delClean || addClean)) {
+      if (!delClean) return `<span class="diff-add">+ ${esc(addClean)}</span>`;
+      if (!addClean) return `<span class="diff-del">− ${esc(delClean)}</span>`;
+      return `<span class="diff-del">${esc(delClean)}</span> <span class="arr">→</span> <span class="diff-add">${esc(addClean)}</span>`;
+    }
+    return `<span class="diff-del">${esc(oldV)}</span> <span class="arr">→</span> <span class="diff-add">${esc(newV)}</span>`;
+  }
+
+  function renderInspectorDiffLines(oldV, newV) {
+    if (isUnset(oldV) && isUnset(newV)) return '<div class="diff-inline muted">-</div>';
+    if (isUnset(oldV)) {
+      return `<div class="diff-line is-new"><span class="diff-sign" aria-hidden="true">+</span><span><mark class="diff-add">${esc(newV)}</mark></span></div>`;
+    }
+    if (isUnset(newV)) {
+      return `<div class="diff-line is-old"><span class="diff-sign" aria-hidden="true">−</span><span><mark class="diff-del">${esc(oldV)}</mark></span></div>`;
+    }
+    const oStr = String(oldV);
+    const nStr = String(newV);
+    if (oStr.length + nStr.length <= 42 && !oStr.includes('\n') && !nStr.includes('\n')) {
+      return `<div class="diff-inline"><span class="diff-del">${esc(oStr)}</span><span class="arr">→</span><span class="diff-add">${esc(nStr)}</span></div>`;
+    }
+    const d = computeInlineDiff(oStr, nStr);
+    const oldHtml = d.delMid
+      ? `${esc(d.prefix)}<mark class="diff-del">${esc(d.delMid)}</mark>${esc(d.suffix)}`
+      : esc(oStr);
+    const newHtml = d.addMid
+      ? `${esc(d.prefix)}<mark class="diff-add">${esc(d.addMid)}</mark>${esc(d.suffix)}`
+      : esc(nStr);
+    return `
+      <div class="diff-line is-old"><span class="diff-sign" aria-hidden="true">−</span><span>${oldHtml}</span></div>
+      <div class="diff-line is-new"><span class="diff-sign" aria-hidden="true">+</span><span>${newHtml}</span></div>
+    `;
+  }
+
+  function findingLineOf(reason) {
+    const raw = String(reason || '').replace(/\s+/g, ' ').trim();
+    if (!raw) return '';
+    const stripped = raw.replace(/^(?:Live\s+)?Slot\s*#?\d+\s*[·:]\s*/i, '').trim();
+    return stripped || raw;
+  }
+
+  function liveDriftBadge(fam) {
+    if ((fam?.config_drift || []).length > 0) {
+      return { text: 'drift', cls: 'warn', title: 'Live router settings differ from lineage.yaml' };
+    }
+    if (!driftCheckActive() && !isOfflineSnapshot()) {
+      return { text: 'drift not checked', cls: 'muted', title: 'No router_config is watched for live drift on this rig' };
+    }
+    return null;
   }
 
   function activeFamilies() {
@@ -446,6 +559,15 @@
         cta: 'VERDICT ›',
       };
     }
+    if (br.state === 'settled') {
+      return {
+        tagCls: 'settled',
+        tagText: '✓ SETTLED',
+        kicker: '✓ SETTLED REFERENCE',
+        explain: 'Finished measurement or standby variant kept for reference. No promote or reject decision is open.',
+        cta: 'NOTES ›',
+      };
+    }
     if (br.state === 'testing') {
       return {
         tagCls: 'benchmarked',
@@ -500,6 +622,116 @@
     };
   }
 
+  function renderSeedStripSvg(metric, compact = false, toneCls = '') {
+    const seeds = Array.isArray(metric?.seeds) ? metric.seeds.filter((n) => Number.isFinite(Number(n))).map(Number) : [];
+    if (!seeds.length) return '';
+    const isCount = metric.seed_of != null && metric.seed_of > 0;
+    const isPct = isCount || metric.unit === '%';
+    const pctSeeds = isCount ? seeds.map((s) => (s / metric.seed_of) * 100) : seeds;
+
+    let minV = 0;
+    let maxV = 100;
+    if (!isPct) {
+      const all = [...pctSeeds, Number(metric.value)];
+      if (metric.ci_low != null) all.push(Number(metric.ci_low));
+      if (metric.ci_high != null) all.push(Number(metric.ci_high));
+      const finite = all.filter(Number.isFinite);
+      minV = Math.min(...finite);
+      maxV = Math.max(...finite);
+      const pad = (maxV - minV) * 0.15 || (Math.abs(maxV) * 0.1) || 1;
+      minV = Math.max(0, minV - pad);
+      maxV = maxV + pad;
+    }
+    const span = maxV - minV || 1;
+    const W = compact ? 54 : 220;
+    const H = compact ? 12 : 18;
+    const padX = compact ? 3 : 6;
+    const mapX = (v) => padX + Math.max(0, Math.min(1, (v - minV) / span)) * (W - padX * 2);
+
+    const ciLo = metric.ci_low != null ? mapX(Number(metric.ci_low)) : null;
+    const ciHi = metric.ci_high != null ? mapX(Number(metric.ci_high)) : null;
+    const meanX = Number.isFinite(Number(metric.value)) ? mapX(Number(metric.value)) : null;
+
+    // Group overlapping seed points into small vertical stacks so repeat identical scores stay countable.
+    const buckets = new Map();
+    const dotSize = compact ? 2.6 : 3.6;
+    const placed = [];
+    for (const v of pctSeeds) {
+      const x = mapX(v);
+      const bKey = Math.round(x / (dotSize + 0.8));
+      const count = buckets.get(bKey) || 0;
+      buckets.set(bKey, count + 1);
+      placed.push({ x, slot: count, bKey });
+    }
+    const midY = H / 2;
+    const dotsHtml = placed.map(({ x, slot, bKey }) => {
+      const totalInBucket = buckets.get(bKey) || 1;
+      const stepY = compact ? 2.6 : 3.8;
+      const offset = (slot - (totalInBucket - 1) / 2) * stepY;
+      const y = Math.max(1, Math.min(H - dotSize - 1, midY - dotSize / 2 + offset));
+      return `<rect class="seed-dot" x="${(x - dotSize / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${dotSize}" height="${dotSize}"/>`;
+    }).join('');
+
+    const ticksHtml = (!compact && isPct)
+      ? [25, 50, 75].map((p) => {
+          const tx = mapX(p).toFixed(1);
+          return `<line class="seed-grid" x1="${tx}" y1="2" x2="${tx}" y2="${H - 2}"/>`;
+        }).join('')
+      : '';
+    const ciHtml = (ciLo != null && ciHi != null && ciHi > ciLo)
+      ? `<rect class="seed-ci ${esc(toneCls)}" x="${ciLo.toFixed(1)}" y="${(midY - (compact ? 2 : 3)).toFixed(1)}" width="${Math.max(1.5, ciHi - ciLo).toFixed(1)}" height="${compact ? 4 : 6}"/>`
+        + (compact ? '' : `<line class="seed-ci-cap ${esc(toneCls)}" x1="${ciLo.toFixed(1)}" y1="${(midY - 5).toFixed(1)}" x2="${ciLo.toFixed(1)}" y2="${(midY + 5).toFixed(1)}"/><line class="seed-ci-cap ${esc(toneCls)}" x1="${ciHi.toFixed(1)}" y1="${(midY - 5).toFixed(1)}" x2="${ciHi.toFixed(1)}" y2="${(midY + 5).toFixed(1)}"/>`)
+      : '';
+    const meanHtml = meanX != null
+      ? `<line class="seed-mean ${esc(toneCls)}" x1="${meanX.toFixed(1)}" y1="1" x2="${meanX.toFixed(1)}" y2="${H - 1}"/>`
+      : '';
+
+    const seedLabel = isCount
+      ? seeds.map((s) => `${s}/${metric.seed_of}`).join(', ')
+      : seeds.map((s) => (metric.unit ? `${s}${metric.unit === '%' ? '%' : ` ${metric.unit}`}` : String(s))).join(', ');
+    const ciText = formatMetricCI(metric);
+    const title = `Seeds (${seeds.length}): ${seedLabel}${ciText ? ` · ${ciText}` : ''}`;
+
+    return `<svg class="seed-svg ${compact ? 'compact' : ''}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(title)}"><title>${esc(title)}</title><line class="seed-track" x1="${padX}" y1="${midY}" x2="${W - padX}" y2="${midY}"/>${ticksHtml}${ciHtml}${dotsHtml}${meanHtml}</svg>`;
+  }
+
+  function formatMetricCI(m) {
+    if (!m || m.ci_low == null || m.ci_high == null) return '';
+    if (m.unit === '%') return `95% CI ${m.ci_low}–${m.ci_high}%`;
+    return m.unit ? `95% CI ${m.ci_low}–${m.ci_high} ${m.unit}` : `95% CI ${m.ci_low}–${m.ci_high}`;
+  }
+
+  function formatCompactCI(ciLo, ciHi, unit) {
+    if (ciLo == null || ciHi == null) return '';
+    const lo = Math.round(Number(ciLo));
+    const hi = Math.round(Number(ciHi));
+    if (unit === '%') return `${lo}–${hi}%`;
+    return unit ? `${ciLo}–${ciHi} ${unit}` : `${ciLo}–${ciHi}`;
+  }
+
+  function formatRichMetricVal(m) {
+    if (!m) return '-';
+    if (m.passed != null && m.total != null && m.total > 0) {
+      return `${m.passed}/${m.total} (${m.value}%)`;
+    }
+    if (m.ci_low != null && m.ci_high != null) {
+      return formatMetricVal(m.value, m.unit, null);
+    }
+    return formatMetricVal(m.value, m.unit, m.stderr);
+  }
+
+  function formatDeltaSide(val, unit, se, passed, total, ciLo, ciHi) {
+    if (passed != null && total != null && total > 0) {
+      const ci = ciLo != null && ciHi != null ? ` (${Math.round(ciLo)}–${Math.round(ciHi)}%)` : '';
+      return `${passed}/${total} · ${val}%${ci}`;
+    }
+    if (ciLo != null && ciHi != null) {
+      const base = formatMetricVal(val, unit, null);
+      return `${base} (${ciLo}–${ciHi})`;
+    }
+    return formatMetricVal(val, unit, se);
+  }
+
   function renderPayoff(item) {
     if (item.wall_s != null) {
       const change = timeChange(item);
@@ -508,11 +740,21 @@
     }
     const result = item.run_results?.[0];
     const metric = primaryMetricOf(result);
-    if (metric) return `<span class="tnode-payoff" title="${esc(metric.label)}">${esc(formatMetricVal(metric.value, metric.unit, metric.stderr))}</span>`;
-    // Without a Workbench run, only show explicitly signed deltas with units.
-    for (const [label, , value] of item.metrics || []) {
-      const delta = String(value).match(/[+-]\d+(?:\.\d+)?\s*(?:%|pp\b|GiB\b|MiB\b)/);
-      if (delta) return `<span class="tnode-payoff" title="${esc(label)}: ${esc(value)}">${esc(delta[0])}</span>`;
+    if (metric) {
+      const d = result.comparable && (result.deltas || []).find((x) => x.key === metric.key);
+      const dHtml = d && !d.within_noise && d.delta_pct != null
+        ? ` <span class="${d.improved ? 'good' : 'bad'}">${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%</span>`
+        : '';
+      const valText = (metric.passed != null && metric.total != null && metric.total > 0)
+        ? `${metric.passed}/${metric.total}`
+        : formatMetricVal(metric.value, metric.unit, metric.ci_low != null ? null : metric.stderr);
+      const seedSvg = metric.seeds?.length ? renderSeedStripSvg(metric, true, item.state || '') : '';
+      const tipParts = [
+        `${result.suite_label || result.suite} · ${formatRichMetricVal(metric)}`,
+        formatMetricCI(metric),
+        d?.within_noise ? "can't tell apart yet" : '',
+      ].filter(Boolean);
+      return `<span class="tnode-payoff" title="${esc(tipParts.join(' · '))}">${esc(valText)}${seedSvg}${dHtml}</span>`;
     }
     return '';
   }
@@ -548,18 +790,27 @@
       const rr = runResults[0];
       const m = primaryMetricOf(rr);
       if (m) {
-        const primary = formatMetricVal(m.value, m.unit, m.stderr);
+        const primary = formatRichMetricVal(m);
         const d = rr.comparable && (rr.deltas || []).find((x) => x.key === m.key);
         const deltaStr = d
-          ? (d.within_noise ? 'within noise' : (d.delta_pct != null ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : ''))
+          ? (d.within_noise ? "can't tell apart yet" : (d.delta_pct != null ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : ''))
           : (rr.source === 'imported' ? 'IMPORTED' : '');
-        const sub = d ? `Baseline ${formatMetricVal(d.before, d.unit, d.before_stderr)}` : rr.task;
+        const subParts = [];
+        const ciStr = formatMetricCI(m);
+        if (ciStr) subParts.push(ciStr);
+        if (d) {
+          const baseStr = formatDeltaSide(d.before, d.unit, d.before_stderr, d.before_passed, d.before_total, null, null);
+          subParts.push(`vs ${baseStr}`);
+        } else if (rr.task) {
+          subParts.push(rr.task);
+        }
         return {
           label: `${rr.suite_label || 'BENCHMARK'}${m.label ? ` · ${m.label}` : ''}`,
           value: primary,
-          sub: sub || rr.suite_label || '',
+          sub: subParts.join(' · ') || rr.suite_label || '',
           delta: deltaStr,
           deltaCls: d && !d.within_noise && d.delta_pct != null ? (d.improved ? 'good' : 'bad') : '',
+          seedMetric: m.seeds?.length ? m : null,
         };
       }
     }
@@ -577,18 +828,8 @@
         sub,
         delta: change ? `${change.label} elapsed` : '',
         deltaCls: change?.tone || '',
+        metricLabel: String(bench[0] || ''),
       };
-    }
-    for (const row of metrics) {
-      if (!isUnset(row[2]) && /[+-]\d/.test(String(row[2]))) {
-        return {
-          label: String(row[0] || 'Delta'),
-          value: String(row[2]),
-          sub: !isUnset(row[1]) ? `${row[1]} → ${row[2]}` : '',
-          delta: '',
-          deltaCls: '',
-        };
-      }
     }
     return null;
   }
@@ -697,7 +938,7 @@
     const standbyHasDrift = standbys.some((f) => (f.config_drift || []).length > 0);
     const standbyOpen = (viewMode === 'family' && standbys.some((f) => f.id === focusId)) || standbyHasDrift;
     const curFam = currentFamily();
-    const activeLabel = viewMode === 'overview' ? 'Overview' : (curFam?.name || 'Models');
+    const activeLabel = viewMode === 'overview' ? 'Overview' : (curFam?.short_name || curFam?.name || 'Models');
 
     return `
       <aside class="rail ${mobileMenuOpen ? 'mobile-open' : ''}" aria-label="Models and navigation">
@@ -718,7 +959,7 @@
               <button type="button" class="rail-btn" data-action="overview" aria-pressed="${viewMode === 'overview'}">
                 <span class="digit">0</span>
                 <span class="nav-name">Overview</span>
-                <span class="nav-meta">${benchCount ? `${benchCount} tested` : untestedCount ? `${untestedCount} runnable` : ''}</span>
+                <span class="nav-meta">${benchCount ? `${benchCount} open` : untestedCount ? `${untestedCount} runnable` : ''}</span>
               </button>
             </nav>
 
@@ -726,23 +967,34 @@
             <nav aria-label="Active models">
               ${actives.map((f, idx) => {
                 const hasDrift = (f.config_drift || []).length > 0;
-                const bCount = (f.branches || []).filter((b) => b.state === 'testing' || b.state === 'queued').length;
-                const heroMeta = fmtHeroMeta(f.hero);
+                const hasLive = Boolean(liveStepOf(f));
+                const openTests = (f.branches || []).filter((b) => b.state === 'testing').length;
                 const live = f.benchmarks?.find((r) => r.state === 'live');
+                const liveStep = liveStepOf(f);
+                const liveRun = liveStep?.run_results?.[0];
+                const liveRunMetric = primaryMetricOf(liveRun);
+                const liveRunLine = liveRunMetric
+                  ? `${liveRunMetric.passed != null && liveRunMetric.total != null ? `${liveRunMetric.passed}/${liveRunMetric.total}` : formatMetricVal(liveRunMetric.value, liveRunMetric.unit, null)} ${liveRun.suite_label || liveRun.suite}`
+                  : '';
                 const meta = hasDrift
                   ? 'DRIFT'
-                  : heroMeta
-                    ? heroMeta
-                    : bCount > 0
-                      ? `${bCount} ◇`
-                      : f.host_role === 'laptop' ? 'LAPTOP' : 'LIVE';
+                  : hasLive
+                    ? 'LIVE'
+                    : f.host_role === 'laptop' ? 'LAPTOP' : 'PLAN';
+                const metaCls = hasDrift ? 'warn' : hasLive ? 'live' : '';
+                const subResult = liveRunLine
+                  || (live
+                    ? [live.avg_tok_s != null && `${live.avg_tok_s} tok/s`, live.pass_rate, live.false_positives != null && `${live.false_positives} FP`].filter(Boolean).join(' · ')
+                    : openTests > 0
+                      ? `${openTests} open decision${openTests === 1 ? '' : 's'}`
+                      : '');
                 return `
-                  <button type="button" class="rail-btn model-slot" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
+                  <button type="button" class="rail-btn model-slot" data-action="choose" data-id="${esc(f.id)}" title="${esc(f.name)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
                     <span class="digit">${idx + 1}</span>
-                    <span class="nav-name">${esc(f.name)}</span>
-                    <span class="nav-meta ${hasDrift ? 'warn' : ''}">${esc(meta)}</span>
+                    <span class="nav-name">${esc(f.short_name || f.name)}</span>
+                    <span class="nav-meta ${metaCls}">${esc(meta)}</span>
                     ${f.model_id ? `<span class="model-id">${esc(f.model_id)}</span>` : ''}
-                    ${live ? `<span class="model-result">${esc([live.avg_tok_s != null && `${live.avg_tok_s} tok/s`, live.pass_rate, live.false_positives != null && `${live.false_positives} FP`].filter(Boolean).join(' · '))}</span>` : ''}
+                    ${subResult ? `<span class="model-result">${esc(subResult)}</span>` : ''}
                   </button>
                 `;
               }).join('')}
@@ -757,12 +1009,11 @@
                 <nav aria-label="Standby models">
                   ${standbys.map((f) => {
                     const hasDrift = (f.config_drift || []).length > 0;
-                    const heroMeta = fmtHeroMeta(f.hero);
                     return `
-                    <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
+                    <button type="button" class="rail-btn" data-action="choose" data-id="${esc(f.id)}" title="${esc(f.name)}" aria-pressed="${viewMode === 'family' && focusId === f.id}">
                       <span class="digit">·</span>
-                      <span class="nav-name">${esc(f.name)}</span>
-                      <span class="nav-meta ${hasDrift ? 'warn' : ''}">${esc(hasDrift ? 'DRIFT' : (heroMeta || 'STBY'))}</span>
+                      <span class="nav-name">${esc(f.short_name || f.name)}</span>
+                      <span class="nav-meta ${hasDrift ? 'warn' : ''}">${esc(hasDrift ? 'DRIFT' : 'STBY')}</span>
                     </button>
                   `;
                   }).join('')}
@@ -785,6 +1036,7 @@
     const ws = DATA.rig?.workstation || {};
     const lap = DATA.rig?.laptop || {};
     const inbox = inboxButtonState();
+    const searchBtn = '<button type="button" class="btn" data-action="open-search" title="Search steps, rejected experiments, knobs, SHAs, and Inbox (/)">Search /</button>';
     const inboxBtn = `<button type="button" class="btn ${inbox.hasReleases ? 'inbox-rel' : ''}" data-action="open-inbox" title="${esc(inbox.title)}">${esc(inbox.label)}</button>`;
     const demoPill = isDemoMode() ? '<span class="demo-pill" title="Interactive sample dataset">DEMO</span>' : '';
     const ghCta = isDemoMode()
@@ -803,9 +1055,8 @@
           ${demoPill}
           <span class="topbar-sub">/ ${esc(rigSub || 'Local LLM rig')}</span>
           <div class="topbar-actions">
+            ${searchBtn}
             ${inboxBtn}
-            <button type="button" class="btn" data-action="open-benchmarks" title="Recommended benchmarks &amp; receipts guide (B)">Benchmarks</button>
-            <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health</button>
             ${ghCta}
           </div>
         </header>
@@ -820,13 +1071,12 @@
       <header class="topbar">
         <h1 title="${esc(fam.name)}">${esc(fam.name)}</h1>
         ${demoPill}
-        <span class="topbar-sub" title="${esc(fam.desc)}">/ ${esc(fam.desc)} · ${fam.tier === 'active' ? 'ACTIVE' : 'STANDBY'}</span>
+        ${fam.tier !== 'active' ? '<span class="topbar-tier">STANDBY</span>' : ''}
         <div class="topbar-actions">
+          ${searchBtn}
           ${inboxBtn}
           <button type="button" class="btn" data-action="open-export" title="Export Telemetry Card PNG/SVG, Markdown, or Recipe JSON (E)">Export</button>
           <button type="button" class="btn" data-action="open-spec" title="Inspect full inherited configuration (F)">Full Spec (${totalKnobs})</button>
-          <button type="button" class="btn" data-action="open-benchmarks" title="Recommended benchmarks &amp; receipts guide (B)">Benchmarks</button>
-          <button type="button" class="btn ${healthLevel() !== 'ok' ? 'warn' : ''}" data-action="open-health">Health</button>
           ${ghCta}
         </div>
       </header>
@@ -935,39 +1185,52 @@
     const payoff = renderPayoff(step);
     const isMatch = !activeSubsystem || (step.subsystems || []).includes(activeSubsystem);
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
+    const dateStr = fmtShortDate(step.date);
+    const drift = step.state === 'live' ? liveDriftBadge(fam) : null;
+    const finding = findingLineOf(step.kept_reason);
 
-    let chipsHtml = '';
+    let changeHtml = '';
     if (changes.length) {
-      const MAX_CHIPS = 3;
-      const visible = changes.slice(0, MAX_CHIPS);
+      const visible = changes.slice(0, 2);
       const hiddenCount = changes.length - visible.length;
-      chipsHtml = visible.map(([k, [oldV, newV]]) => {
-        const showPair = changes.length <= 2;
-        const val = showPair
-          ? `<span class="old">${esc(oldV)}</span> <span class="arr">→</span> <span class="new">${esc(newV)}</span>`
-          : esc(newV);
-        return `<span class="tchip ${showPair ? 'pair' : ''}" title="${esc(knobLabel(k))}: ${esc(oldV)} → ${esc(newV)}"><span class="tchip-k">${esc(knobLabel(k))}</span> ${val}</span>`;
-      }).join('') + (hiddenCount > 0 ? `<span class="tchip-more">+${hiddenCount} more</span>` : '');
+      changeHtml = `
+        <div class="tnode-changes">
+          ${visible.map(([k, [oldV, newV]]) => `
+            <div class="tnode-change-row" title="${esc(knobLabel(k))}: ${esc(oldV)} → ${esc(newV)}">
+              <span class="tchip-k">${esc(knobLabel(k))}</span>
+              <span class="tnode-change-val">${renderCompactDiff(oldV, newV)}</span>
+            </div>
+          `).join('')}
+          ${hiddenCount > 0 ? `<div class="tchip-more">+${hiddenCount} more knob${hiddenCount === 1 ? '' : 's'} changed</div>` : ''}
+        </div>
+      `;
     } else {
       const eff = step.effective_config || {};
       const baseKeys = ['base', 'quant', 'build', 'context'].filter((k) => eff[k] && !(fam.na || []).includes(k));
-      chipsHtml = baseKeys.slice(0, 3).map((k) => `<span class="tchip"><span class="tchip-k">${esc(knobLabel(k))}</span> ${esc(eff[k])}</span>`).join('')
+      const baseChips = baseKeys.slice(0, 3).map((k) => `<span class="tchip"><span class="tchip-k">${esc(knobLabel(k))}</span> ${esc(eff[k])}</span>`).join('')
         + (baseKeys.length > 3 ? `<span class="tchip-more">+${baseKeys.length - 3} more</span>` : '');
+      changeHtml = `
+        <div class="tnode-title" title="${esc(step.title)}">${esc(step.title)}</div>
+        ${baseChips ? `<div class="tnode-chips">${baseChips}</div>` : ''}
+      `;
     }
+
+    const statusTag = step.state === 'live'
+      ? `<span class="tnode-tag live">LIVE ◆</span>${drift ? `<span class="tnode-drift ${esc(drift.cls)}" title="${esc(drift.title)}">· ${esc(drift.text)}</span>` : ''}`
+      : `<span class="tnode-tag ${step.state === 'planned' ? 'untested' : step.state === 'testing' ? 'benchmarked' : ''}">${step.state === 'planned' ? 'PLANNED' : step.state === 'testing' ? 'TESTING' : 'KEPT'}</span>`;
 
     return `
       <button type="button" class="tnode compact ${esc(step.state)} ${matchCls}" data-action="select-node" data-kind="step" data-id="${esc(step.id)}" aria-pressed="${isSelected}">
         <div class="tnode-top">
-          <span class="tnode-title" title="${esc(step.title)}">${esc(step.title)}</span>
+          <span class="tnode-status">${statusTag}</span>
           <span class="tnode-right">
             ${payoff}
-            <span class="tnode-tag ${step.state === 'live' ? 'live' : step.state === 'planned' ? 'untested' : step.state === 'testing' ? 'benchmarked' : ''}">${step.state === 'live' ? 'LIVE ◆' : step.state === 'planned' ? 'PLANNED' : step.state === 'testing' ? 'TESTING' : 'KEPT'}</span>
+            ${dateStr ? `<span class="tnode-date">${esc(dateStr)}</span>` : ''}
           </span>
         </div>
-        <div class="tnode-chips">
-          ${step.kept_reason ? `<span class="tnode-reason" title="${esc(step.kept_reason)}">${esc(step.kept_reason.split(' · ')[0])}</span>` : ''}
-          ${chipsHtml}
-        </div>
+        ${changeHtml}
+        ${finding ? `<div class="tnode-finding" title="${esc(step.kept_reason)}">${esc(finding)}</div>` : ''}
+        ${changes.length ? `<div class="tnode-identity" title="${esc(step.title)}">${esc(step.title)}</div>` : ''}
       </button>
     `;
   }
@@ -977,26 +1240,30 @@
   }
 
   function renderBranchNode(br, isSelected, hasNext) {
-    const grp = (br.subsystems && br.subsystems[0]) || groupForKnob(br.key);
     const meta = branchStatusMeta(br);
     const payoff = renderPayoff(br);
     const isMatch = !activeSubsystem || branchMatches(br, activeSubsystem);
     const matchCls = activeSubsystem ? (isMatch ? 'matched' : 'dimmed') : '';
+    const dateStr = fmtShortDate(br.date);
 
     return `
       <div class="branch-item ${esc(br.state)} ${hasNext ? 'has-next' : ''}">
         <div class="branch-rail" aria-hidden="true"></div>
-        <button type="button" class="tnode compact ${esc(br.state)} ${meta.tagCls} ${matchCls}" data-action="select-node" data-kind="branch" data-id="${esc(br.id)}" aria-pressed="${isSelected}">
+        <button type="button" class="tnode compact branch-card ${esc(br.state)} ${meta.tagCls} ${matchCls}" data-action="select-node" data-kind="branch" data-id="${esc(br.id)}" aria-pressed="${isSelected}">
           <div class="tnode-top">
-            <span class="tnode-title" title="${esc(br.title)}">${esc(br.title)}</span>
+            <span class="tnode-status"><span class="tnode-tag ${meta.tagCls}">${meta.tagText}</span></span>
             <span class="tnode-right">
               ${payoff}
-              <span class="tnode-tag ${meta.tagCls}">${meta.tagText}</span>
+              ${dateStr ? `<span class="tnode-date">${esc(dateStr)}</span>` : ''}
             </span>
           </div>
-          <div class="tnode-chips">
-            <span class="tchip" title="${esc(knobLabel(br.key))}: ${esc(br.old || '-')} → ${esc(br.new || '-')}"><span class="tchip-k">${esc(shortGroup(grp))}</span> ${esc(br.new || '-')}</span>
-            ${br.block ? `<span class="tchip tchip-block" title="${esc(br.block)}">Blocked: ${esc(br.block)}</span>` : ''}
+          <div class="tnode-title" title="${esc(br.title)}">${esc(br.title)}</div>
+          <div class="tnode-changes">
+            <div class="tnode-change-row" title="${esc(knobLabel(br.key))}: ${esc(br.old || '-')} → ${esc(br.new || '-')}">
+              <span class="tchip-k">${esc(knobLabel(br.key))}</span>
+              <span class="tnode-change-val">${renderCompactDiff(br.old, br.new)}</span>
+            </div>
+            ${br.block ? `<div class="tchip-block" title="${esc(br.block)}">Blocked: ${esc(br.block)}</div>` : ''}
           </div>
         </button>
       </div>
@@ -1074,9 +1341,11 @@
                   ? 'LIVE'
                   : r.state === 'testing'
                     ? 'BENCHMARKED'
-                    : isBaseline
-                      ? 'R01'
-                      : '';
+                    : r.state === 'settled'
+                      ? 'SETTLED'
+                      : isBaseline
+                        ? 'R01'
+                        : '';
             return `
               <button type="button" class="chart-row" aria-label="${esc(r.title)}${subTag ? `, ${esc(subTag)}` : ''}, ${esc(r.wall_s ?? '—')} seconds, ${esc(r.avg_tok_s ?? '—')} tokens per second, passed ${esc(r.pass_rate || '—')}, false positives ${esc(r.false_positives ?? '—')}"
                 data-action="select-node"
@@ -1104,6 +1373,137 @@
         ` : ''}
       </section>
     `;
+  }
+
+  function renderImportedRunsChart(fam) {
+    const bySuite = new Map();
+    const pushNode = (kind, node) => {
+      for (const rr of node.run_results || []) {
+        const m = primaryMetricOf(rr);
+        if (!m || !Number.isFinite(Number(m.value))) continue;
+        const suiteId = rr.suite || 'custom';
+        if (!bySuite.has(suiteId)) {
+          bySuite.set(suiteId, {
+            suiteId,
+            label: rr.suite_label || suiteId,
+            metricLabel: m.label || m.key,
+            unit: m.unit || '',
+            direction: m.direction || 'higher',
+            rows: [],
+          });
+        }
+        bySuite.get(suiteId).rows.push({
+          kind,
+          id: node.id,
+          title: node.title,
+          state: node.state,
+          metric: m,
+        });
+      }
+    };
+    for (const s of fam.steps || []) pushNode('step', s);
+    for (const b of fam.branches || []) pushNode('branch', b);
+
+    const blocks = [];
+    for (const group of bySuite.values()) {
+      if (group.rows.length < 2) continue;
+      const higherBetter = group.direction !== 'lower';
+      const rows = [...group.rows].sort((a, b) => (b.metric.value - a.metric.value) * (higherBetter ? 1 : -1));
+      const isPct = group.unit === '%' || rows.some((r) => r.metric.seed_of > 0);
+
+      let maxAxis = 100;
+      if (!isPct) {
+        maxAxis = Math.max(
+          ...rows.flatMap((r) => [
+            Number(r.metric.value) || 0,
+            Number(r.metric.ci_high) || 0,
+            ...((r.metric.seeds || []).map(Number)),
+          ])
+        ) * 1.08 || 1;
+      }
+
+      const renderRowSvg = (r) => {
+        const m = r.metric;
+        const W = 240;
+        const H = 18;
+        const padX = 6;
+        const mapX = (v) => padX + Math.max(0, Math.min(1, v / maxAxis)) * (W - padX * 2);
+        const midY = H / 2;
+        const tone = r.state === 'live' ? 'live' : r.state === 'testing' ? 'testing' : r.state === 'pruned' ? 'pruned' : 'sup';
+        const gridHtml = isPct
+          ? [25, 50, 75].map((p) => `<line class="seed-grid" x1="${mapX(p).toFixed(1)}" y1="2" x2="${mapX(p).toFixed(1)}" y2="${H - 2}"/>`).join('')
+          : '';
+        let ciHtml = '';
+        if (m.ci_low != null && m.ci_high != null) {
+          const x1 = mapX(Number(m.ci_low));
+          const x2 = mapX(Number(m.ci_high));
+          ciHtml = `<rect class="seed-ci ${tone}" x="${x1.toFixed(1)}" y="${(midY - 3).toFixed(1)}" width="${Math.max(2, x2 - x1).toFixed(1)}" height="6"/>`
+            + `<line class="seed-ci-cap ${tone}" x1="${x1.toFixed(1)}" y1="${(midY - 5).toFixed(1)}" x2="${x1.toFixed(1)}" y2="${(midY + 5).toFixed(1)}"/>`
+            + `<line class="seed-ci-cap ${tone}" x1="${x2.toFixed(1)}" y1="${(midY - 5).toFixed(1)}" x2="${x2.toFixed(1)}" y2="${(midY + 5).toFixed(1)}"/>`;
+        } else {
+          const x2 = mapX(Number(m.value));
+          ciHtml = `<rect class="bar-fill ${tone}" x="${padX}" y="${(midY - 3).toFixed(1)}" width="${Math.max(2, x2 - padX).toFixed(1)}" height="6"/>`;
+        }
+        const seeds = Array.isArray(m.seeds) ? m.seeds.map(Number).filter(Number.isFinite) : [];
+        const vals = (m.seed_of > 0) ? seeds.map((s) => (s / m.seed_of) * 100) : seeds;
+        const buckets = new Map();
+        const placed = vals.map((v) => {
+          const x = mapX(v);
+          const k = Math.round(x / 4.2);
+          const slot = buckets.get(k) || 0;
+          buckets.set(k, slot + 1);
+          return { x, slot, k };
+        });
+        const dotsHtml = placed.map(({ x, slot, k }) => {
+          const tot = buckets.get(k) || 1;
+          const y = Math.max(1, Math.min(H - 4.6, midY - 1.8 + (slot - (tot - 1) / 2) * 3.6));
+          return `<rect class="seed-dot" x="${(x - 1.8).toFixed(1)}" y="${y.toFixed(1)}" width="3.6" height="3.6"/>`;
+        }).join('');
+        const mx = mapX(Number(m.value)).toFixed(1);
+        const meanHtml = `<line class="seed-mean ${tone}" x1="${mx}" y1="1" x2="${mx}" y2="${H - 1}"/>`;
+        return `<svg class="seed-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><line class="seed-track" x1="${padX}" y1="${midY}" x2="${W - padX}" y2="${midY}"/>${gridHtml}${ciHtml}${dotsHtml}${meanHtml}</svg>`;
+      };
+
+      blocks.push(`
+        <section class="chart-block suite-chart" tabindex="-1" aria-label="${esc(group.label)} measured runs">
+          <div class="chart-head">
+            <strong>${esc(group.label)} · ${rows.length} setups</strong>
+            <span>${esc(group.metricLabel)} · 95% CI &amp; seeds</span>
+            <div class="chart-order">
+              <button class="btn-inline" data-action="locate-node">Tree ↑</button>
+            </div>
+          </div>
+          <div class="chart-cols suite-cols" aria-hidden="true">
+            <span>Revision or experiment</span><span>${isPct ? '0% — 50% — 100%' : 'Range'}</span><span>Score</span><span>95% CI</span><span>Seeds</span>
+          </div>
+          <div class="chart-list">
+            ${rows.map((r) => {
+              const m = r.metric;
+              const pressed = selectedNode && selectedNode.id === r.id && selectedNode.kind === r.kind;
+              const stepIdx = r.kind === 'step' ? (fam.steps || []).findIndex((s) => s.id === r.id) : -1;
+              const revPrefix = stepIdx >= 0 ? `R${String(stepIdx + 1).padStart(2, '0')} · ` : '';
+              const shortTitle = `${revPrefix}${fitMonoLabel(r.title, 260, 12)}`;
+              const subTag = r.state === 'live' ? 'LIVE' : r.state === 'pruned' ? 'REJECTED' : r.state === 'settled' ? 'SETTLED' : r.state === 'testing' ? 'BENCHMARKED' : '';
+              const scoreText = (m.passed != null && m.total != null && m.total > 0)
+                ? `${m.passed}/${m.total}`
+                : formatMetricVal(m.value, m.unit, null);
+              const ciText = formatCompactCI(m.ci_low, m.ci_high, m.unit) || (m.stderr != null ? `±${m.stderr}` : '—');
+              const seedCnt = m.seed_count || (m.seeds?.length || '—');
+              return `
+                <button type="button" class="chart-row suite-row" data-action="select-node" data-family="${esc(fam.id)}" data-kind="${esc(r.kind)}" data-id="${esc(r.id)}" aria-pressed="${Boolean(pressed)}">
+                  <span class="chart-lbl" title="${esc(r.title)}">${esc(shortTitle)}${subTag ? ` <small>[${esc(subTag)}]</small>` : ''}</span>
+                  <span class="suite-plot">${renderRowSvg(r)}</span>
+                  <span class="chart-val primary">${esc(scoreText)}</span>
+                  <span class="chart-val">${esc(ciText)}</span>
+                  <span class="chart-val">${esc(seedCnt)}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `);
+    }
+    return blocks.join('');
   }
 
   function renderUpstreamOriginRow(fam, hasAnyBranches) {
@@ -1253,8 +1653,8 @@
 
     const prunedCount = branches.filter((b) => b.state === 'pruned').length;
     const benchCount = branches.filter((b) => b.state === 'testing').length;
+    const settledCount = branches.filter((b) => b.state === 'settled').length;
     const untestedCount = branches.filter((b) => b.state === 'queued').length;
-    const hasAnyBranches = branches.length > 0;
     const filterMatchCount = activeSubsystem
       ? steps.filter((s) => (s.subsystems || []).includes(activeSubsystem)).length
         + branches.filter((b) => branchMatches(b, activeSubsystem)).length
@@ -1262,7 +1662,8 @@
 
     const summaryParts = [
       `${steps.length} kept step${steps.length === 1 ? '' : 's'}`,
-      benchCount ? `${benchCount} benchmarked` : null,
+      benchCount ? `${benchCount} open` : null,
+      settledCount ? `${settledCount} settled` : null,
       untestedCount ? `${untestedCount} untested` : null,
       prunedCount ? `${prunedCount} rejected` : null,
     ].filter(Boolean).join(' · ');
@@ -1279,12 +1680,16 @@
       || expandedHistoryFamilies.has(fam.id)
       || autoExpandedFamilies.has(fam.id)
       || Boolean(activeSubsystem);
+    const visibleSteps = historyExpanded
+      ? steps
+      : [...steps.slice(0, fold.start), ...steps.slice(fold.end)];
+    const hasVisibleBranches = visibleSteps.some((s) => (byParent.get(s.id) || []).length > 0);
 
     const renderStepRow = (s, idx) => {
       const attached = byParent.get(s.id) || [];
       const isSel = sel && sel.kind === 'step' && sel.id === s.id;
       return `
-        <div class="tier-row ${hasAnyBranches ? '' : 'no-branches'}" data-step-id="${esc(s.id)}">
+        <div class="tier-row ${hasVisibleBranches ? '' : 'no-branches'}" data-step-id="${esc(s.id)}">
           <div class="tier-rail">
             <div class="tier-wire-top"></div>
             <div class="tier-socket ${s.state === 'live' ? 'live' : ''} ${isSel ? 'selected' : ''}" data-socket-step="${esc(s.id)}">${String(idx + 1).padStart(2, '0')}</div>
@@ -1293,7 +1698,7 @@
           <div class="tier-main">
             ${renderMainNode(fam, s, idx, Boolean(isSel))}
           </div>
-          ${hasAnyBranches ? `
+          ${hasVisibleBranches ? `
             <div class="tier-branches">
               ${attached.map((b, bIdx) => renderBranchNode(b, Boolean(sel && sel.kind === 'branch' && sel.id === b.id), bIdx < attached.length - 1)).join('')}
             </div>
@@ -1309,6 +1714,10 @@
         (acc, s) => acc + (byParent.get(s.id) || []).filter((b) => b.state === 'pruned').length,
         0
       );
+      const foldedSettled = foldedSteps.reduce(
+        (acc, s) => acc + (byParent.get(s.id) || []).filter((b) => b.state === 'settled').length,
+        0
+      );
       const foldedWalls = foldedSteps
         .map((s) => (typeof s.wall_s === 'number' && Number.isFinite(s.wall_s) && s.wall_s > 0 ? s.wall_s : null))
         .filter((v) => v !== null);
@@ -1316,11 +1725,16 @@
       const metaChips = [
         foldRangeLabel,
         foldedPruned ? `${foldedPruned} rejected` : null,
+        foldedSettled ? `${foldedSettled} settled` : null,
         bestWall !== null ? `best ${bestWall.toFixed(1)} s` : null,
       ].filter(Boolean);
+      const ghostParts = [
+        foldedPruned ? `${foldedPruned} rejected` : null,
+        foldedSettled ? `${foldedSettled} settled` : null,
+      ].filter(Boolean).join(' · ');
       const sparkHtml = renderFoldSparkline(foldedWalls);
       foldRowHtml = `
-        <div class="tier-row fold-row ${hasAnyBranches ? '' : 'no-branches'}" data-fold-family="${esc(fam.id)}">
+        <div class="tier-row fold-row ${hasVisibleBranches ? '' : 'no-branches'}" data-fold-family="${esc(fam.id)}">
           <div class="tier-rail">
             <div class="tier-wire-top"></div>
             <div class="tier-socket fold ${selFoldInfo ? 'selected' : ''}" aria-hidden="true">··</div>
@@ -1339,13 +1753,13 @@
               </span>
             </button>
           </div>
-          ${hasAnyBranches ? `
+          ${hasVisibleBranches ? `
             <div class="tier-branches">
-              ${foldedPruned > 0 ? `
+              ${ghostParts ? `
                 <div class="branch-item fold-ghost">
                   <div class="branch-rail" aria-hidden="true"></div>
                   <button type="button" class="history-ghost-card" data-action="toggle-history" data-family="${esc(fam.id)}" data-source="ghost" aria-expanded="false">
-                    <span class="history-ghost-count">${foldedPruned} rejected in ${esc(foldRangeLabel)}</span>
+                    <span class="history-ghost-count">${esc(ghostParts)} in ${esc(foldRangeLabel)}</span>
                     <span class="history-fold-cta">Expand ▾</span>
                   </button>
                 </div>
@@ -1364,18 +1778,22 @@
       ? `<button type="button" class="btn history-head-toggle" data-action="toggle-history" data-family="${esc(fam.id)}" data-source="header" aria-expanded="${historyExpanded}" title="Toggle earlier history (H)">${historyExpanded ? `Collapse ${esc(foldRangeLabel)} ▴` : `Expand ${esc(foldRangeLabel)} ▾`}</button>`
       : '';
 
+    const importedChartsHtml = renderImportedRunsChart(fam);
+    const workbenchChartHtml = renderBenchmarkChart(fam);
+    const hasAnyChart = Boolean(importedChartsHtml || workbenchChartHtml);
+
     return `
       <section class="tree-pane" aria-label="Model lineage tree">
         <div class="pane-head">
           <div class="pane-title"><strong>Lineage</strong> · ${esc(summaryParts)}</div>
           <div class="pane-head-actions">
             ${historyToggleBtn}
-            ${fam.benchmarks?.length >= 2 ? `<button class="btn-inline" data-action="show-chart">Workbench ↓</button>` : ''}
+            ${hasAnyChart ? `<button class="btn-inline" data-action="show-chart">${importedChartsHtml && !workbenchChartHtml ? 'Chart ↓' : 'Workbench ↓'}</button>` : ''}
             ${activeSubsystem ? `<button type="button" class="btn active" data-action="clear-filter">Filter: ${esc(shortGroup(activeSubsystem))} (${filterMatchCount} match${filterMatchCount === 1 ? '' : 'es'}) ×</button>` : ''}
           </div>
         </div>
 
-        ${hasAnyBranches ? `
+        ${hasVisibleBranches ? `
           <div class="tree-col-guide" aria-hidden="true">
             <span></span>
             <span>Kept revisions</span>
@@ -1384,11 +1802,12 @@
         ` : ''}
 
         <div class="lineage-tree">
-          ${renderUpstreamOriginRow(fam, hasAnyBranches)}
+          ${renderUpstreamOriginRow(fam, hasVisibleBranches)}
           ${visibleStepRowsHtml}
         </div>
 
-        ${renderBenchmarkChart(fam)}
+        ${importedChartsHtml}
+        ${workbenchChartHtml}
       </section>
     `;
   }
@@ -1460,27 +1879,70 @@
 
   function renderKnobDiffTable(diffItems) {
     return `
-      <table class="mtable knob-table">
-        <thead><tr><th>Knob</th><th>Before</th><th>After</th></tr></thead>
-        <tbody>
-          ${diffItems.map(({ key, label, oldV, newV }) => {
-            const help = showKnobHelp ? knobHelp(key) : '';
-            return `
-              <tr class="${help ? 'knob-row-main' : ''}">
-                <td><strong>${esc(label)}</strong></td>
-                <td>${esc(oldV)}</td>
-                <td>${esc(newV)}</td>
-              </tr>
-              ${help ? `
-                <tr class="knob-row-help">
-                  <td colspan="3">${esc(help)}</td>
-                </tr>
-              ` : ''}
-            `;
-          }).join('')}
-        </tbody>
-      </table>
+      <div class="diff-list">
+        ${diffItems.map(({ key, label, oldV, newV }) => {
+          const help = showKnobHelp ? knobHelp(key) : '';
+          return `
+            <div class="diff-item">
+              <div class="diff-item-key">${esc(label)}</div>
+              ${renderInspectorDiffLines(oldV, newV)}
+              ${help ? `<div class="diff-item-help">${esc(help)}</div>` : ''}
+            </div>
+          `;
+        }).join('')}
+      </div>
     `;
+  }
+
+  function renderStackedMetrics(rows) {
+    return `
+      <div class="metric-list">
+        ${rows.map(([label, before, after]) => {
+          const hasBefore = !isUnset(before) && String(before) !== String(after);
+          const afterVal = isUnset(after) ? '-' : String(after);
+          return `
+            <div class="metric-row">
+              <div class="metric-row-lbl">${esc(label)}</div>
+              ${hasBefore
+                ? `
+                  <div class="metric-row-pair">
+                    <div class="metric-sub"><span class="metric-sub-k">Before</span><span>${esc(before)}</span></div>
+                    <div class="metric-sub is-after"><span class="metric-sub-k">After</span><span>${esc(afterVal)}</span></div>
+                  </div>
+                `
+                : `<div class="metric-row-val ${isUnset(after) ? 'muted' : ''}">${esc(afterVal)}</div>`}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  function effectiveConfigOf(fam, item, isBranch, parent) {
+    if (!isBranch) return item?.effective_config || fam?.values || {};
+    const base = { ...(parent?.effective_config || fam?.values || {}) };
+    if (item?.key && !isUnset(item.new)) base[item.key] = item.new;
+    return base;
+  }
+
+  function diffConfigs(baseCfg, targetCfg, fam) {
+    const na = new Set(fam?.na || []);
+    const seen = new Set();
+    const diffs = [];
+    for (const [, ks] of DATA?.groups || []) {
+      for (const [k] of ks) {
+        if (na.has(k) || seen.has(k)) continue;
+        seen.add(k);
+        const o = baseCfg?.[k];
+        const n = targetCfg?.[k];
+        const oStr = isUnset(o) ? '-' : String(o);
+        const nStr = isUnset(n) ? '-' : String(n);
+        if (oStr !== nStr) {
+          diffs.push({ key: k, label: knobLabel(k), oldV: oStr, newV: nStr });
+        }
+      }
+    }
+    return diffs;
   }
 
   function hasDecisiveRunDelta(item) {
@@ -1489,6 +1951,13 @@
       return results.some((rr) => rr.comparable && (rr.deltas || []).some((d) => !d.within_noise && Math.abs(Number(d.delta) || 0) >= 1e-12));
     }
     return item?.wall_s != null;
+  }
+
+  function shortTaskLabel(suite, raw) {
+    const s = String(raw || '');
+    const pref = `${String(suite || '').toLowerCase()}_`;
+    if (pref.length > 1 && s.toLowerCase().startsWith(pref)) return s.slice(pref.length);
+    return s;
   }
 
   function renderRunReceipts(item) {
@@ -1502,6 +1971,7 @@
           ${results.map((rr) => {
             const rec = runsById[rr.run_id] || {};
             const cond = rec.conditions || {};
+            const subj = rec.subject || {};
             const art = rec.artifact || {};
             const harness = rec.harness || {};
             const srcBadge = rr.source === 'imported' ? 'IMPORTED' : 'CUSTOM';
@@ -1510,10 +1980,13 @@
 
             const metaBits = [
               harness.name ? `${harness.name}${harness.version ? ` ${harness.version}` : ''}` : '',
+              subj.engine ? `engine: ${subj.engine}` : '',
               rr.task ? `task: ${rr.task}` : '',
               cond.sample_count ? `n=${cond.sample_count}` : '',
               cond.context_len ? `ctx ${cond.context_len}` : '',
               cond.depth ? `depth ${cond.depth}` : '',
+              cond.extra?.thinking ? `thinking: ${cond.extra.thinking}` : '',
+              cond.extra?.time_limit_s ? `limit ${cond.extra.time_limit_s}s` : '',
               cond.dataset ? `corpus: ${cond.dataset}` : '',
               cond.reference ? `ref: ${cond.reference}` : '',
               rec.rig ? `rig: ${rec.rig}` : '',
@@ -1529,7 +2002,7 @@
                     ${rr.deltas.map((d) => {
                       const isZero = Math.abs(Number(d.delta) || 0) < 1e-12;
                       const deltaText = d.within_noise
-                        ? 'within noise'
+                        ? "can't tell apart yet"
                         : isZero
                           ? '0%'
                           : (d.delta_pct != null ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : `${d.delta > 0 ? '+' : ''}${d.delta}`);
@@ -1537,8 +2010,8 @@
                       return `
                         <tr>
                           <td>${esc(d.label)}</td>
-                          <td>${esc(formatMetricVal(d.before, d.unit, d.before_stderr))}</td>
-                          <td>${esc(formatMetricVal(d.after, d.unit, d.after_stderr))}</td>
+                          <td>${esc(formatDeltaSide(d.before, d.unit, d.before_stderr, d.before_passed, d.before_total, d.before_ci_low, d.before_ci_high))}</td>
+                          <td>${esc(formatDeltaSide(d.after, d.unit, d.after_stderr, d.after_passed, d.after_total, d.after_ci_low, d.after_ci_high))}</td>
                           <td><span class="run-delta ${dCls}">${esc(deltaText)}</span></td>
                         </tr>
                       `;
@@ -1547,8 +2020,66 @@
                 </table>
               `;
             } else {
-              const rows = (rr.metrics || []).map((m) => [m.label || m.key, formatMetricVal(m.value, m.unit, m.stderr)]);
+              const rows = (rr.metrics || []).map((m) => {
+                const ci = formatMetricCI(m);
+                const val = formatRichMetricVal(m);
+                return [m.label || m.key, ci ? `${val} · ${ci}` : val];
+              });
               tableHtml = renderTable(rows, ['Metric', 'Measured']);
+            }
+
+            const seedMetrics = (rr.metrics || []).filter((m) => Array.isArray(m.seeds) && (m.seeds.length >= 2 || (m.seeds.length === 1 && m.ci_low != null)));
+            const seedsHtml = seedMetrics.length ? `
+              <div class="run-seeds">
+                ${seedMetrics.map((m) => {
+                  const listText = m.seed_of > 0
+                    ? m.seeds.map((s) => `${s}/${m.seed_of}`).join(', ')
+                    : m.seeds.map((s) => (m.unit === '%' ? `${s}%` : (m.unit ? `${s} ${m.unit}` : String(s)))).join(', ');
+                  const ciText = formatMetricCI(m);
+                  return `
+                    <div class="run-seed-row">
+                      <div class="run-seed-head">
+                        <span>${esc(m.label || m.key)} · ${m.seeds.length} seed${m.seeds.length === 1 ? '' : 's'}</span>
+                        <span class="run-seed-vals">${esc(listText)}${ciText ? ` · ${esc(ciText)}` : ''}</span>
+                      </div>
+                      ${renderSeedStripSvg(m, false, item.state || '')}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : '';
+
+            let perTaskHtml = '';
+            const perTask = rr.per_task || [];
+            if (perTask.length) {
+              const baseMap = new Map((rr.baseline_per_task || []).map((t) => [t.task, t]));
+              const hasBase = rr.comparable && baseMap.size > 0;
+              const ptKey = `run-tasks:${rr.run_id}`;
+              const ptOpen = openInspSections.has(ptKey) ? 'open' : '';
+              perTaskHtml = `
+                <details class="run-meta-details" data-sec="${esc(ptKey)}" ${ptOpen}>
+                  <summary>Per-task results (${perTask.length})</summary>
+                  <table class="mtable run-table">
+                    <thead><tr><th>Task</th>${hasBase ? '<th>Before</th><th>After</th>' : '<th>Solved</th>'}</tr></thead>
+                    <tbody>
+                      ${perTask.map((t) => {
+                        const b = baseMap.get(t.task);
+                        const lbl = shortTaskLabel(rr.suite, t.task);
+                        const afterStr = `${t.passed}/${t.total}`;
+                        if (!hasBase) {
+                          return `<tr><td title="${esc(t.task)}">${esc(lbl)}</td><td>${esc(afterStr)}</td></tr>`;
+                        }
+                        const beforeStr = b ? `${b.passed}/${b.total}` : '—';
+                        const bRate = b && b.total > 0 ? b.passed / b.total : null;
+                        const aRate = t.total > 0 ? t.passed / t.total : null;
+                        const cls = (bRate != null && aRate != null && Math.abs(aRate - bRate) > 0.001)
+                          ? (aRate > bRate ? 'good' : 'bad') : '';
+                        return `<tr><td title="${esc(t.task)}">${esc(lbl)}</td><td>${esc(beforeStr)}</td><td><span class="run-delta ${cls}">${esc(afterStr)}</span></td></tr>`;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </details>
+              `;
             }
 
             const mismatchHtml = (rr.baseline_run_id && !rr.comparable && (rr.mismatch_reasons || []).length)
@@ -1572,6 +2103,8 @@
                 </details>
                 ${mismatchHtml}
                 ${tableHtml}
+                ${seedsHtml}
+                ${perTaskHtml}
               </div>
             `;
           }).join('')}
@@ -1604,18 +2137,28 @@
             ? '● TESTING REVISION'
             : '□ KEPT REVISION';
     const statusExplain = isBranch ? bMeta.explain : stepStatusExplain(st);
-    const diffItems = isBranch
+    const steps = fam.steps || [];
+    const stepIdx = !isBranch ? steps.indexOf(item) : -1;
+    const parent = isBranch ? steps.find((s) => s.id === item.parent) || liveStepOf(fam) : steps[stepIdx - 1];
+    const parentIndex = parent ? steps.indexOf(parent) : -1;
+    const live = liveStepOf(fam);
+    const liveIndex = live ? steps.indexOf(live) : -1;
+    const isLiveNode = !isBranch && st === 'live';
+    const drift = isLiveNode ? liveDriftBadge(fam) : null;
+    const canCompareLive = Boolean(live && !isLiveNode && (!parent || parent.id !== live.id));
+    const activeCompare = canCompareLive && compareMode === 'live' ? 'live' : 'parent';
+
+    const parentDiffItems = isBranch
       ? [{ key: item.key, label: knobLabel(item.key), oldV: item.old || '-', newV: item.new || '-' }]
       : Object.entries(item.changes || {}).map(([k, [o, n]]) => ({ key: k, label: knobLabel(k), oldV: o, newV: n }));
+    const diffItems = activeCompare === 'live'
+      ? diffConfigs(live?.effective_config || fam.values || {}, effectiveConfigOf(fam, item, isBranch, parent), fam)
+      : parentDiffItems;
+
     const metrics = item.metrics || [];
     const evidence = item.evidence || [];
     const threadHref = safeUrl(item.thread_url);
-    const stepIdx = !isBranch ? (fam.steps || []).indexOf(item) : -1;
-    const steps = fam.steps || [];
-    const parent = isBranch ? steps.find((s) => s.id === item.parent) || liveStepOf(fam) : steps[stepIdx - 1];
-    const parentIndex = parent ? steps.indexOf(parent) : -1;
     const bench = fam.benchmarks?.find((r) => r.id === item.id && r.kind === sel.kind);
-    // Workbench skips unmeasured revisions; the config parent may be a different run.
     let baseline = parentIndex;
     if (bench && isBranch && parent?.wall_s == null) {
       baseline = steps.findIndex((s) => s.state === 'live' && s.wall_s != null);
@@ -1625,30 +2168,100 @@
     const baselineLabel = bench && baseline >= 0 && steps[baseline].wall_s === timeChange(item)?.before
       ? `R${String(baseline + 1).padStart(2, '0')}` : '';
     const callout = deriveCallout(item, st, baselineLabel);
-    const showLiveStats = !isBranch && st === 'live' && (fam.stats || []).length > 0;
+    const showLiveStats = isLiveNode && (fam.stats || []).length > 0;
     const isDecisionFrame = st === 'testing' && hasDecisiveRunDelta(item);
     const calloutCls = isDecisionFrame ? 'decision' : st;
 
+    // Avoid duplicating the Workbench benchmark row when the structured callout already displays it.
+    const visibleMetrics = callout?.metricLabel
+      ? metrics.filter(([lbl]) => String(lbl || '') !== callout.metricLabel)
+      : metrics;
+
+    // Show Workbench wall-time delta directly vs Live when the user switches to `vs live`.
+    let liveCompareHtml = '';
+    if (activeCompare === 'live' && item.wall_s != null && live?.wall_s != null && live.wall_s > 0) {
+      const pct = 100 * (item.wall_s - live.wall_s) / live.wall_s;
+      const pctStr = `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%`;
+      const tone = pct < 0 ? 'good' : (pct > 0 ? 'bad' : '');
+      liveCompareHtml = `
+        <div class="insp-callout ${esc(st)}">
+          <div class="insp-callout-top">
+            <span class="insp-callout-lbl">Workbench vs live (R${String(liveIndex + 1).padStart(2, '0')})</span>
+            <span class="insp-callout-delta ${tone}">${esc(pctStr)} elapsed</span>
+          </div>
+          <div class="insp-callout-main">
+            <strong>${esc(item.wall_s)} s</strong>
+            <span class="insp-callout-sub">Live ${esc(live.wall_s)} s → Selected ${esc(item.wall_s)} s</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const changeHeading = activeCompare === 'live'
+      ? `Diff vs live (R${String(liveIndex + 1).padStart(2, '0')})`
+      : (isBranch ? 'Experiment change' : 'Config changes');
+
+    const keptLine = findingLineOf(item.kept_reason);
+    const whyNorm = String(item.why || '').replace(/\s+/g, ' ').trim();
+    const metricsNorm = visibleMetrics.map((m) => String(m[2] || '')).join(' ');
+    const showKeptLead = Boolean(
+      keptLine
+      && (!whyNorm || !whyNorm.toLowerCase().includes(keptLine.slice(0, 32).toLowerCase()))
+      && (!metricsNorm || !metricsNorm.toLowerCase().includes(keptLine.slice(0, 32).toLowerCase()))
+    );
+
     return `
+      <div class="insp-inner">
       <div class="insp-head">
         <div class="insp-kicker ${esc(isBranch ? bMeta.tagCls : st)}" title="${esc(statusExplain)}">
-          <span>${esc(kickerText)}${isBranch ? '' : ` · R${String(stepIdx + 1).padStart(2, '0')}`}</span>
+          <span class="insp-kicker-left">
+            <span>${esc(kickerText)}${isBranch ? '' : ` · R${String(stepIdx + 1).padStart(2, '0')}`}</span>
+            ${drift ? `<span class="tnode-drift ${esc(drift.cls)}" title="${esc(drift.title)}">· ${esc(drift.text)}</span>` : ''}
+          </span>
           <span class="insp-head-right">
-            <span>${esc(item.date || '-')}</span>
+            <span>${esc(fmtShortDate(item.date) || '-')}</span>
             <button type="button" class="btn insp-close-btn" data-action="close-drawer">Close ×</button>
           </span>
         </div>
         <h2>${esc(item.title)}</h2>
         ${parent ? `<button class="insp-parent" data-action="select-node" data-kind="step" data-id="${esc(parent.id)}" title="${esc(parent.title)}">↖ Parent R${String(parentIndex + 1).padStart(2, '0')} · ${esc(parent.title)}</button>` : ''}
-        <div class="insp-jumps">
-          ${!isBranch ? `<button type="button" class="btn-inline" data-action="open-spec" data-step="${esc(item.id)}">Full snapshot</button>` : ''}
-          <button class="btn-inline" data-action="inspect-section" data-section="changes">Changes</button>
-          ${metrics.length || item.run_results?.length ? '<button class="btn-inline" data-action="inspect-section" data-section="results">Results</button>' : ''}
-          <button class="btn-inline" data-action="inspect-section" data-section="why">Why</button>
+        <div class="insp-head-bar">
+          ${canCompareLive ? `
+            <div class="compare-seg" role="group" aria-label="Compare against">
+              <button type="button" class="btn-inline" data-action="set-compare" data-mode="parent" aria-pressed="${activeCompare === 'parent'}">vs parent</button>
+              <button type="button" class="btn-inline" data-action="set-compare" data-mode="live" aria-pressed="${activeCompare === 'live'}">vs live</button>
+            </div>
+          ` : ''}
+          <div class="insp-jumps">
+            ${!isBranch ? `<button type="button" class="btn-inline" data-action="open-spec" data-step="${esc(item.id)}">Full snapshot</button>` : ''}
+            <button class="btn-inline" data-action="inspect-section" data-section="changes">Changes</button>
+            ${visibleMetrics.length || item.run_results?.length || callout ? '<button class="btn-inline" data-action="inspect-section" data-section="results">Results</button>' : ''}
+            <button class="btn-inline" data-action="inspect-section" data-section="why">Why</button>
+          </div>
         </div>
       </div>
 
-      ${callout ? `
+      ${isBranch && item.block ? `
+        <div class="insp-sec">
+          <div class="insp-block-alert">BLOCKED ON: ${esc(item.block)}</div>
+        </div>
+      ` : ''}
+
+      <div class="insp-sec" id="changes" tabindex="-1">
+        <div class="insp-sec-head">
+          <h3>${esc(changeHeading)}</h3>
+          ${diffItems.length ? `<button type="button" class="btn-inline" data-action="toggle-knob-help" aria-pressed="${showKnobHelp}">Explain knobs</button>` : ''}
+        </div>
+        ${diffItems.length
+          ? renderKnobDiffTable(diffItems)
+          : `<p class="insp-prose muted">${activeCompare === 'live'
+              ? 'No configuration knobs differ from the live revision.'
+              : 'Foundation baseline: starting point for this model family. Open Full snapshot above to inspect every knob.'}</p>`}
+      </div>
+
+      <div id="results" tabindex="-1">
+      ${liveCompareHtml}
+      ${!liveCompareHtml && callout ? `
         <div class="insp-callout ${esc(calloutCls)}">
           <div class="insp-callout-top">
             <span class="insp-callout-lbl">${esc(callout.label)}</span>
@@ -1658,6 +2271,7 @@
             <strong>${esc(callout.value)}</strong>
             ${callout.sub ? `<span class="insp-callout-sub">${esc(callout.sub)}</span>` : ''}
           </div>
+          ${callout.seedMetric ? `<div class="insp-callout-seeds">${renderSeedStripSvg(callout.seedMetric, false, st)}</div>` : ''}
           ${bench ? `<div class="insp-run-summary">${esc([
             bench.pass_rate && `${bench.pass_rate} passed`,
             bench.false_positives != null && `${bench.false_positives} false positive${bench.false_positives === 1 ? '' : 's'}`,
@@ -1666,43 +2280,27 @@
         </div>
       ` : ''}
 
-      ${isBranch && item.block ? `
-        <div class="insp-sec">
-          <div class="insp-block-alert">BLOCKED ON: ${esc(item.block)}</div>
-        </div>
-      ` : ''}
-
-      ${item.kept_reason ? `<p class="kept-note">${esc(item.kept_reason)}</p>` : ''}
-      <div class="insp-sec" id="changes" tabindex="-1">
-        <div class="insp-sec-head">
-          <h3>${isBranch ? 'Experiment change' : 'Config changes'}</h3>
-          ${diffItems.length ? `<button type="button" class="btn-inline" data-action="toggle-knob-help" aria-pressed="${showKnobHelp}">Explain knobs</button>` : ''}
-        </div>
-        ${diffItems.length
-          ? renderKnobDiffTable(diffItems)
-          : '<p class="insp-prose muted">Foundation baseline: starting point for this model family. Open Full Snapshot above to inspect every knob.</p>'}
-      </div>
-
-      <div id="results" tabindex="-1">
       ${renderRunReceipts(item)}
 
-      ${metrics.length ? `
+      ${visibleMetrics.length ? `
         <div class="insp-sec">
           <div class="insp-sec-head">
-            <h3>Measured Results</h3>
+            <h3>Measured results</h3>
             <span class="src-badge ${item.workbench_id ? 'custom' : 'declared'}">${item.workbench_id ? 'CUSTOM' : 'DECLARED'}</span>
           </div>
-          ${renderTable(metrics, ['Metric', 'Before', 'After'])}
+          ${renderStackedMetrics(visibleMetrics)}
         </div>
       ` : ''}
       </div>
+
       <div class="insp-sec" id="why" tabindex="-1">
-        <h3>${st === 'pruned' ? 'Why it was rejected' : st === 'queued' ? 'Why watch it' : st === 'testing' ? 'Benchmark notes' : st === 'planned' ? 'Plan' : 'Why it was kept'}</h3>
+        <h3>${st === 'pruned' ? 'Why it was rejected' : st === 'settled' ? 'Findings & notes' : st === 'queued' ? 'Why watch it' : st === 'testing' ? 'Benchmark notes' : st === 'planned' ? 'Plan' : 'Why it was kept'}</h3>
+        ${showKeptLead ? `<p class="kept-note">${esc(keptLine)}</p>` : ''}
         ${renderWhyProse(item.why)}
       </div>
 
       ${renderHfProvenance(item)}
-      ${!isBranch && st === 'live' ? renderSinceBuild(fam) : ''}
+      ${isLiveNode ? renderSinceBuild(fam) : ''}
 
       ${showLiveStats ? `
         <details class="insp-details" data-sec="telemetry" ${openInspSections.has('telemetry') ? 'open' : ''}>
@@ -1711,7 +2309,7 @@
             <span class="det-meta">${fam.stats.length} metrics</span>
           </summary>
           <div class="insp-details-body">
-            ${renderTable(fam.stats.map(([k, v]) => [k, v]), ['Metric', 'Measured'])}
+            ${renderStackedMetrics(fam.stats.map(([k, v]) => [k, '-', v]))}
           </div>
         </details>
       ` : ''}
@@ -1747,6 +2345,7 @@
             <span>↗</span>
           </a>
         ` : ''}
+      </div>
       </div>
     `;
   }
@@ -1799,23 +2398,91 @@
   function renderOverview() {
     const actives = activeFamilies();
     const standbys = standbyFamilies();
-    const runList = Object.values(DATA.runs || {});
-    const importedRuns = runList.filter((r) => r.source === 'imported').length;
-    const customRuns = runList.length - importedRuns;
-    const hLvl = healthLevel();
-    const okCnt = okSourceCount();
-    const totSrc = (STATUS?.sources || []).length;
+    const offline = isOfflineSnapshot();
 
     const allCandidates = [];
+    const openDecisions = [];
     for (const f of DATA.families || []) {
       for (const b of f.branches || []) {
+        if (b.state === 'testing') openDecisions.push({ fam: f, br: b });
         if (b.state === 'testing' || b.state === 'queued') allCandidates.push({ fam: f, br: b });
       }
     }
     const rank = (b) => (b.state === 'testing' ? 2 : isUntestedRunnable(b) ? 1 : 0);
     allCandidates.sort((a, b) => rank(b.br) - rank(a.br));
 
-    const offline = isOfflineSnapshot();
+    const needsItems = [];
+    for (const f of DATA.families || []) {
+      if ((f.config_drift || []).length > 0) {
+        needsItems.push({
+          tone: 'warn',
+          tag: 'DRIFT',
+          text: `${f.short_name || f.name} · ${f.config_drift[0]}`,
+          action: 'choose',
+          attrs: `data-id="${esc(f.id)}"`,
+          cta: 'Inspect →',
+        });
+      }
+    }
+    for (const { fam, br } of openDecisions) {
+      needsItems.push({
+        tone: 'warn',
+        tag: 'DECIDE',
+        text: `${fam.short_name || fam.name} · ${br.title}`,
+        action: 'jump-node',
+        attrs: `data-family="${esc(fam.id)}" data-kind="branch" data-id="${esc(br.id)}"`,
+        cta: 'Inspect →',
+      });
+    }
+    const liveCount = actives.filter((f) => Boolean(liveStepOf(f))).length;
+    if (!driftCheckActive() && !offline && liveCount > 0) {
+      needsItems.push({
+        tone: 'muted',
+        tag: 'DRIFT',
+        text: `Drift not checked on ${liveCount} live model${liveCount === 1 ? '' : 's'} (no router config linked)`,
+        action: null,
+        attrs: '',
+        cta: 'UNLINKED',
+      });
+    }
+    if (!offline) {
+      const intakeItems = INTAKE?.items || [];
+      const liveUpdates = intakeItems.filter((it) => it.live_model).length;
+      const prioCnt = INTAKE?.priority_count || 0;
+      const relCnt = intakeItems.filter((it) => inboxItemBucket(it) !== 'prs').length;
+      const sinceEngines = (INTAKE?.since_build || []).filter((s) => (s.count || 0) > 0);
+      const inboxParts = [];
+      if (liveUpdates > 0) inboxParts.push(`${liveUpdates} live model weight update${liveUpdates === 1 ? '' : 's'}`);
+      if (relCnt > 0) inboxParts.push(`${relCnt} release or model update${relCnt === 1 ? '' : 's'}`);
+      if (prioCnt > 0) inboxParts.push(`${prioCnt} keyword match${prioCnt === 1 ? '' : 'es'}`);
+      for (const sb of sinceEngines) {
+        const cntStr = `${sb.count}${sb.complete === false ? '+' : ''}`;
+        inboxParts.push(`${cntStr} ${sb.engine} commit${sb.count === 1 ? '' : 's'} since build`);
+      }
+      if (inboxParts.length > 0) {
+        needsItems.push({
+          tone: liveUpdates > 0 || relCnt > 0 ? 'accent' : 'muted',
+          tag: 'INBOX',
+          text: inboxParts.join(' · '),
+          action: 'open-inbox',
+          attrs: '',
+          cta: 'Open Inbox →',
+        });
+      }
+      const badSources = (STATUS?.sources || []).filter(isBadSource);
+      if (badSources.length > 0) {
+        const hasSevere = badSources.some((s) => ['broken', 'needs_auth'].includes(String(s.state || '').toLowerCase()));
+        needsItems.push({
+          tone: hasSevere ? 'danger' : 'warn',
+          tag: 'SOURCES',
+          text: `${badSources.length} watchlist source${badSources.length === 1 ? '' : 's'} need attention (${badSources.slice(0, 2).map((s) => s.id).join(', ')})`,
+          action: 'open-health',
+          attrs: '',
+          cta: 'Health →',
+        });
+      }
+    }
+
     const installCmd = 'go install github.com/mattmartinez/azimuth/cmd/azimuth@latest';
     const demoBannerHtml = (isDemoMode() && !demoBannerDismissed) ? `
       <section class="demo-banner" aria-label="About this demo">
@@ -1841,56 +2508,63 @@
     return `
       <div class="overview-page">
         ${demoBannerHtml}
-        <section class="kpi-strip">
-          <div class="kpi-tile">
-            <span class="kpi-lbl">Active rig</span>
-            <span class="kpi-val">${actives.length}</span>
-            <span class="kpi-note">${standbys.length ? `<button type="button" class="kpi-link" data-action="open-standby">${standbys.length} standby · view ▸</button>` : 'All models active'}</span>
+        <section class="needs-you" aria-label="Needs your attention">
+          <div class="needs-head">
+            <span class="pane-title">Needs you${needsItems.length ? ` (${needsItems.length})` : ''}</span>
+            <span class="pane-legend">${offline ? 'OFFLINE SNAPSHOT' : esc(`UPDATED ${fmtTs(STATUS?.collector_last_run || DATA.generated_at)}`)}</span>
           </div>
-          <div class="kpi-tile">
-            <span class="kpi-lbl">Benchmarked</span>
-            <span class="kpi-val ${totalBenchmarkedBranches() > 0 ? 'warn' : ''}">${totalBenchmarkedBranches()}</span>
-            <span class="kpi-note">Measured experiments</span>
-          </div>
-          <div class="kpi-tile">
-            <span class="kpi-lbl">Untested ideas</span>
-            <span class="kpi-val">${totalUntestedRunnable()}</span>
-            <span class="kpi-note">${DATA.counts?.queued || 0} total queued</span>
-          </div>
-          <div class="kpi-tile">
-            <span class="kpi-lbl">Rejected</span>
-            <span class="kpi-val">${DATA.counts?.pruned || 0}</span>
-            <span class="kpi-note">Preserved in lineage</span>
-          </div>
-          <div class="kpi-tile">
-            <span class="kpi-lbl">Run receipts</span>
-            <span class="kpi-val">${runList.length}</span>
-            <span class="kpi-note">${importedRuns} imported · ${customRuns} custom</span>
-          </div>
-          <div class="kpi-tile">
-            <span class="kpi-lbl">Watchlist sources</span>
-            <span class="kpi-val ${offline ? '' : hLvl === 'ok' ? '' : hLvl === 'warning' ? 'warn' : 'danger'}">${statusError ? 'ERR' : offline ? `${totSrc} cfg` : `${okCnt}/${totSrc}`}</span>
-            <span class="kpi-note">${offline ? 'Offline snapshot' : esc(fmtTs(STATUS?.collector_last_run))}</span>
-          </div>
+          ${needsItems.length ? `
+            <div class="needs-list">
+              ${needsItems.map((it) => it.action ? `
+                <button type="button" class="needs-row ${esc(it.tone)}" data-action="${esc(it.action)}" ${it.attrs}>
+                  <span class="needs-tag ${esc(it.tone)}">${esc(it.tag)}</span>
+                  <span class="needs-text">${esc(it.text)}</span>
+                  <span class="needs-cta">${esc(it.cta)}</span>
+                </button>
+              ` : `
+                <div class="needs-row static ${esc(it.tone)}">
+                  <span class="needs-tag ${esc(it.tone)}">${esc(it.tag)}</span>
+                  <span class="needs-text">${esc(it.text)}</span>
+                  <span class="needs-note">${esc(it.cta)}</span>
+                </div>
+              `).join('')}
+            </div>
+          ` : `
+            <div class="needs-all-clear">● All clear · No open decisions, no config drift, and nothing waiting in the Inbox.</div>
+          `}
         </section>
 
-        <div class="ov-split">
+        <div class="ov-split ${allCandidates.length ? '' : 'single'}">
           <section class="ov-col">
             <div class="pane-head">
               <span class="pane-title">Active Models (${actives.length})</span>
-              <span class="pane-legend">CLICK TO OPEN LINEAGE</span>
+              ${standbys.length
+                ? `<button type="button" class="kpi-link" data-action="open-standby">${standbys.length} standby · view ▸</button>`
+                : '<span class="pane-legend">CLICK TO OPEN LINEAGE</span>'}
             </div>
             <div class="active-cards">
               ${actives.map((f) => {
                 const previewKeys = (f.overview_keys || ['base', 'quant', 'build', 'context']).slice(0, 4);
                 const rCnt = (f.branches || []).filter((b) => b.state === 'queued').length;
                 const tCnt = (f.branches || []).filter((b) => b.state === 'testing').length;
+                const sCnt = (f.branches || []).filter((b) => b.state === 'settled').length;
                 const pCnt = (f.branches || []).filter((b) => b.state === 'pruned').length;
+                const drift = liveStepOf(f) ? liveDriftBadge(f) : null;
+                const footParts = [
+                  `${(f.steps || []).length} kept`,
+                  tCnt ? `${tCnt} open` : null,
+                  sCnt ? `${sCnt} settled` : null,
+                  rCnt ? `${rCnt} untested` : null,
+                  pCnt ? `${pCnt} rejected` : null,
+                ].filter(Boolean).join(' · ');
                 return `
                   <button type="button" class="active-card" data-action="choose" data-id="${esc(f.id)}">
                     <div class="active-card-top">
                       <h3>${esc(f.name)}</h3>
-                      <span class="active-card-role">${f.host_role === 'laptop' ? (DATA.rig?.workstation ? 'COMPANION' : 'LAPTOP') : 'WORKSTATION'}</span>
+                      <span class="active-card-badges">
+                        ${drift ? `<span class="tnode-drift ${esc(drift.cls)}" title="${esc(drift.title)}">${esc(drift.text)}</span>` : ''}
+                        <span class="active-card-role">${f.host_role === 'laptop' ? (DATA.rig?.workstation ? 'COMPANION' : 'LAPTOP') : 'WORKSTATION'}</span>
+                      </span>
                     </div>
                     ${(f.hf_lineage || []).length ? `
                       <div class="ov-hf-chain">HF: ${f.hf_lineage.map((h) => esc(h.repo_id)).join(' <span>→</span> ')}</div>
@@ -1902,7 +2576,7 @@
                       `).join('')}
                     </div>
                     <div class="active-card-foot">
-                      <span>${(f.steps || []).length} kept · ${tCnt} benchmarked · ${rCnt} untested · ${pCnt} rejected</span>
+                      <span>${esc(footParts)}</span>
                       <span class="cta">OPEN LINEAGE →</span>
                     </div>
                   </button>
@@ -1911,31 +2585,33 @@
             </div>
           </section>
 
-          <section class="ov-col">
-            <div class="pane-head">
-              <span class="pane-title">Experiments &amp; ideas (${allCandidates.length})</span>
-              <span class="pane-legend">BENCHMARKED FIRST</span>
-            </div>
-            <div class="queue-list">
-              ${allCandidates.length ? allCandidates.map(({ fam, br }) => {
-                const meta = branchStatusMeta(br);
-                return `
-                  <button type="button" class="queue-card ${meta.tagCls}" data-action="jump-node" data-family="${esc(fam.id)}" data-kind="branch" data-id="${esc(br.id)}">
-                    <div class="queue-card-top">
-                      <span>${esc(fam.name)} · ${esc(knobLabel(br.key))}</span>
-                      <span class="tnode-tag ${meta.tagCls}">${meta.tagText}</span>
-                    </div>
-                    <div class="queue-card-title">${esc(br.title)}</div>
-                    <div class="queue-card-meta">${esc(br.old || '-')} → ${esc(br.new || '-')}</div>
-                    <div class="active-card-foot">
-                      <span>${esc(br.block ? `Blocked: ${br.block}` : br.wall_s != null ? `Measured: ${br.wall_s} s` : br.stage || 'Not benchmarked yet')}</span>
-                      <span class="cta">INSPECT →</span>
-                    </div>
-                  </button>
-                `;
-              }).join('') : '<p class="insp-prose">No open experiments.</p>'}
-            </div>
-          </section>
+          ${allCandidates.length ? `
+            <section class="ov-col">
+              <div class="pane-head">
+                <span class="pane-title">Open experiments (${allCandidates.length})</span>
+                <span class="pane-legend">DECISIONS FIRST</span>
+              </div>
+              <div class="queue-list">
+                ${allCandidates.map(({ fam, br }) => {
+                  const meta = branchStatusMeta(br);
+                  return `
+                    <button type="button" class="queue-card ${meta.tagCls}" data-action="jump-node" data-family="${esc(fam.id)}" data-kind="branch" data-id="${esc(br.id)}">
+                      <div class="queue-card-top">
+                        <span>${esc(fam.short_name || fam.name)} · ${esc(knobLabel(br.key))}</span>
+                        <span class="tnode-tag ${meta.tagCls}">${meta.tagText}</span>
+                      </div>
+                      <div class="queue-card-title">${esc(br.title)}</div>
+                      <div class="queue-card-meta">${esc(br.old || '-')} → ${esc(br.new || '-')}</div>
+                      <div class="active-card-foot">
+                        <span>${esc(br.block ? `Blocked: ${br.block}` : br.wall_s != null ? `Measured: ${br.wall_s} s` : br.stage || 'Not benchmarked yet')}</span>
+                        <span class="cta">INSPECT →</span>
+                      </div>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </section>
+          ` : ''}
         </div>
       </div>
     `;
@@ -2031,57 +2707,44 @@
     `;
   }
 
-  function renderBenchmarksModal() {
+  function renderBenchmarksTabBody() {
     return `
-      <div class="modal-back" data-action="close-backdrop">
-        <section class="modal" role="dialog" aria-modal="true" aria-label="Recommended benchmarks and receipts guide">
-          <div class="modal-head">
-            <h2>Recommended Benchmarks &amp; Receipts</h2>
-            <button type="button" class="btn" data-action="close-modal">Close ×</button>
-          </div>
-          <div class="modal-sub">
-            Azimuth records receipts rather than running evals itself · Match the test to the knob you changed · Import outputs into immutable runs/ receipts with azimuth import.
-          </div>
-          <div class="modal-body">
-            <div class="bench-grid">
-              ${BENCHMARK_GUIDE.map((item) => `
-                <article class="bench-card">
-                  <div class="bench-card-head">
-                    <div>
-                      <h3>${esc(item.title)}</h3>
-                      <div class="bench-knobs">${esc(item.knobs)}</div>
-                    </div>
-                    <span class="src-badge ${esc(item.badge)}">${esc(item.badgeLabel)}</span>
-                  </div>
-                  <div class="bench-tool">${esc(item.tool)}</div>
-                  <p class="bench-desc">${esc(item.desc)}</p>
-                  <code class="bench-cmd">${esc(item.cmd)}</code>
-                  <div class="bench-links">
-                    ${item.links.map((lk) => `
-                      <a class="bench-link" href="${esc(lk.url)}" target="_blank" rel="noopener noreferrer">${esc(lk.label)} ↗</a>
-                    `).join('')}
-                  </div>
-                </article>
+      <div class="bench-grid">
+        ${BENCHMARK_GUIDE.map((item) => `
+          <article class="bench-card">
+            <div class="bench-card-head">
+              <div>
+                <h3>${esc(item.title)}</h3>
+                <div class="bench-knobs">${esc(item.knobs)}</div>
+              </div>
+              <span class="src-badge ${esc(item.badge)}">${esc(item.badgeLabel)}</span>
+            </div>
+            <div class="bench-tool">${esc(item.tool)}</div>
+            <p class="bench-desc">${esc(item.desc)}</p>
+            <code class="bench-cmd">${esc(item.cmd)}</code>
+            <div class="bench-links">
+              ${item.links.map((lk) => `
+                <a class="bench-link" href="${esc(lk.url)}" target="_blank" rel="noopener noreferrer">${esc(lk.label)} ↗</a>
               `).join('')}
             </div>
+          </article>
+        `).join('')}
+      </div>
 
-            <div class="bench-traps">
-              <h3>Skip These Traps</h3>
-              <div class="bench-trap-grid">
-                ${BENCHMARK_TRAPS.map(([name, reason]) => `
-                  <div class="bench-trap-item">
-                    <strong>× ${esc(name)}</strong>
-                    <span>${esc(reason)}</span>
-                  </div>
-                `).join('')}
-              </div>
+      <div class="bench-traps">
+        <h3>Skip These Traps</h3>
+        <div class="bench-trap-grid">
+          ${BENCHMARK_TRAPS.map(([name, reason]) => `
+            <div class="bench-trap-item">
+              <strong>× ${esc(name)}</strong>
+              <span>${esc(reason)}</span>
             </div>
+          `).join('')}
+        </div>
+      </div>
 
-            <div class="bench-footnote">
-              Receipt rule: imported runs are hashed and stored under <code>runs/&lt;run-id&gt;.json</code>. Before/after deltas only appear when suite, task, context length, sample count, and rig match; differences inside error bars are marked <code>within noise</code>.
-            </div>
-          </div>
-        </section>
+      <div class="bench-footnote">
+        Receipt rule: imported runs are hashed and stored under <code>runs/&lt;run-id&gt;.json</code>. Before/after deltas only appear when suite, task, context length, sample count, and rig match; differences inside error bars are marked <code>within noise</code>.
       </div>
     `;
   }
@@ -2116,6 +2779,112 @@
     return { label: (k || 'item').toUpperCase(), cls: 'other' };
   }
 
+  const REJECT_STOPWORDS = new Set([
+    'basalt', 'qwen', 'qwen4', 'muse', 'glimmer', 'inkling', 'model', 'models', 'pack', 'packs',
+    'quant', 'quants', 'quantize', 'lora', 'loras', 'adapter', 'adapters', 'main', 'clean', 'upstream',
+    'stock', 'local', 'build', 'builds', 'test', 'tests', 'tested', 'smoke', 'shootout', 'agent',
+    'agentic', 'coding', 'coder', 'tuned', 'runtime', 'peft', 'dense', 'attn', 'attention', 'draft',
+    'drafter', 'dflash', 'dflash2', 'gguf', 'int8', 'fp16', 'bf16', 'fp8', 'fp4', 'ctx', 'max', 'min',
+    'none', 'auto', 'high', 'low', 'spec', 'step', 'arm', 'run', 'runs', 'sweep', 'bench', 'eval',
+    'distill', 'distilled', 'abliterated', 'uncensored', 'unbound', 'plain', 'base', 'chat', 'template',
+    'weights', 'merge', 'merged', 'fix', 'add', 'update', 'support', 'faster', 'speed', 'decode',
+    'prefill', 'cache', 'memory', 'vram', 'ram', 'gpu', 'cuda', 'sm120a', 'llama', 'cpp', 'llama.cpp',
+    'master', 'dev', 'feat', 'refactor', 'wip', 'with', 'from', 'that', 'this', 'only', 'after',
+    'into', 'over', 'under', 'zero', 'spill', 'spilled', 'audited', 'pruned', 'rejected', 'mini',
+    'nano', 'next', 'flash', 'stq', 'nvfp4', 'mxfp8', 'mxfp4', 'exl3', 'swe26', 'kiln', 'pr', 'sft',
+    'dpo', 'cu', 'a100', 'windows', 'linux', 'macos', 'python', 'assistant', 'resident', 'native',
+    'narrow', 'single', 'pass', 'computing', 'efficient', 'think', 'thinking', 'reasoning', 'effort',
+    'token', 'tokens', 'embd', 'double', 'prebuilt', 'unpatched', 'hybrid', 'spliced', 'standby',
+    'docs', 'core', 'tests', 'community', 'official', 'merged', 'open', 'closed', 'release', 'version',
+  ]);
+
+  function isGenericQuantOrVersion(tok) {
+    return /^(?:q\d[_a-z0-9]*|iq\d[_a-z0-9]*|fp\d+|bf\d+|int\d+|sm_?\d+[a-z]?|rtx\d+|v\d+(?:\.\d+)*|\d+(?:\.\d+)?(?:bpw|mib|gib|gb|mb|ms|s|k|b|a\d+b)?)$/.test(tok);
+  }
+
+  function extractDistinctTokens(raw) {
+    const tokens = new Set();
+    const parts = String(raw || '').toLowerCase().match(/[a-z0-9][a-z0-9._-]{2,}/g) || [];
+    for (const p of parts) {
+      const clean = p.replace(/^[-._]+|[-._]+$/g, '');
+      if (clean.length < 3) continue;
+      if (isGenericQuantOrVersion(clean) || REJECT_STOPWORDS.has(clean)) continue;
+      tokens.add(clean);
+      for (const sub of clean.split(/[-_./]+/)) {
+        if (sub.length >= 4 && !REJECT_STOPWORDS.has(sub) && !isGenericQuantOrVersion(sub) && !/^\d+$/.test(sub)) {
+          tokens.add(sub);
+        }
+      }
+    }
+    return tokens;
+  }
+
+  function liveBaselineTokens() {
+    const out = new Set();
+    for (const fam of DATA?.families || []) {
+      const live = liveStepOf(fam);
+      if (!live) continue;
+      const cfgVals = Object.values(live.effective_config || fam.values || {}).join(' ');
+      for (const t of extractDistinctTokens(`${fam.name} ${live.title} ${cfgVals}`)) {
+        out.add(t);
+      }
+    }
+    return out;
+  }
+
+  function findRejectedMatchesForInbox(it) {
+    const families = DATA?.families || [];
+    if (!families.length || !it) return [];
+    const itemTitle = String(it.title || '');
+    const itemUrl = String(it.url || '');
+    const itemRepo = String(it.id || '').startsWith('hf_model:') ? String(it.id).slice('hf_model:'.length).toLowerCase() : '';
+    const itemPRs = new Set();
+    for (const m of `${itemTitle} ${itemUrl}`.matchAll(/(?:#|\/pull\/)(\d{4,6})\b/g)) {
+      itemPRs.add(m[1]);
+    }
+    // Strip leading "owner/repo #1234 [state]:" prefix before extracting title tokens so repo names never cause false hits.
+    const cleanItemTitle = itemTitle
+      .replace(/^[a-z0-9._-]+\/[a-z0-9._-]+\s+(?:#\d+\s+\[[^\]]+\]:\s*)?/i, '')
+      .trim() || itemTitle;
+    const itemTokens = extractDistinctTokens(cleanItemTitle);
+    const liveTokens = liveBaselineTokens();
+    const hits = [];
+
+    for (const fam of families) {
+      for (const br of fam.branches || []) {
+        if (br.state !== 'pruned') continue;
+        const brRepo = String(br.hf_repo || '').toLowerCase();
+        if (brRepo && itemRepo && brRepo === itemRepo) {
+          hits.push({ score: 100, famId: fam.id, famShort: fam.short_name || fam.name, branchId: br.id, branchTitle: br.title });
+          continue;
+        }
+        // Exact PR number cited in rejected branch title or knob value
+        let prHit = false;
+        if (itemPRs.size) {
+          for (const m of `${br.title || ''} ${br.new || ''}`.matchAll(/#(\d{4,6})\b/g)) {
+            if (itemPRs.has(m[1])) {
+              prHit = true;
+              break;
+            }
+          }
+        }
+        if (prHit) {
+          hits.push({ score: 90, famId: fam.id, famShort: fam.short_name || fam.name, branchId: br.id, branchTitle: br.title });
+          continue;
+        }
+        // Match only novel rejected identifiers from br.title (never live baseline terms or prose in br.new).
+        const brTokens = [...extractDistinctTokens(br.title)].filter((t) => !liveTokens.has(t));
+        const shared = brTokens.filter((tok) => itemTokens.has(tok));
+        const hasSpecificId = shared.some((t) => (/[a-z]/.test(t) && /\d/.test(t)) || t.includes('-'));
+        if (shared.length >= 2 || (shared.length === 1 && hasSpecificId)) {
+          hits.push({ score: shared.length * 10 + (hasSpecificId ? 5 : 0), famId: fam.id, famShort: fam.short_name || fam.name, branchId: br.id, branchTitle: br.title });
+        }
+      }
+    }
+    hits.sort((a, b) => b.score - a.score);
+    return hits.slice(0, 2);
+  }
+
   function renderInboxItem(it) {
     const href = safeHttpsUrl(it.url);
     const titleHtml = href
@@ -2126,6 +2895,7 @@
     const summary = String(it.summary || '').trim();
     const km = inboxKindMeta(it.kind);
     const bucket = inboxItemBucket(it);
+    const rejectedHits = findRejectedMatchesForInbox(it);
     return `
       <div class="inbox-item ${bucket}">
         <div class="inbox-item-top">
@@ -2137,6 +2907,17 @@
         </div>
         ${it.live_model || it.reason ? `
           <p class="inbox-reason">${it.live_model ? `<b>Your live ${esc(it.live_model)} comes from this repo.</b> ` : ''}${esc(it.reason || '')}</p>
+        ` : ''}
+        ${rejectedHits.length ? `
+          <div class="inbox-rejected-matches">
+            ${rejectedHits.map((m) => `
+              <button type="button" class="inbox-rejected-flag" data-action="jump-node" data-family="${esc(m.famId)}" data-kind="branch" data-id="${esc(m.branchId)}" title="Open rejected experiment receipt">
+                <span>× Rejected before</span>
+                <strong>${esc(m.famShort)} · ${esc(m.branchTitle)}</strong>
+                <span class="cta">→</span>
+              </button>
+            `).join('')}
+          </div>
         ` : ''}
         ${hits.length ? `
           <div class="inbox-hits">
@@ -2462,21 +3243,27 @@
       : `COMPILED ${fmtTs(DATA.generated_at)}`;
     const alarm = activeAlarmState(fam);
     const barCls = alarm ? (alarm.level === 'danger' ? 'impact-danger' : 'impact-warn') : '';
-    const driftLabel = driftCheckActive() ? `${DATA.counts?.config_drifts || 0} DRIFT` : 'DRIFT CHECK OFF';
+    const driftLabel = driftCheckActive() ? `${DATA.counts?.config_drifts || 0} DRIFT` : 'DRIFT NOT CHECKED';
     const verStr = DATA.version && DATA.version !== 'dev' ? ` ${DATA.version}` : '';
+    const openCnt = totalBenchmarkedBranches();
+    const queuedCnt = DATA.counts?.queued || 0;
+    const statusParts = [
+      `${DATA.counts?.live || 0} LIVE`,
+      openCnt ? `${openCnt} OPEN` : null,
+      queuedCnt ? `${queuedCnt} UNTESTED` : null,
+      driftLabel,
+    ].filter(Boolean).join(' · ');
     return `
       <footer class="status ${barCls}" role="status">
         <span class="status-brand">■ AZIMUTH${esc(verStr)}</span>
         <span class="sep">│</span>
         <span class="status-prov">${esc(prov)}</span>
         <span class="sep status-prov">│</span>
-        <span>${DATA.counts?.live || 0} LIVE · ${totalBenchmarkedBranches()} BENCHMARKED · ${DATA.counts?.queued || 0} UNTESTED · ${driftLabel}</span>
+        <span>${statusParts}</span>
         <span class="status-right">
           <span class="status-motto">EVERYTHING IS A HYPOTHESIS.</span>
           <a class="status-btn" href="https://github.com/mattmartinez/azimuth" target="_blank" rel="noopener noreferrer">GITHUB ↗</a>
-          <button type="button" class="status-btn status-bench-btn" data-action="open-benchmarks" title="Recommended benchmarks &amp; receipts guide (B)">BENCHMARKS</button>
-          <button type="button" class="status-btn" data-action="open-shortcuts" title="Keyboard shortcuts (?)">KEYS ?</button>
-          <button type="button" class="status-btn" data-action="open-health">HEALTH</button>
+          <button type="button" class="status-btn" data-action="open-help" title="Keyboard shortcuts and benchmark receipts guide (?)">HELP ?</button>
         </span>
       </footer>
     `;
@@ -2858,6 +3645,19 @@
     return `${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
   }
 
+  function fitMonoLabel(text, maxPx, fontSize = 12) {
+    const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const maxChars = Math.max(4, Math.floor(maxPx / (fontSize * 0.605)));
+    if (clean.length <= maxChars) return clean;
+    const paren = clean.match(/(\s*\([^()]{3,16}\))$/);
+    if (paren && paren[1].length + 5 < maxChars) {
+      const keepHead = Math.max(3, maxChars - paren[1].length - 1);
+      return `${clean.slice(0, keepHead).trimEnd()}…${paren[1]}`;
+    }
+    return `${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  }
+
   function wrapMonoLines(text, maxPx, fontSize, maxLines) {
     const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
     if (!clean) return [];
@@ -2962,7 +3762,15 @@
     const pct = val.match(/([+-]?\d+(?:\.\d+)?)\s*%/);
     if (pct) {
       const num = Number(pct[1]);
-      return { text: `${pct[1]}%`, num: Number.isFinite(num) ? num : null, direction: dir, secNum: null };
+      const isSignedDelta = /^[+-]/.test(pct[1]);
+      return {
+        text: `${pct[1]}%`,
+        num: Number.isFinite(num) ? num : null,
+        direction: dir,
+        secNum: null,
+        hasExplicitDelta: isSignedDelta,
+        isSignedDelta,
+      };
     }
 
     // 5. Duration (seconds / ms)
@@ -3089,6 +3897,8 @@
         num: parsed.num,
         direction: parsed.direction,
         secNum: parsed.secNum,
+        hasExplicitDelta: Boolean(parsed.hasExplicitDelta),
+        isSignedDelta: Boolean(parsed.isSignedDelta),
         priority: isSecondary ? 62 : (isPrimary ? 82 : 74),
       };
     }
@@ -3115,6 +3925,7 @@
     if (isLive) return 'Current live config';
     if (isBaseline) return 'Initial baseline';
     if (node.state === 'pruned') return 'Pruned after local test';
+    if (node.state === 'settled') return 'Settled reference';
     return 'Earlier kept step';
   }
 
@@ -3785,6 +4596,7 @@
           count: valsForCol.length,
           baseKey: baseRow?.key || null,
           baseNum: baseRow?.cells?.[col.id]?.num ?? null,
+          isSignedDelta: rowsToDraw.some((r) => Boolean(r.cells?.[col.id]?.isSignedDelta)),
         };
       });
 
@@ -3804,7 +4616,7 @@
         // Col 0: Build name + optional LIVE / R01 badge
         const rowTag = row.isLive ? 'LIVE' : (row.isBaseline ? 'R01' : '');
         const maxLabelW = rowTag ? cols[0] - 64 : cols[0] - 24;
-        const labelStr = fitMonoText(safeStr(row.label), maxLabelW, 12);
+        const labelStr = fitMonoLabel(safeStr(row.label), maxLabelW, 12);
         inner.push(`<text x="${colX[0] + 12}" y="${ty}" fill="#f3ede4" font-family="${CARD_MONO_FONT}" font-size="12" font-weight="${row.isLive ? '700' : '600'}">${svgEsc(labelStr)}</text>`);
         if (rowTag) {
           const pillW = rowTag === 'LIVE' ? 38 : 32;
@@ -3825,7 +4637,7 @@
           }
 
           let displayText = cell.text;
-          if (!cell.hasExplicitDelta && st.baseNum != null && st.baseNum > 0 && row.key !== st.baseKey && cell.num != null && Number.isFinite(cell.num)) {
+          if (!cell.hasExplicitDelta && !cell.isSignedDelta && !st.isSignedDelta && st.baseNum != null && st.baseNum > 0 && row.key !== st.baseKey && cell.num != null && Number.isFinite(cell.num)) {
             const pct = ((cell.num - st.baseNum) / st.baseNum) * 100;
             if (Math.abs(pct) >= 1.0 && Math.abs(pct) < 999) {
               const pStr = `${pct > 0 ? '+' : ''}${Math.abs(pct) >= 10 ? Math.round(pct) : pct.toFixed(1)}%`;
@@ -4077,7 +4889,7 @@
             <div class="export-row-item ${r.isLive ? 'is-live' : ''} ${r.included ? '' : 'is-dim'}">
               <label class="export-row-check">
                 <input type="checkbox" data-card-row-toggle="${idx}" ${r.included ? 'checked' : ''}>
-                <span class="export-row-badge ${r.isLive ? 'live' : r.state === 'pruned' ? 'pruned' : 'sup'}">${esc(r.isLive ? 'LIVE' : r.state === 'pruned' ? 'PRUNED' : 'KEPT')}</span>
+                <span class="export-row-badge ${r.isLive ? 'live' : r.state === 'pruned' ? 'pruned' : 'sup'}">${esc(r.isLive ? 'LIVE' : r.state === 'pruned' ? 'PRUNED' : r.state === 'settled' ? 'SETTLED' : 'KEPT')}</span>
               </label>
               <input type="text" class="export-input export-row-label" data-card-row-field="label" data-card-row-idx="${idx}" value="${esc(r.label)}" aria-label="Build name">
               <input type="text" class="export-input export-row-outcome" data-card-row-field="outcome" data-card-row-idx="${idx}" value="${esc(r.outcome)}" aria-label="Outcome note">
@@ -4215,38 +5027,295 @@
     `;
   }
 
-  function renderShortcutsModal() {
+  function buildSearchIndex() {
+    const entries = [];
+    const runsById = DATA?.runs || {};
+    for (const fam of DATA?.families || []) {
+      const fShort = fam.short_name || fam.name;
+      (fam.steps || []).forEach((s, idx) => {
+        const rNum = `R${String(idx + 1).padStart(2, '0')}`;
+        const chgText = Object.entries(s.changes || {}).map(([k, [o, n]]) => `${k} ${knobLabel(k)} ${o} ${n}`).join(' ');
+        const runText = (s.run_ids || []).map((rid) => {
+          const r = runsById[rid];
+          return r ? `${rid} ${r.suite} ${r.subject?.engine || ''} ${r.subject?.model || ''}` : rid;
+        }).join(' ');
+        const metText = (s.metrics || []).map((m) => m.join(' ')).join(' ');
+        const tag = s.state === 'live' ? 'LIVE' : s.state === 'testing' ? 'TESTING' : s.state === 'planned' ? 'PLANNED' : 'KEPT';
+        const tagCls = s.state === 'live' ? 'live' : s.state === 'testing' ? 'benchmarked' : s.state === 'planned' ? 'untested' : '';
+        entries.push({
+          kind: 'step',
+          famId: fam.id,
+          famShort: fShort,
+          nodeId: s.id,
+          tag: `${rNum} ${tag}`,
+          tagCls,
+          title: s.title,
+          sub: findingLineOf(s.kept_reason) || Object.entries(s.changes || {}).map(([k, [, n]]) => `${knobLabel(k)}: ${n}`).slice(0, 2).join(' · ') || s.date || '',
+          why: s.why || '',
+          date: s.date || '',
+          priority: s.state === 'live' ? 3 : 2,
+          titleLow: `${fShort} ${rNum} ${s.title}`.toLowerCase(),
+          haystack: `${fam.name} ${fShort} ${fam.model_id || ''} ${rNum} ${s.id} ${s.title} ${s.date || ''} ${s.hf_repo || ''} ${s.kept_reason || ''} ${s.why || ''} ${chgText} ${metText} ${runText}`.toLowerCase(),
+        });
+      });
+      for (const b of fam.branches || []) {
+        const meta = branchStatusMeta(b);
+        const runText = (b.run_ids || []).map((rid) => {
+          const r = runsById[rid];
+          return r ? `${rid} ${r.suite} ${r.subject?.engine || ''} ${r.subject?.model || ''}` : rid;
+        }).join(' ');
+        const metText = (b.metrics || []).map((m) => m.join(' ')).join(' ');
+        entries.push({
+          kind: 'branch',
+          famId: fam.id,
+          famShort: fShort,
+          nodeId: b.id,
+          tag: meta.tagText,
+          tagCls: meta.tagCls,
+          title: b.title,
+          sub: `${knobLabel(b.key)}: ${b.old || '-'} → ${b.new || '-'}`,
+          why: b.why || b.block || '',
+          date: b.date || '',
+          priority: b.state === 'testing' ? 4 : b.state === 'pruned' ? 3 : 2,
+          titleLow: `${fShort} ${b.title} ${b.new || ''}`.toLowerCase(),
+          haystack: `${fam.name} ${fShort} ${b.id} ${b.state} ${b.title} ${b.key} ${knobLabel(b.key)} ${b.old || ''} ${b.new || ''} ${b.why || ''} ${b.block || ''} ${b.hf_repo || ''} ${b.date || ''} ${metText} ${runText}`.toLowerCase(),
+        });
+      }
+    }
+    for (const it of INTAKE?.items || []) {
+      entries.push({
+        kind: 'inbox',
+        tag: 'INBOX',
+        tagCls: 'accent',
+        title: it.title || it.id,
+        sub: it.reason || it.source_id || '',
+        why: it.summary || '',
+        url: safeHttpsUrl(it.url) || '',
+        priority: it.live_model ? 3 : 1,
+        titleLow: `${it.title || ''} ${it.id || ''}`.toLowerCase(),
+        haystack: `${it.id || ''} ${it.title || ''} ${it.source_id || ''} ${it.reason || ''} ${it.live_model || ''} ${it.summary || ''} ${(it.priority_hits || []).join(' ')}`.toLowerCase(),
+      });
+    }
+    for (const sb of INTAKE?.since_build || []) {
+      for (const m of sb.mentions || []) {
+        for (const c of m.commits || []) {
+          entries.push({
+            kind: 'commit',
+            tag: 'COMMIT',
+            tagCls: 'muted',
+            title: `${c.sha} ${c.title}`,
+            sub: `${sb.engine} since ${sb.build} · ${m.name}`,
+            why: '',
+            url: safeHttpsUrl(c.url) || '',
+            priority: 1,
+            titleLow: `${c.sha} ${c.title}`.toLowerCase(),
+            haystack: `${c.sha} ${c.title} ${sb.engine} ${sb.repo} ${sb.build} ${m.name} ${m.term}`.toLowerCase(),
+          });
+        }
+      }
+    }
+    return entries;
+  }
+
+  function searchSnippet(entry, tokens) {
+    if (!tokens.length || !entry.why) return '';
+    const whyLow = entry.why.toLowerCase();
+    const missInTitle = tokens.find((t) => !entry.titleLow.includes(t) && whyLow.includes(t));
+    if (!missInTitle) return '';
+    const idx = whyLow.indexOf(missInTitle);
+    const start = Math.max(0, idx - 36);
+    const end = Math.min(entry.why.length, idx + 84);
+    const frag = entry.why.slice(start, end).replace(/\s+/g, ' ').trim();
+    return `${start > 0 ? '…' : ''}${frag}${end < entry.why.length ? '…' : ''}`;
+  }
+
+  function filterSearchEntries(query) {
+    const all = buildSearchIndex();
+    const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) {
+      const defaults = all.filter((e) => (e.kind === 'branch' && (e.tagCls === 'benchmarked' || e.tagCls === 'pruned')) || (e.kind === 'step' && e.tagCls === 'live'));
+      defaults.sort((a, b) => b.priority - a.priority || (b.date || '').localeCompare(a.date || ''));
+      return { total: defaults.length, items: defaults.slice(0, 14), tokens };
+    }
+    const matched = [];
+    for (const e of all) {
+      if (!tokens.every((t) => e.haystack.includes(t))) continue;
+      const titleHits = tokens.filter((t) => e.titleLow.includes(t)).length;
+      matched.push({ entry: e, score: titleHits * 10 + e.priority });
+    }
+    matched.sort((a, b) => b.score - a.score || (b.entry.date || '').localeCompare(a.entry.date || ''));
+    return { total: matched.length, items: matched.slice(0, 40).map((m) => m.entry), tokens };
+  }
+
+  function renderSearchResultsHtml() {
+    const { total, items, tokens } = filterSearchEntries(searchQuery);
+    if (searchActiveIdx >= items.length) searchActiveIdx = Math.max(0, items.length - 1);
+    if (!items.length) {
+      return `<div class="search-empty">No matches for "${esc(searchQuery.trim())}" across steps, rejected experiments, knobs, SHAs, or Inbox.</div>`;
+    }
+    const heading = tokens.length
+      ? `${total} match${total === 1 ? '' : 'es'}${total > items.length ? ` (showing top ${items.length})` : ''}`
+      : 'Live steps, open decisions & recent rejections';
+    return `
+      <div class="search-count">${esc(heading)}</div>
+      <div class="search-list" role="listbox" aria-label="Search results">
+        ${items.map((e, idx) => {
+          const active = idx === searchActiveIdx;
+          const snip = searchSnippet(e, tokens);
+          const actionAttr = (e.kind === 'step' || e.kind === 'branch')
+            ? `data-action="jump-node" data-family="${esc(e.famId)}" data-kind="${esc(e.kind)}" data-id="${esc(e.nodeId)}"`
+            : e.kind === 'inbox'
+              ? 'data-action="open-inbox"'
+              : `data-action="open-external" data-url="${esc(e.url || '')}"`;
+          return `
+            <button type="button" class="search-row ${active ? 'active' : ''}" role="option" aria-selected="${active}" data-search-idx="${idx}" ${actionAttr}>
+              <div class="search-row-top">
+                <span class="tnode-tag ${esc(e.tagCls)}">${esc(e.tag)}</span>
+                <span class="search-row-fam">${esc(e.famShort || 'Upstream')}</span>
+                ${e.date ? `<span class="tnode-date">${esc(fmtShortDate(e.date))}</span>` : ''}
+              </div>
+              <div class="search-row-title">${esc(e.title)}</div>
+              ${e.sub ? `<div class="search-row-sub">${esc(e.sub)}</div>` : ''}
+              ${snip ? `<div class="search-row-snip">${esc(snip)}</div>` : ''}
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  function renderSearchModal() {
+    return `
+      <div class="modal-back" data-action="close-backdrop">
+        <section class="modal" role="dialog" aria-modal="true" aria-label="Search Azimuth">
+          <div class="modal-head">
+            <h2>Search</h2>
+            <button type="button" class="btn" data-action="close-modal">Close ×</button>
+          </div>
+          <div class="search-bar-wrap">
+            <input type="search" class="search-input" data-search-input value="${esc(searchQuery)}" placeholder="Search steps, rejected experiments, knobs, commit SHAs, Inbox..." autocomplete="off" spellcheck="false" aria-label="Search lineage and Inbox">
+            <span class="search-kbd-hint">↑ ↓ move · Enter open · Esc close</span>
+          </div>
+          <div class="modal-body search-body" id="search-results">
+            ${renderSearchResultsHtml()}
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  function moveTreeSelection(key) {
+    const fam = currentFamily();
+    if (!fam || viewMode !== 'family') return;
+    const steps = fam.steps || [];
+    const branches = fam.branches || [];
+    if (!steps.length) return;
+
+    const liveStep = liveStepOf(fam);
+    const byParent = new Map();
+    for (const s of steps) byParent.set(s.id, []);
+    for (const b of branches) {
+      const pid = (b.parent && byParent.has(b.parent)) ? b.parent : (liveStep ? liveStep.id : null);
+      if (pid) byParent.get(pid).push(b);
+    }
+    const fold = computeHistoryFold(fam, byParent);
+    const foldCount = fold.end - fold.start;
+    const historyExpanded = foldCount === 0
+      || expandedHistoryFamilies.has(fam.id)
+      || autoExpandedFamilies.has(fam.id)
+      || Boolean(activeSubsystem);
+    const visibleSteps = historyExpanded
+      ? steps
+      : [...steps.slice(0, fold.start), ...steps.slice(fold.end)];
+    if (!visibleSteps.length) return;
+
+    const cur = ensureSelection(fam);
+    let next = null;
+    if (cur.kind === 'step') {
+      const idx = visibleSteps.findIndex((s) => s.id === cur.id);
+      const curStep = idx >= 0 ? visibleSteps[idx] : visibleSteps[visibleSteps.length - 1];
+      if (key === 'ArrowDown' && idx >= 0 && idx < visibleSteps.length - 1) {
+        next = { kind: 'step', id: visibleSteps[idx + 1].id };
+      } else if (key === 'ArrowUp' && idx > 0) {
+        next = { kind: 'step', id: visibleSteps[idx - 1].id };
+      } else if (key === 'ArrowRight') {
+        const attached = byParent.get(curStep.id) || [];
+        if (attached.length) next = { kind: 'branch', id: attached[0].id };
+      }
+    } else if (cur.kind === 'branch') {
+      const br = branches.find((b) => b.id === cur.id);
+      const pid = (br?.parent && byParent.has(br.parent)) ? br.parent : (liveStep ? liveStep.id : null);
+      const siblings = pid ? (byParent.get(pid) || []) : [];
+      const bIdx = siblings.findIndex((b) => b.id === cur.id);
+      const pIdx = visibleSteps.findIndex((s) => s.id === pid);
+      if (key === 'ArrowLeft' && pid) {
+        next = { kind: 'step', id: pid };
+      } else if (key === 'ArrowDown') {
+        if (bIdx >= 0 && bIdx < siblings.length - 1) {
+          next = { kind: 'branch', id: siblings[bIdx + 1].id };
+        } else if (pIdx >= 0 && pIdx < visibleSteps.length - 1) {
+          next = { kind: 'step', id: visibleSteps[pIdx + 1].id };
+        }
+      } else if (key === 'ArrowUp') {
+        if (bIdx > 0) {
+          next = { kind: 'branch', id: siblings[bIdx - 1].id };
+        } else if (pid) {
+          next = { kind: 'step', id: pid };
+        }
+      }
+    }
+    if (!next || (next.kind === cur.kind && next.id === cur.id)) return;
+    selectedNode = next;
+    updateSelectionInPlace();
+    syncRouteHash();
+    const node = $('.lineage-tree .tnode[aria-pressed="true"]');
+    node?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function renderHelpModal(activeTab) {
+    const tab = activeTab === 'benchmarks' ? 'benchmarks' : 'shortcuts';
     const shortcuts = [
+      ['/', 'Search steps, rejected experiments, knobs, commit SHAs, and Inbox'],
+      ['↑  ↓', 'Move between visible steps or sibling branches in the tree'],
+      ['←  →', 'Jump between a kept step and its branches'],
       ['0', 'Jump to Overview'],
       ['1 – 9', 'Switch active model family by slot number'],
       ['E', 'Open Export modal (Telemetry Card PNG/SVG, Markdown, Recipe JSON)'],
       ['F', 'Open Full Spec configuration snapshot'],
       ['H', 'Expand or collapse earlier lineage history accordion'],
-      ['B', 'Open Recommended Benchmarks & Receipts guide'],
+      ['B', 'Open Benchmarks and receipts guide in Help'],
       ['I', 'Open Upstream Inbox (Releases & Models / PRs & Commits)'],
-      ['?', 'Show or hide this keyboard shortcuts overlay'],
+      ['?', 'Show or hide this Help dialog'],
       ['Esc', 'Blur active text field first, or close open modal / drawer'],
     ];
+    const subText = tab === 'benchmarks'
+      ? 'Azimuth records receipts rather than running evals itself · Match the test to the knob you changed · Import outputs into immutable runs/ receipts with azimuth import.'
+      : 'Shortcuts pause automatically while typing inside any input or select control.';
+    const bodyHtml = tab === 'benchmarks'
+      ? renderBenchmarksTabBody()
+      : `
+        <div class="shortcuts-list">
+          ${shortcuts.map(([key, desc]) => `
+            <div class="shortcut-row">
+              <kbd class="shortcut-key">${esc(key)}</kbd>
+              <span class="shortcut-desc">${esc(desc)}</span>
+            </div>
+          `).join('')}
+        </div>
+      `;
     return `
       <div class="modal-back" data-action="close-backdrop">
-        <section class="modal modal-compact" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+        <section class="modal ${tab === 'shortcuts' ? 'modal-compact' : ''}" role="dialog" aria-modal="true" aria-label="Help">
           <div class="modal-head">
-            <h2>Keyboard Shortcuts</h2>
+            <h2>Help</h2>
             <button type="button" class="btn" data-action="close-modal">Close ×</button>
           </div>
-          <div class="modal-sub">
-            Shortcuts pause automatically while typing inside any input or select control.
+          <div class="help-tabs" role="tablist" aria-label="Help sections">
+            <button type="button" class="help-tab ${tab === 'shortcuts' ? 'active' : ''}" role="tab" aria-selected="${tab === 'shortcuts'}" data-action="help-tab" data-tab="shortcuts">Keyboard shortcuts <span class="help-tab-key">?</span></button>
+            <button type="button" class="help-tab ${tab === 'benchmarks' ? 'active' : ''}" role="tab" aria-selected="${tab === 'benchmarks'}" data-action="help-tab" data-tab="benchmarks">Benchmarks &amp; receipts <span class="help-tab-key">B</span></button>
           </div>
-          <div class="modal-body">
-            <div class="shortcuts-list">
-              ${shortcuts.map(([key, desc]) => `
-                <div class="shortcut-row">
-                  <kbd class="shortcut-key">${esc(key)}</kbd>
-                  <span class="shortcut-desc">${esc(desc)}</span>
-                </div>
-              `).join('')}
-            </div>
-          </div>
+          <div class="modal-sub">${esc(subText)}</div>
+          <div class="modal-body">${bodyHtml}</div>
         </section>
       </div>
     `;
@@ -4267,14 +5336,20 @@
       el.innerHTML = renderHealthModal();
     } else if (openModal.kind === 'spec') {
       el.innerHTML = renderSpecModal(currentFamily(), openModal.stepId);
-    } else if (openModal.kind === 'benchmarks') {
-      el.innerHTML = renderBenchmarksModal();
+    } else if (openModal.kind === 'help') {
+      el.innerHTML = renderHelpModal(openModal.tab);
+    } else if (openModal.kind === 'search') {
+      el.innerHTML = renderSearchModal();
+      const inp = el.querySelector('[data-search-input]');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+      return;
     } else if (openModal.kind === 'inbox') {
       el.innerHTML = renderInboxModal();
     } else if (openModal.kind === 'export') {
       el.innerHTML = renderExportModal(currentFamily());
-    } else if (openModal.kind === 'shortcuts') {
-      el.innerHTML = renderShortcutsModal();
     }
     const closeBtn = el.querySelector('[data-action="close-modal"]');
     if (closeBtn) closeBtn.focus();
@@ -4437,9 +5512,61 @@
     ]);
   }
 
+  function treeSig(d) {
+    if (!d) return '';
+    return JSON.stringify([
+      d.generated_at || '',
+      d.snapshot?.commit || '',
+      Boolean(d.snapshot?.dirty),
+      d.counts?.config_drifts ?? 0,
+      d.counts?.live ?? 0,
+      d.counts?.pruned ?? 0,
+      (d.families || []).map((f) => [f.id, (f.steps || []).length, (f.branches || []).length, (f.config_drift || []).length]),
+    ]);
+  }
+
+  async function refreshTreeIfChanged() {
+    if (isOfflineSnapshot() || isDemoMode()) return false;
+    let res;
+    try {
+      res = await fetch('./api/tree.json', { cache: 'no-store' });
+    } catch {
+      return false;
+    }
+    if (!res.ok) return false;
+    let parsed;
+    try {
+      parsed = await res.json();
+    } catch {
+      return false;
+    }
+    if (parsed.schema_version !== EXPECTED_SCHEMA || !Array.isArray(parsed.families) || !Array.isArray(parsed.groups)) {
+      return false;
+    }
+    if (treeSig(parsed) === treeSig(DATA)) return false;
+    // Defer DOM re-render if the user is actively typing in an input inside a modal.
+    const activeTag = document.activeElement?.tagName;
+    if (openModal && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT')) {
+      return false;
+    }
+    DATA = parsed;
+    treeError = null;
+    if (focusId && !(DATA.families || []).some((f) => f.id === focusId)) {
+      const firstActive = activeFamilies()[0] || DATA.families[0];
+      focusId = firstActive ? firstActive.id : null;
+      selectedNode = null;
+    }
+    render({ preserveScroll: true });
+    return true;
+  }
+
   async function refreshLiveTelemetry() {
     const before = telemetrySig();
-    await fetchStatusAndIntake();
+    const [, treeUpdated] = await Promise.all([
+      fetchStatusAndIntake(),
+      refreshTreeIfChanged(),
+    ]);
+    if (treeUpdated) return;
     const after = telemetrySig();
     if (before === after) return;
 
@@ -4464,11 +5591,11 @@
       const firstSpan = railHealth.querySelector('span');
       if (firstSpan) firstSpan.textContent = `${hLvl === 'ok' ? '●' : '▲'} ${hText}`;
     }
-    const topHealth = $('.topbar [data-action="open-health"]');
-    if (topHealth) topHealth.classList.toggle('warn', hLvl !== 'ok');
 
     if (openModal && (openModal.kind === 'inbox' || openModal.kind === 'health')) {
       renderOverlay();
+    } else if (viewMode === 'overview' && !openModal) {
+      render({ preserveScroll: true });
     }
   }
 
@@ -4721,6 +5848,7 @@
       viewMode = 'family';
       focusId = btn.dataset.id;
       selectedNode = null;
+      compareMode = 'parent';
       activeSubsystem = null;
       autoExpandedFamilies.clear();
       openModal = null;
@@ -4728,6 +5856,16 @@
       mobileMenuOpen = false;
       render();
       syncRouteHash();
+    } else if (action === 'set-compare') {
+      compareMode = btn.dataset.mode === 'live' ? 'live' : 'parent';
+      const fam = currentFamily();
+      const insp = $('#inspector-pane');
+      if (fam && insp) {
+        const prevScroll = insp.scrollTop;
+        insp.innerHTML = renderInspectorInner(fam);
+        insp.scrollTop = prevScroll;
+        insp.querySelector(`[data-action="set-compare"][data-mode="${cssEsc(compareMode)}"]`)?.focus({ preventScroll: true });
+      }
     } else if (action === 'select-node') {
       const fromInspector = Boolean(btn.closest('.inspector'));
       selectedNode = { kind: btn.dataset.kind, id: btn.dataset.id };
@@ -4887,10 +6025,26 @@
           det.scrollIntoView({ block: 'nearest' });
         }
       }
-    } else if (action === 'open-shortcuts') {
+    } else if (action === 'open-search') {
       lastModalTrigger = btn;
-      openModal = { kind: 'shortcuts' };
+      searchActiveIdx = 0;
+      openModal = { kind: 'search' };
       renderOverlay();
+    } else if (action === 'open-external') {
+      const href = safeHttpsUrl(btn.dataset.url || '');
+      if (href) window.open(href, '_blank', 'noopener,noreferrer');
+      openModal = null;
+      renderOverlay();
+    } else if (action === 'open-help' || action === 'open-shortcuts') {
+      lastModalTrigger = btn;
+      openModal = { kind: 'help', tab: 'shortcuts' };
+      renderOverlay();
+    } else if (action === 'help-tab') {
+      const next = btn.dataset.tab === 'benchmarks' ? 'benchmarks' : 'shortcuts';
+      openModal = { kind: 'help', tab: next };
+      renderOverlay();
+      const tabEl = $(`#overlay .help-tab[data-tab="${cssEsc(next)}"]`);
+      if (tabEl) tabEl.focus();
     } else if (action === 'export-format') {
       const nextFmt = btn.dataset.format;
       exportFormat = nextFmt === 'recipe' ? 'recipe' : (nextFmt === 'markdown' ? 'markdown' : 'card');
@@ -5025,7 +6179,7 @@
       }
     } else if (action === 'open-benchmarks') {
       lastModalTrigger = btn;
-      openModal = { kind: 'benchmarks' };
+      openModal = { kind: 'help', tab: 'benchmarks' };
       renderOverlay();
     } else if (action === 'copy-inbox-text') {
       copyTextWithFeedback(btn, btn.dataset.text || '');
@@ -5050,6 +6204,13 @@
 
   document.addEventListener('input', (ev) => {
     const t = ev.target;
+    if (t && t.dataset?.searchInput !== undefined && openModal?.kind === 'search') {
+      searchQuery = t.value;
+      searchActiveIdx = 0;
+      const box = $('#search-results');
+      if (box) box.innerHTML = renderSearchResultsHtml();
+      return;
+    }
     if (!t || !cardDraft || openModal?.kind !== 'export' || exportFormat !== 'card') return;
     if (t.dataset?.cardField) {
       const key = t.dataset.cardField;
@@ -5153,6 +6314,38 @@
   document.addEventListener('keydown', (ev) => {
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const inEditable = Boolean(ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName));
+    if (openModal?.kind === 'search') {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        openModal = null;
+        renderOverlay();
+        return;
+      }
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        const rows = document.querySelectorAll('#search-results .search-row');
+        if (!rows.length) return;
+        searchActiveIdx = ev.key === 'ArrowDown'
+          ? (searchActiveIdx + 1) % rows.length
+          : (searchActiveIdx - 1 + rows.length) % rows.length;
+        rows.forEach((el, idx) => {
+          const on = idx === searchActiveIdx;
+          el.classList.toggle('active', on);
+          el.setAttribute('aria-selected', String(on));
+          if (on) el.scrollIntoView({ block: 'nearest' });
+        });
+        return;
+      }
+      if (ev.key === 'Enter') {
+        const activeRow = document.querySelector('#search-results .search-row.active');
+        if (activeRow) {
+          ev.preventDefault();
+          activeRow.click();
+        }
+        return;
+      }
+      return;
+    }
     if (ev.key === 'Escape') {
       if (inEditable) {
         ev.target.blur();
@@ -5169,18 +6362,36 @@
       }
     }
     if (inEditable) return;
+    if (ev.key === '/' && !openModal && DATA) {
+      ev.preventDefault();
+      lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      searchActiveIdx = 0;
+      openModal = { kind: 'search' };
+      renderOverlay();
+      return;
+    }
     if (ev.key === '?' && DATA) {
       ev.preventDefault();
-      if (openModal?.kind === 'shortcuts') {
+      if (openModal?.kind === 'help') {
         openModal = null;
       } else if (!openModal) {
         lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        openModal = { kind: 'shortcuts' };
+        openModal = { kind: 'help', tab: 'shortcuts' };
       }
       renderOverlay();
       return;
     }
+    if (ev.key === 'b' && DATA && openModal?.kind === 'help') {
+      openModal = { kind: 'help', tab: 'benchmarks' };
+      renderOverlay();
+      return;
+    }
     if (openModal || !DATA) return;
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.key) && viewMode === 'family') {
+      ev.preventDefault();
+      moveTreeSelection(ev.key);
+      return;
+    }
     if (ev.key === '0') {
       viewMode = 'overview';
       activeSubsystem = null;
@@ -5213,7 +6424,7 @@
       renderOverlay();
     } else if (ev.key === 'b') {
       lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      openModal = { kind: 'benchmarks' };
+      openModal = { kind: 'help', tab: 'benchmarks' };
       renderOverlay();
     } else if (ev.key === 'i') {
       lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -5245,6 +6456,12 @@
       if (res.scrollNode) scrollAndFlashSelectedNode();
     }
   });
+
+  setInterval(() => {
+    if (!document.hidden && DATA && !isOfflineSnapshot() && !isDemoMode()) {
+      refreshLiveTelemetry();
+    }
+  }, 15000);
 
   loadAll();
 })();

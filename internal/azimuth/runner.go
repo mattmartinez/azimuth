@@ -198,6 +198,9 @@ func RunCollector(opts CompileOptions) (int, *CompileResult, error) {
 	if tuneables == nil {
 		tuneables = map[string]any{}
 	}
+	if err := ValidateTuneables(tuneables); err != nil {
+		return publishDegraded(opts, err.Error(), nil, nil)
+	}
 
 	unlock, lockErr := LockState(opts.StatePath)
 	if lockErr != nil {

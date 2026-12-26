@@ -1330,6 +1330,7 @@ func resolveNodeRuns(
 			MismatchReasons: []string{},
 			Deltas:          []RunMetricDelta{},
 			Metrics:         rec.Metrics,
+			PerTask:         rec.PerTask,
 		}
 		if baseRec != nil {
 			res.BaselineRunID = strPtr(baseRec.RunID)
@@ -1337,6 +1338,9 @@ func resolveNodeRuns(
 			res.Comparable = comp
 			res.MismatchReasons = reasons
 			res.Deltas = deltas
+			if comp && len(baseRec.PerTask) > 0 {
+				res.BaselinePerTask = baseRec.PerTask
+			}
 		}
 		out = append(out, res)
 	}
@@ -1967,7 +1971,7 @@ func BuildTreeJSON(
 	}
 	sort.Strings(routerModels)
 
-	liveCount, activeCount, queuedCount, prunedCount, driftCount := 0, 0, 0, 0, 0
+	liveCount, activeCount, queuedCount, prunedCount, settledCount, driftCount := 0, 0, 0, 0, 0, 0
 	for _, f := range families {
 		for _, s := range f.Steps {
 			if s.State == "live" {
@@ -1979,10 +1983,13 @@ func BuildTreeJSON(
 			activeCount++
 		}
 		for _, b := range f.Branches {
-			if b.State == "queued" {
+			switch b.State {
+			case "queued":
 				queuedCount++
-			} else if b.State == "pruned" {
+			case "pruned":
 				prunedCount++
+			case "settled":
+				settledCount++
 			}
 		}
 		driftCount += len(f.ConfigDrift)
@@ -2007,6 +2014,7 @@ func BuildTreeJSON(
 			Live:         liveCount,
 			Queued:       queuedCount,
 			Pruned:       prunedCount,
+			Settled:      settledCount,
 			ConfigDrifts: driftCount,
 		},
 		Scorecard:  scorecard,

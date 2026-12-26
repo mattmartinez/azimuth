@@ -1889,3 +1889,100 @@ func TestBuildIntakeJSONPreservesReleasesUnderPRBurst(t *testing.T) {
 		t.Fatalf("expected older github_release rel-1 to be preserved despite 210 newer PRs")
 	}
 }
+
+func TestSettledBranchStateCompilesAndCounts(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "rig")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tuneables := `version: 1
+rig:
+  workstation:
+    name: workstation
+    gpu: "RTX 5070 Ti"
+    vram_gib: 16
+sources: {}
+`
+	lineage := `version: 1
+families:
+  - id: model-a
+    name: "Model A Full Name"
+    short_name: "Model A"
+    host_role: workstation
+    tier: active
+    desc: "Test model family"
+    summary: "Baseline summary"
+    base_config:
+      base: "Model A"
+      quant: "Q4"
+      kv: "int8"
+    steps:
+      - id: s1
+        title: "Baseline live"
+        state: live
+        date: "2026-12-20"
+        why: "Initial live build."
+    branches:
+      - id: b-ref
+        parent: s1
+        key: kv
+        title: "BF16 reference measurement"
+        state: settled
+        date: "2026-12-22"
+        old: "int8"
+        new: "bf16"
+        why: "Reference measurement confirmed int8 is lossless."
+      - id: b-rej
+        parent: s1
+        key: kv
+        title: "NVFP4 KV cache"
+        state: pruned
+        date: "2026-12-23"
+        old: "int8"
+        new: "nvfp4"
+        why: "Regressed quality."
+`
+	if err := os.WriteFile(filepath.Join(cfgDir, "tuneables.yaml"), []byte(tuneables), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "lineage.yaml"), []byte(lineage), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rc, res, err := azimuth.RunCollector(azimuth.CompileOptions{
+		ConfigDir:   cfgDir,
+		RepoRoot:    tmp,
+		StatePath:   filepath.Join(tmp, "state.json"),
+		OutDir:      filepath.Join(tmp, "api"),
+		Seed:        true,
+		SkipNetwork: true,
+		Strict:      true,
+	})
+	if err != nil || rc != 0 || res == nil || res.Tree == nil {
+		t.Fatalf("RunCollector strict with settled branch failed: rc=%d err=%v", rc, err)
+	}
+	if res.Tree.Counts.Settled != 1 || res.Tree.Counts.Pruned != 1 || res.Tree.Counts.Queued != 0 {
+		t.Fatalf("unexpected branch counts: %+v", res.Tree.Counts)
+	}
+	fam := res.Tree.Families[0]
+	if len(fam.Branches) != 2 || fam.Branches[0].State != "settled" {
+		t.Fatalf("expected first branch state=settled, got %+v", fam.Branches)
+	}
+	rawRecipe, err := azimuth.ExportFamily(azimuth.ExportOptions{
+		ConfigDir: cfgDir,
+		RepoRoot:  tmp,
+		FamilyID:  "model-a",
+		Format:    "recipe",
+	})
+	if err != nil {
+		t.Fatalf("ExportFamily recipe failed: %v", err)
+	}
+	var recipe azimuth.ExportRecipe
+	if err := json.Unmarshal([]byte(rawRecipe), &recipe); err != nil {
+		t.Fatalf("invalid recipe JSON: %v\n%s", err, rawRecipe)
+	}
+	if len(recipe.Rejected) != 1 || recipe.Rejected[0].ID != "b-rej" {
+		t.Fatalf("expected only pruned branch in ExportRecipe.Rejected, got %+v", recipe.Rejected)
+	}
+}

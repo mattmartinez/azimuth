@@ -404,8 +404,9 @@ func cmdServe(args []string) int {
 func cmdImport(args []string) int {
 	fsFlags := flag.NewFlagSet("import", flag.ContinueOnError)
 	configDir := fsFlags.String("config-dir", "", "Config directory containing lineage.yaml (writes into <config-dir>/runs/)")
-	format := fsFlags.String("format", "auto", "Input format: auto | llama-bench | kld | inspect | inference-ledger | canonical")
-	runName := fsFlags.String("run", "", "Optional run name selector for multi-run ledgers (e.g. inference-optimisation ledger.jsonl)")
+	format := fsFlags.String("format", "auto", "Input format: auto | llama-bench | kld | inspect | inference-ledger | kiln-run | swe26 | sregym | canonical")
+	runName := fsFlags.String("run", "", "Optional run name or glob selector for multi-run ledgers, swe26, or sregym JSONL")
+	runID := fsFlags.String("id", "", "Optional explicit run_id override for the written receipt")
 	rig := fsFlags.String("rig", "", "Optional hardware/rig label (e.g. 'RTX 5070 Ti' or 'Apple M5 Pro')")
 	model := fsFlags.String("model", "", "Optional model identifier override")
 	dataset := fsFlags.String("dataset", "", "Optional dataset/corpus name (useful for KLD logs)")
@@ -435,11 +436,6 @@ func cmdImport(args []string) int {
 		fmt.Fprintln(os.Stderr, "azimuth import: input file path is required (e.g. azimuth import results.json --config-dir my-rig)")
 		return 2
 	}
-	if len(positionals) > 1 {
-		fmt.Fprintf(os.Stderr, "azimuth import: expected 1 input file, got %d (%s)\n", len(positionals), strings.Join(positionals, ", "))
-		return 2
-	}
-	inputPath := positionals[0]
 
 	cfg := *configDir
 	if cfg == "" {
@@ -458,17 +454,19 @@ func cmdImport(args []string) int {
 	}
 
 	res, err := azimuth.ImportArtifact(azimuth.ImportOptions{
-		InputPath: inputPath,
-		ConfigDir: cfg,
-		Format:    *format,
-		RunName:   *runName,
-		Rig:       *rig,
-		Model:     *model,
-		Dataset:   *dataset,
-		Reference: *reference,
-		Context:   ctxPtr,
-		Command:   *command,
-		Force:     *force,
+		InputPath:  positionals[0],
+		InputPaths: positionals,
+		ConfigDir:  cfg,
+		Format:     *format,
+		RunName:    *runName,
+		RunID:      *runID,
+		Rig:        *rig,
+		Model:      *model,
+		Dataset:    *dataset,
+		Reference:  *reference,
+		Context:    ctxPtr,
+		Command:    *command,
+		Force:      *force,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "azimuth import: %v\n", err)
@@ -500,7 +498,7 @@ func needsImportValue(flagArg string) bool {
 		return false
 	}
 	switch strings.TrimLeft(flagArg, "-") {
-	case "config-dir", "format", "run", "rig", "model", "dataset", "reference", "ctx", "command":
+	case "config-dir", "format", "run", "id", "rig", "model", "dataset", "reference", "ctx", "command":
 		return true
 	default:
 		return false

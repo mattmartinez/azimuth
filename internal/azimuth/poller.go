@@ -1120,6 +1120,11 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 			row = nil // the source now watches something else, so start over
 			delete(st.Sources, job.id)
 		}
+		var includeRes, excludeRes []*regexp.Regexp
+		if !job.builtin && job.cfg != nil {
+			includeRes, _ = parseRegexList(job.cfg["include"], "include", job.id)
+			excludeRes, _ = parseRegexList(job.cfg["exclude"], "exclude", job.id)
+		}
 		var etag, prevLastOK, prevLastItem *string
 		prevFails := 0
 		if row != nil {
@@ -1160,6 +1165,13 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 				continue
 			}
 			repo, isModel := strings.CutPrefix(itemID, "hf_model:")
+			_, isLiveRepo := live.repos[repo]
+			if !job.builtin && !isLiveRepo && (len(includeRes) > 0 || len(excludeRes) > 0) {
+				filterText := item.Title + " " + itemID + " " + item.Summary
+				if !matchesSourceFilters(includeRes, excludeRes, filterText) {
+					continue
+				}
+			}
 
 			it := st.Items[itemID]
 			isNew := it == nil
@@ -1236,6 +1248,21 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 				}
 			}
 			it.PublishedAt = item.PublishedAt
+		}
+		if !job.builtin && (len(includeRes) > 0 || len(excludeRes) > 0) {
+			for _, it := range st.Items {
+				if it.Triaged || it.SourceID != job.id {
+					continue
+				}
+				if r, ok := strings.CutPrefix(it.ItemID, "hf_model:"); ok {
+					if _, isLiveRepo := live.repos[r]; isLiveRepo {
+						continue
+					}
+				}
+				if !matchesSourceFilters(includeRes, excludeRes, it.Title+" "+it.ItemID+" "+it.Summary) {
+					it.Triaged = true
+				}
+			}
 		}
 		if recheck {
 			newETag, latestItemTS = nil, prevLastItem // read the same rows again next time
@@ -1408,6 +1435,89 @@ func firstNonEmptyPtr(vals ...string) *string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
 			return strPtr(v)
+		}
+	}
+	return nil
+}
+
+func parseRegexList(raw any, fieldName, sourceID string) ([]*regexp.Regexp, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var patterns []string
+	switch v := raw.(type) {
+	case string:
+		if strings.TrimSpace(v) != "" {
+			patterns = []string{v}
+		}
+	case []any:
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, validationErr("tuneables.yaml source '%s' field '%s' must contain strings", sourceID, fieldName)
+			}
+			if strings.TrimSpace(s) != "" {
+				patterns = append(patterns, s)
+			}
+		}
+	default:
+		return nil, validationErr("tuneables.yaml source '%s' field '%s' must be a string or list of strings", sourceID, fieldName)
+	}
+	out := make([]*regexp.Regexp, 0, len(patterns))
+	for _, pat := range patterns {
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			return nil, validationErr("tuneables.yaml source '%s' invalid %s regex %q: %v", sourceID, fieldName, pat, err)
+		}
+		out = append(out, re)
+	}
+	return out, nil
+}
+
+func matchesSourceFilters(includeRes, excludeRes []*regexp.Regexp, text string) bool {
+	if len(includeRes) > 0 {
+		matched := false
+		for _, re := range includeRes {
+			if re.MatchString(text) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	for _, re := range excludeRes {
+		if re.MatchString(text) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateTuneables checks source filter regexes in tuneables.yaml before polling.
+func ValidateTuneables(tuneables map[string]any) error {
+	sources, _ := tuneables["sources"].(map[string]any)
+	if sources == nil {
+		return nil
+	}
+	for _, listKey := range []string{"github_tags", "github_releases", "github_prs", "hf_orgs", "hf_derivatives"} {
+		arr, _ := sources[listKey].([]any)
+		for idx, raw := range arr {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			id := asString(m["id"])
+			if id == "" {
+				id = fmt.Sprintf("%s[%d]", listKey, idx)
+			}
+			if _, err := parseRegexList(m["include"], "include", id); err != nil {
+				return err
+			}
+			if _, err := parseRegexList(m["exclude"], "exclude", id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

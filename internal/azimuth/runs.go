@@ -93,6 +93,22 @@ func DefaultSuites() []SuiteMeta {
 			URL:           "https://github.com/NVIDIA/RULER",
 		},
 		{
+			ID:            "swe26",
+			Label:         "swe26",
+			Category:      "capability",
+			PrimaryMetric: "solve_rate",
+			Direction:     "higher",
+			Description:   "Held-out multi-turn software engineering benchmark scored by test execution.",
+		},
+		{
+			ID:            "sregym",
+			Label:         "SREGym",
+			Category:      "capability",
+			PrimaryMetric: "mitigation_rate",
+			Direction:     "higher",
+			Description:   "Kubernetes incident mitigation benchmark scored by live fault recovery.",
+		},
+		{
 			ID:            "custom",
 			Label:         "Custom Benchmark",
 			Category:      "custom",
@@ -141,6 +157,7 @@ type RunConditions struct {
 	Temp         *float64          `json:"temp,omitempty"`
 	Seed         *int              `json:"seed,omitempty"`
 	SampleCount  *int              `json:"sample_count,omitempty"`
+	TaskSet      string            `json:"task_set,omitempty"`
 	Reference    string            `json:"reference,omitempty"`
 	Scorer       string            `json:"scorer,omitempty"`
 	Extra        map[string]string `json:"extra,omitempty"`
@@ -153,11 +170,25 @@ type RunArtifact struct {
 	Command  string `json:"command,omitempty"`
 }
 
+// TaskOutcome records pooled pass counts for one benchmark task or bug.
+type TaskOutcome struct {
+	Task   string `json:"task"`
+	Passed int    `json:"passed"`
+	Total  int    `json:"total"`
+}
+
 type RunMetric struct {
 	Key         string            `json:"key"`
 	Label       string            `json:"label"`
 	Value       float64           `json:"value"`
 	Stderr      *float64          `json:"stderr,omitempty"`
+	CILow       *float64          `json:"ci_low,omitempty"`
+	CIHigh      *float64          `json:"ci_high,omitempty"`
+	Passed      *int              `json:"passed,omitempty"`
+	Total       *int              `json:"total,omitempty"`
+	Seeds       []float64         `json:"seeds,omitempty"`
+	SeedOf      *int              `json:"seed_of,omitempty"`
+	SeedCount   *int              `json:"seed_count,omitempty"`
 	Unit        string            `json:"unit,omitempty"`
 	Direction   string            `json:"direction"` // "higher" | "lower"
 	SampleCount *int              `json:"sample_count,omitempty"`
@@ -183,22 +214,31 @@ type RunRecord struct {
 	Conditions    RunConditions `json:"conditions"`
 	Artifact      RunArtifact   `json:"artifact"`
 	Metrics       []RunMetric   `json:"metrics"`
+	PerTask       []TaskOutcome `json:"per_task,omitempty"`
 }
 
 // RunMetricDelta holds a verified apples-to-apples before/after comparison for one metric.
 type RunMetricDelta struct {
-	Key         string   `json:"key"`
-	Label       string   `json:"label"`
-	Unit        string   `json:"unit,omitempty"`
-	Direction   string   `json:"direction"`
-	Before      float64  `json:"before"`
-	BeforeSE    *float64 `json:"before_stderr,omitempty"`
-	After       float64  `json:"after"`
-	AfterSE     *float64 `json:"after_stderr,omitempty"`
-	Delta       float64  `json:"delta"`
-	DeltaPct    *float64 `json:"delta_pct,omitempty"`
-	Improved    bool     `json:"improved"`
-	WithinNoise bool     `json:"within_noise"`
+	Key          string   `json:"key"`
+	Label        string   `json:"label"`
+	Unit         string   `json:"unit,omitempty"`
+	Direction    string   `json:"direction"`
+	Before       float64  `json:"before"`
+	BeforeSE     *float64 `json:"before_stderr,omitempty"`
+	BeforeCILow  *float64 `json:"before_ci_low,omitempty"`
+	BeforeCIHigh *float64 `json:"before_ci_high,omitempty"`
+	BeforePassed *int     `json:"before_passed,omitempty"`
+	BeforeTotal  *int     `json:"before_total,omitempty"`
+	After        float64  `json:"after"`
+	AfterSE      *float64 `json:"after_stderr,omitempty"`
+	AfterCILow   *float64 `json:"after_ci_low,omitempty"`
+	AfterCIHigh  *float64 `json:"after_ci_high,omitempty"`
+	AfterPassed  *int     `json:"after_passed,omitempty"`
+	AfterTotal   *int     `json:"after_total,omitempty"`
+	Delta        float64  `json:"delta"`
+	DeltaPct     *float64 `json:"delta_pct,omitempty"`
+	Improved     bool     `json:"improved"`
+	WithinNoise  bool     `json:"within_noise"`
 }
 
 // CompiledRunResult attaches a run record plus its comparability check against a baseline run.
@@ -216,6 +256,8 @@ type CompiledRunResult struct {
 	MismatchReasons []string         `json:"mismatch_reasons"`
 	Deltas          []RunMetricDelta `json:"deltas"`
 	Metrics         []RunMetric      `json:"metrics"`
+	PerTask         []TaskOutcome    `json:"per_task,omitempty"`
+	BaselinePerTask []TaskOutcome    `json:"baseline_per_task,omitempty"`
 }
 
 func equalTrimFold(a, b string) bool {
@@ -235,13 +277,83 @@ func ComputeComparisonKey(r *RunRecord) string {
 		"prompt_tokens": r.Conditions.PromptTokens,
 		"gen_tokens":    r.Conditions.GenTokens,
 		"depth":         r.Conditions.Depth,
-		"sample_count":  r.Conditions.SampleCount,
 		"reference":     strings.ToLower(strings.TrimSpace(r.Conditions.Reference)),
 		"scorer":        strings.ToLower(strings.TrimSpace(r.Conditions.Scorer)),
+	}
+	if ts := strings.TrimSpace(r.Conditions.TaskSet); ts != "" {
+		// Fixed task-set suites (swe26, SREGym) compare rates across differing repeat/seed counts.
+		canon["task_set"] = strings.ToLower(ts)
+		for _, k := range []string{"thinking", "time_limit_s", "profile"} {
+			if v := strings.TrimSpace(r.Conditions.Extra[k]); v != "" {
+				canon["extra_"+k] = strings.ToLower(v)
+			}
+		}
+	} else {
+		canon["sample_count"] = r.Conditions.SampleCount
 	}
 	raw, _ := json.Marshal(canon)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:8])
+}
+
+// WilsonCI95Proportion returns the 95% Wilson score interval [low, high] in [0, 1].
+func WilsonCI95Proportion(passed, total int) (float64, float64) {
+	if total <= 0 {
+		return 0, 0
+	}
+	if passed < 0 {
+		passed = 0
+	}
+	if passed > total {
+		passed = total
+	}
+	n := float64(total)
+	p := float64(passed) / n
+	const z = 1.959963984540054
+	const z2 = z * z
+	denom := 1.0 + z2/n
+	center := (p + z2/(2.0*n)) / denom
+	half := (z / denom) * math.Sqrt(p*(1.0-p)/n+z2/(4.0*n*n))
+	lo := math.Max(0.0, center-half)
+	hi := math.Min(1.0, center+half)
+	return lo, hi
+}
+
+// WilsonCI95 returns the 95% Wilson score interval in percentage points, rounded to 0.1%.
+func WilsonCI95(passed, total int) (float64, float64) {
+	lo, hi := WilsonCI95Proportion(passed, total)
+	return math.RoundToEven(lo*1000) / 10, math.RoundToEven(hi*1000) / 10
+}
+
+// StudentT95 returns the two-tailed 95% Student-t critical value for df degrees of freedom.
+func StudentT95(df int) float64 {
+	table := [...]float64{
+		0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+		2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
+		2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042,
+	}
+	if df <= 0 {
+		return 1.959963984540054
+	}
+	if df < len(table) {
+		return table[df]
+	}
+	return 1.959963984540054
+}
+
+// newcombeWilsonWithinNoise reports whether the Newcombe-Wilson 95% CI for p2 - p1 includes zero.
+func newcombeWilsonWithinNoise(pass1, tot1, pass2, tot2 int) bool {
+	if tot1 <= 0 || tot2 <= 0 {
+		return false
+	}
+	p1 := float64(pass1) / float64(tot1)
+	p2 := float64(pass2) / float64(tot2)
+	l1, u1 := WilsonCI95Proportion(pass1, tot1)
+	l2, u2 := WilsonCI95Proportion(pass2, tot2)
+	diff := p2 - p1
+	lo := diff - math.Sqrt((p2-l2)*(p2-l2)+(u1-p1)*(u1-p1))
+	hi := diff + math.Sqrt((u2-p2)*(u2-p2)+(p1-l1)*(p1-l1))
+	return lo <= 0 && hi >= 0
 }
 
 // CompareRuns enforces mechanical apples-to-apples checks between a baseline and candidate run.
@@ -293,7 +405,28 @@ func CompareRuns(baseline, candidate *RunRecord) (bool, []string, []RunMetricDel
 	checkInt("depth", baseline.Conditions.Depth, candidate.Conditions.Depth)
 	checkInt("prompt_tokens", baseline.Conditions.PromptTokens, candidate.Conditions.PromptTokens)
 	checkInt("gen_tokens", baseline.Conditions.GenTokens, candidate.Conditions.GenTokens)
-	checkInt("samples", baseline.Conditions.SampleCount, candidate.Conditions.SampleCount)
+
+	hasTaskSet := strings.TrimSpace(baseline.Conditions.TaskSet) != "" || strings.TrimSpace(candidate.Conditions.TaskSet) != ""
+	if hasTaskSet {
+		if !equalTrimFold(baseline.Conditions.TaskSet, candidate.Conditions.TaskSet) {
+			reasons = append(reasons, "task set differs")
+		}
+		for _, k := range []string{"thinking", "time_limit_s", "profile"} {
+			bv := strings.TrimSpace(baseline.Conditions.Extra[k])
+			cv := strings.TrimSpace(candidate.Conditions.Extra[k])
+			if (bv != "" || cv != "") && !equalTrimFold(bv, cv) {
+				if bv == "" {
+					bv = "unset"
+				}
+				if cv == "" {
+					cv = "unset"
+				}
+				reasons = append(reasons, fmt.Sprintf("%s %s vs %s", k, bv, cv))
+			}
+		}
+	} else {
+		checkInt("samples", baseline.Conditions.SampleCount, candidate.Conditions.SampleCount)
+	}
 
 	if len(reasons) > 0 {
 		return false, reasons, []RunMetricDelta{}
@@ -331,26 +464,54 @@ func CompareRuns(baseline, candidate *RunRecord) (bool, []string, []RunMetricDel
 		}
 
 		withinNoise := false
-		if bm.Stderr != nil && cm.Stderr != nil {
+		if bm.Passed != nil && bm.Total != nil && *bm.Total > 0 && cm.Passed != nil && cm.Total != nil && *cm.Total > 0 {
+			withinNoise = newcombeWilsonWithinNoise(*bm.Passed, *bm.Total, *cm.Passed, *cm.Total)
+		} else if bm.Stderr != nil && cm.Stderr != nil {
 			comb := math.Sqrt((*bm.Stderr)*(*bm.Stderr) + (*cm.Stderr)*(*cm.Stderr))
-			if comb > 0 && math.Abs(diff) <= 1.96*comb {
+			crit := 1.959963984540054
+			if bm.SeedCount != nil && cm.SeedCount != nil && *bm.SeedCount >= 2 && *cm.SeedCount >= 2 {
+				df := *bm.SeedCount + *cm.SeedCount - 2
+				crit = StudentT95(df)
+			}
+			if comb > 0 && math.Abs(diff) <= crit*comb {
+				withinNoise = true
+			}
+		} else if bm.Stderr != nil && bm.SeedCount != nil && *bm.SeedCount >= 2 && (cm.SeedCount == nil || *cm.SeedCount == 1) {
+			// Comparing 1 candidate seed against a multi-seed baseline: predict single-seed spread from baseline SD.
+			sd := (*bm.Stderr) * math.Sqrt(float64(*bm.SeedCount))
+			comb := math.Sqrt((*bm.Stderr)*(*bm.Stderr) + sd*sd)
+			if comb > 0 && math.Abs(diff) <= StudentT95(*bm.SeedCount-1)*comb {
+				withinNoise = true
+			}
+		} else if cm.Stderr != nil && cm.SeedCount != nil && *cm.SeedCount >= 2 && (bm.SeedCount == nil || *bm.SeedCount == 1) {
+			sd := (*cm.Stderr) * math.Sqrt(float64(*cm.SeedCount))
+			comb := math.Sqrt((*cm.Stderr)*(*cm.Stderr) + sd*sd)
+			if comb > 0 && math.Abs(diff) <= StudentT95(*cm.SeedCount-1)*comb {
 				withinNoise = true
 			}
 		}
 
 		deltas = append(deltas, RunMetricDelta{
-			Key:         cm.Key,
-			Label:       cm.Label,
-			Unit:        cm.Unit,
-			Direction:   cm.Direction,
-			Before:      bm.Value,
-			BeforeSE:    bm.Stderr,
-			After:       cm.Value,
-			AfterSE:     cm.Stderr,
-			Delta:       math.RoundToEven(diff*10000) / 10000,
-			DeltaPct:    pct,
-			Improved:    improved && !withinNoise && math.Abs(diff) > 1e-12,
-			WithinNoise: withinNoise,
+			Key:          cm.Key,
+			Label:        cm.Label,
+			Unit:         cm.Unit,
+			Direction:    cm.Direction,
+			Before:       bm.Value,
+			BeforeSE:     bm.Stderr,
+			BeforeCILow:  bm.CILow,
+			BeforeCIHigh: bm.CIHigh,
+			BeforePassed: bm.Passed,
+			BeforeTotal:  bm.Total,
+			After:        cm.Value,
+			AfterSE:      cm.Stderr,
+			AfterCILow:   cm.CILow,
+			AfterCIHigh:  cm.CIHigh,
+			AfterPassed:  cm.Passed,
+			AfterTotal:   cm.Total,
+			Delta:        math.RoundToEven(diff*10000) / 10000,
+			DeltaPct:     pct,
+			Improved:     improved && !withinNoise && math.Abs(diff) > 1e-12,
+			WithinNoise:  withinNoise,
 		})
 	}
 	return true, []string{}, deltas
