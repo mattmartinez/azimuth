@@ -1,12 +1,14 @@
 package azimuth
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -177,6 +179,11 @@ func ExportSite(opts ExportSiteOptions) (*ExportSiteResult, error) {
 		filepath.Join(outDir, "api", "intake.json"),
 		filepath.Join(outDir, "api", "health.json"),
 	}
+	for _, file := range written {
+		if err := redactHomePaths(file); err != nil {
+			return nil, fmt.Errorf("removing home paths from %s: %w", file, err)
+		}
+	}
 
 	subWeb, err := fs.Sub(opts.WebFS, "web")
 	if err != nil {
@@ -223,6 +230,43 @@ func ExportSite(opts ExportSiteOptions) (*ExportSiteResult, error) {
 		FilesWritten: written,
 		Families:     famCount,
 	}, nil
+}
+
+var (
+	unixHomeRe    = regexp.MustCompile(`(^|[^\w/.~-])/(?:home|Users)/[^/\s"'` + "`" + `]+`)
+	windowsHomeRe = regexp.MustCompile(`(?i)\b[a-z]:\\Users\\[^\\\s"'` + "`" + `]+`)
+)
+
+// redactHomePaths replaces home folders with ~ in every string of a JSON file. A receipt records the
+// command that made it, and a published page must not show the user name in that command.
+func redactHomePaths(file string) error {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // keep every number exactly as it was
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return err
+	}
+	var clean func(v any) any
+	clean = func(v any) any {
+		switch x := v.(type) {
+		case string:
+			return windowsHomeRe.ReplaceAllString(unixHomeRe.ReplaceAllString(x, "${1}~"), "~")
+		case []any:
+			for i := range x {
+				x[i] = clean(x[i])
+			}
+		case map[string]any:
+			for k := range x {
+				x[k] = clean(x[k])
+			}
+		}
+		return v
+	}
+	return AtomicWriteJSON(file, clean(doc))
 }
 
 func selectFamilyForExport(families []CompiledFamily, want string) (*CompiledFamily, error) {
@@ -472,11 +516,11 @@ func formatCompiledRunBrief(r CompiledRunResult) string {
 				}
 				piece += fmt.Sprintf(" (%s%.1f%%", sign, pct)
 				if d.WithinNoise {
-					piece += ", within noise"
+					piece += ", can't tell apart yet"
 				}
 				piece += ")"
 			} else if d.WithinNoise {
-				piece += " (within noise)"
+				piece += " (can't tell apart yet)"
 			}
 			parts = append(parts, piece)
 		}

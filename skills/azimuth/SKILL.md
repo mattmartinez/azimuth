@@ -26,7 +26,7 @@ Use this when the user asks you to install or set up Azimuth for their machine.
    - Also inspect whatever local LLM server configs, LaunchAgents, systemd units, running processes, or model folders exist on the machine (`llama-server`, `ninfer-serve`, `tensorfold-native`, `vllm`, `ollama`, `omlx`, `lms`, `mlx-serve`, `sushi`, `~/.omp/agent/models.yml`, etc.) so you capture the user's **real** active models and settings.
    - If nothing is running yet, suggest 1-2 realistic open-weight models that comfortably fit their detected GPU VRAM or unified memory and add them with `state: planned`.
 3. **Populate `my-rig/tuneables.yaml` and `my-rig/lineage.yaml` with real data:**
-   - Set exact GPU/Apple Silicon specs, RAM, and relevant upstream GitHub/Hugging Face sources in `my-rig/tuneables.yaml`.
+   - Set exact GPU/Apple Silicon specs, RAM, and relevant upstream GitHub/Hugging Face sources (`github_tags`, `github_releases`, `github_prs`, `hf_orgs`, and `hf_derivatives`, with optional `include` and `exclude` regular expressions) in `my-rig/tuneables.yaml`.
    - If the user runs an engine built from a known git commit, set `pinned` under `rig.workstation` or `rig.laptop` (`engine`, `commit`, and `repo`). The Inbox then lists new engine commits since that build. Update `commit` after each rebuild.
    - If the user has an INI-style router preset (`ninfer-serve` or `llama-server --models-preset`, including systemd drop-ins wrapping `echo "..."`) or a `llama-swap` `config.yaml`, set `router_config` (relative or absolute path; inside `my-rig/` if running in Docker) and matching `model_id` on each family. Ollama, LM Studio, and standalone CLI servers rely on Workflow 5 reconciliation.
    - If the user has a legacy benchmark JSONL log, set `workbench_results` under `rig.workstation` or `rig.laptop`.
@@ -83,7 +83,8 @@ Use this whenever the user tunes a knob, upgrades an engine, tests an adapter/qu
   - `planned`: planned baseline for a model not downloaded or run yet (`PLANNED` in UI)
 - **Branch states (`branches[].state`):**
   - `queued`: upstream idea or release **not tested yet** (`◇ UNTESTED` if `idea_stage: runs_on_hardware` and no `block:`, otherwise `◇ BLOCKED`)
-  - `testing`: **already benchmarked** on this rig, awaiting user decision (`● BENCHMARKED`)
+  - `testing`: **already benchmarked** on this rig, awaiting an open promote or reject decision (`● BENCHMARKED`)
+  - `settled`: **finished reference run or standby variant** that is kept for context and not awaiting a decision (`✓ SETTLED`)
   - `pruned`: **tested and rejected**, kept as a receipt (`× REJECTED`)
 - **Valid knob keys:** `base`, `quant`, `format`, `build`, `gpu`, `lora`, `vector`, `adapter`, `passes`, `omega`, `context`, `kv`, `hostkv`, `vision`, `gdn`, `residency`, `cache`, `adaptive`, `ngram`, `draft`, `tokens`, `temp`, `topk`, `topp`, `minp`, `reason`.
 
@@ -98,8 +99,12 @@ Never invent toy code puzzles when a respected open benchmark fits the knob bein
 ### Importing & attaching real benchmark receipts (`azimuth import`)
 Always import raw harness outputs instead of hand-typing scores:
 ```bash
-# Supports llama-bench JSON, llama-perplexity KLD text, Inspect AI (.eval / .json), inference-optimisation ledger.jsonl (--run <name>), and canonical JSON:
-./azimuth import <result-file> --config-dir my-rig
+# Supports llama-bench JSON, llama-perplexity KLD text, Inspect AI (.eval / .json),
+# inference-optimisation ledger.jsonl (--run <name>), KILN run.json (pass multiple files to pool seeds),
+# swe26 JSONL, sregym JSONL, and canonical JSON:
+./azimuth import <result-file> [more-seed-files...] --config-dir my-rig
+# swe26 and sregym logs leave out the settings, so pass the real ones. Never guess a value:
+./azimuth import results.jsonl --config-dir my-rig --run 'muse-s*' --ctx 196608 --thinking high --time-limit 1200
 # Or if building from source with Go:
 go run ./cmd/azimuth import <result-file> --config-dir my-rig
 ```
@@ -108,7 +113,7 @@ go run ./cmd/azimuth import <result-file> --config-dir my-rig
 runs:
   - <run-id>
 ```
-Azimuth compiles attached receipts into `run_results[]` on each step/branch, automatically checks apples-to-apples comparability (suite, task, sample count, context length, rig) before showing a before/after delta, and marks differences inside error bars as `within noise`.
+Azimuth compiles attached receipts into `run_results[]` on each step/branch, automatically checks apples-to-apples comparability (suite, task or task set, context length, thinking level, time limit, sample count, and rig) before showing a before/after delta, and plots 95% confidence ranges and per-seed marks. A change reads `can't tell apart yet` (`within_noise: true`) until the 95% range of the difference excludes zero. An exam receipt without a context, thinking level, or time limit proves no change, so pass `--ctx`, `--thinking`, and `--time-limit` when the log leaves them out. Pass `--label` when the seeds of one setup use different model names, and `--engine` when you pool two builds on purpose.
 
 For any custom harness not natively parsed (`SWE-bench`, `Aider`, `RULER`, `llama-benchy`, or local pytest evals), emit Azimuth's canonical JSON shape and pass it to `azimuth import custom.json --config-dir my-rig`:
 ```json
@@ -128,7 +133,7 @@ Always set explicit `"direction": "higher"` or `"lower"` on each custom metric s
 
 ### Common operations
 - **Add an untested idea:** Append to `branches[]` with `state: queued`, `parent: <live_step_id>`, `key: <knob>`, `new: <proposed_value>`, `idea_stage: runs_on_hardware` (or add `block: "..."` if blocked), `why`, and `evidence[]` URLs.
-- **Record a benchmarked experiment:** Set `state: testing` on the branch, attach `workbench_id` (if logged in `results.jsonl`) and/or exact measured `metrics: [[label, before, after], ...]`, and summarize real findings in `why:`.
+- **Record a benchmarked experiment:** Set `state: testing` on the branch if it still needs a promote or reject decision, or `state: settled` if it is a finished reference test or standby variant. Attach `runs:` (preferred via `azimuth import`), `workbench_id` (if logged in `results.jsonl`), and exact measured `metrics: [[label, before, after], ...]`, and summarize real findings in `why:`.
 - **Promote a winner to live:** Change the previous live step's `state` from `live` → `sup`, append a new step with `state: live` and minimal `set:` deltas + measured `metrics`, and remove (or reparent) the promoted branch.
 - **Reject a dead end:** Set `state: pruned` on the branch, record the exact measured numbers that caused the rejection, and write a clear verdict in `why:`.
 - **Share or export a telemetry graphic, model card, or static site:** Users can click **Export** (or press `e`) on any family in the web UI to generate a **Telemetry Card** (`2×` retina PNG or crisp SVG, in **Showdown Table** or **Single Model** layout), **Markdown Rig Card**, or **Recipe JSON** directly in the browser with zero server dependencies.

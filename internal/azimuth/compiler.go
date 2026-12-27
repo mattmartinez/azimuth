@@ -1278,6 +1278,25 @@ func inferSubsystems(keys []string, groups []GroupSpec) []string {
 	return out
 }
 
+// pickBaselineRun returns the most recent run with the same comparison key, or else the most recent run
+// of the same suite, so the page can say why the two don't compare.
+func pickBaselineRun(candidates []RunRecord, rec *RunRecord) *RunRecord {
+	var sameSuite *RunRecord
+	for i := len(candidates) - 1; i >= 0; i-- {
+		c := &candidates[i]
+		if c.RunID == rec.RunID {
+			continue
+		}
+		if c.ComparisonKey == rec.ComparisonKey {
+			return c
+		}
+		if sameSuite == nil && strings.EqualFold(c.Suite, rec.Suite) {
+			sameSuite = c
+		}
+	}
+	return sameSuite
+}
+
 func resolveNodeRuns(
 	runIDs []string,
 	explicitBaseline *string,
@@ -1293,58 +1312,46 @@ func resolveNodeRuns(
 		var baseRec *RunRecord
 		if explicitBaseline != nil && *explicitBaseline != "" {
 			if b, bok := runsMap[*explicitBaseline]; bok {
-				bCopy := b
-				baseRec = &bCopy
+				baseRec = &b
 			}
 		} else {
-			// Pick the most recent prior run with exact comparison key first,
-			// otherwise the most recent prior run of the same suite (so the UI can explain why it's not comparable).
-			for i := len(candidateBaselines) - 1; i >= 0; i-- {
-				if candidateBaselines[i].ComparisonKey == rec.ComparisonKey && candidateBaselines[i].RunID != rec.RunID {
-					bCopy := candidateBaselines[i]
-					baseRec = &bCopy
-					break
-				}
-			}
-			if baseRec == nil {
-				for i := len(candidateBaselines) - 1; i >= 0; i-- {
-					if strings.EqualFold(candidateBaselines[i].Suite, rec.Suite) && candidateBaselines[i].RunID != rec.RunID {
-						bCopy := candidateBaselines[i]
-						baseRec = &bCopy
-						break
-					}
-				}
-			}
+			baseRec = pickBaselineRun(candidateBaselines, &rec)
 		}
 
 		res := CompiledRunResult{
-			RunID:           rec.RunID,
-			Suite:           rec.Suite,
-			SuiteLabel:      rec.SuiteLabel,
-			SuiteVersion:    rec.SuiteVersion,
-			Task:            rec.Task,
-			Source:          rec.Source,
-			Status:          rec.Status,
-			ComparisonKey:   rec.ComparisonKey,
-			Comparable:      false,
-			MismatchReasons: []string{},
-			Deltas:          []RunMetricDelta{},
-			Metrics:         rec.Metrics,
-			PerTask:         rec.PerTask,
+			RunID:         rec.RunID,
+			Suite:         rec.Suite,
+			SuiteLabel:    rec.SuiteLabel,
+			SuiteVersion:  rec.SuiteVersion,
+			Task:          rec.Task,
+			Source:        rec.Source,
+			Status:        rec.Status,
+			ComparisonKey: rec.ComparisonKey,
+			RunComparison: RunComparison{MismatchReasons: []string{}, Deltas: []RunMetricDelta{}},
+			Metrics:       rec.Metrics,
+			PerTask:       rec.PerTask,
 		}
 		if baseRec != nil {
-			res.BaselineRunID = strPtr(baseRec.RunID)
-			comp, reasons, deltas := CompareRuns(baseRec, &rec)
-			res.Comparable = comp
-			res.MismatchReasons = reasons
-			res.Deltas = deltas
-			if comp && len(baseRec.PerTask) > 0 {
-				res.BaselinePerTask = baseRec.PerTask
-			}
+			res.RunComparison = compareWith(baseRec, &rec)
 		}
 		out = append(out, res)
 	}
 	return out
+}
+
+// compareWithLive adds a second comparison, against the live step's runs, for the "vs live" view.
+func compareWithLive(results []CompiledRunResult, liveRuns []RunRecord, runsMap map[string]RunRecord) {
+	for i := range results {
+		rec, ok := runsMap[results[i].RunID]
+		if !ok {
+			continue
+		}
+		if base := pickBaselineRun(liveRuns, &rec); base != nil {
+			cmp := compareWith(base, &rec)
+			cmp.BaselinePerTask = nil // the page already has the live run's receipt
+			results[i].VsLive = &cmp
+		}
+	}
 }
 
 func compileFamily(
@@ -1693,6 +1700,18 @@ func compileFamily(
 			ThreadURL:   optionalStringPtr(br["thread_url"]),
 			WorkbenchID: wbIDPtr,
 		})
+	}
+
+	if liveStep.State == "live" {
+		liveRuns := stepRunsByID[liveStep.ID]
+		for i := range compiledSteps {
+			if compiledSteps[i].ID != liveStep.ID {
+				compareWithLive(compiledSteps[i].RunResults, liveRuns, runsMap)
+			}
+		}
+		for i := range compiledBranches {
+			compareWithLive(compiledBranches[i].RunResults, liveRuns, runsMap)
+		}
 	}
 
 	hero := ""

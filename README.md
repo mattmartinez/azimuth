@@ -10,7 +10,7 @@ Azimuth is a model lineage dashboard and experiment tracker for local LLMs. It r
 Explore the [live demo dashboard](https://mattmartinez.github.io/azimuth/) or open the [Telemetry Card export builder](https://mattmartinez.github.io/azimuth/#qwen4-moe/export) on the example dataset.
 
 <p align="center">
-	<img src="assets/azimuth-preview-desktop.png" alt="Azimuth dashboard with a model lineage tree, revision inspector, and benchmark chart" width="100%">
+	<img src="assets/azimuth-preview-desktop.png" alt="Azimuth dashboard showing the Qwen4-35B-A3B model lineage tree, revision inspector, and imported benchmark receipts" width="100%">
 </p>
 
 ## Quick start
@@ -77,11 +77,11 @@ Azimuth compiles `tuneables.yaml`, `lineage.yaml`, and receipts in `runs/` into 
 
 | Area | Behavior |
 | --- | --- |
-| Configuration lineage | You declare `base_config` once per model family in `lineage.yaml`. Azimuth computes setting diffs from the `set` map on each step. Rejected branches with `state: pruned` remain visible in the tree. |
+| Configuration lineage | You declare `base_config` once per model family in `lineage.yaml`. Azimuth computes setting diffs from the `set` map on each step. Rejected branches with `state: pruned` and finished reference runs or standby variants with `state: settled` remain visible in the tree. |
 | Hugging Face provenance | You add `hf_repo` to a step or branch. Azimuth resolves up to four hops of upstream model ancestry along with weight formats, quantization schemes, and model card summaries. |
-| Benchmark receipts | You import benchmark output into immutable JSON files under `runs/`. Azimuth labels each result `IMPORTED`, `CUSTOM`, or `DECLARED` and shows standard error intervals. It computes deltas only when the suite, task, context length, sample count, and rig match. |
-| Live configuration drift | You set `router_config` in `tuneables.yaml` to a `ninfer-serve` preset, a `llama-server` INI preset, or a `llama-swap` `config.yaml` file. Azimuth checks that file every 2 seconds. When live settings diverge from `lineage.yaml`, the dashboard shows a `CONFIG DRIFT` banner. |
-| Upstream updates | You list GitHub repositories, Hugging Face organizations, and base models under `sources` in `tuneables.yaml`. Azimuth polls each source every hour with ETag headers and sets a baseline on the first successful poll. After three consecutive poll failures, Azimuth marks the source as broken. |
+| Benchmark receipts | You import benchmark output into immutable JSON files under `runs/`. Azimuth labels each result `IMPORTED`, `CUSTOM`, or `DECLARED` and plots 95 percent confidence intervals and per-seed marks. A change reads `can't tell apart yet` until the 95 percent range of the difference excludes zero. Two runs with different task sets, contexts, thinking levels, time limits, or rigs do not compare. When an exam receipt lacks its context, thinking level, or time limit, Azimuth names the gap and counts no change as real. |
+| Live configuration drift | You set `router_config` in `tuneables.yaml` to a `ninfer-serve` preset, a `llama-server` INI preset, or a `llama-swap` `config.yaml` file. Azimuth checks that file every 2 seconds and shows a `CONFIG DRIFT` banner when live settings diverge from `lineage.yaml`. When no router file is linked, Azimuth marks live models `drift not checked`. |
+| Upstream updates | You list GitHub repositories, Hugging Face organizations, and `hf_derivatives` base models under `sources` in `tuneables.yaml`, with optional `include` and `exclude` regular expressions. Azimuth polls each source every hour with ETag headers, sets a baseline on the first successful poll, and marks a source broken after three consecutive failures. |
 | Live model updates | You add `hf_repo` to a live step. Azimuth watches that repo and its base models without a source entry. The Inbox lists the model when its weights or chat template change. |
 | Engine commits | You set `engine`, `commit`, and `repo` for the build you run under `pinned` in `tuneables.yaml`. Azimuth lists the upstream commits since that build and groups them by the live models they name. |
 
@@ -99,10 +99,18 @@ The command reads eight input formats:
 - `llama-perplexity --kl-divergence` text output
 - Inspect AI `.eval` archives and `.json` exports for suites such as IFEval, BFCL, and LiveCodeBench
 - `inference-optimisation-skill` `ledger.jsonl` logs
-- KILN `run.json` records (pass multiple files to pool repeat seeds with Wilson 95% confidence ranges)
-- `swe26` JSONL logs (pool seeds with `--run` or `--model`)
-- `sregym` JSONL logs (mitigation pass rates only)
+- KILN `run.json` records (pass multiple files to pool repeat seeds with Wilson 95 percent confidence ranges)
+- `swe26` JSONL logs (pool repeat seeds with `--run` or `--model`)
+- `sregym` JSONL logs (mitigation pass rates and the mean time to mitigate fixed incidents)
 - Azimuth canonical JSON files for custom benchmark scripts
+
+`swe26` and `sregym` logs leave out the context, thinking level, and time limit. Pass them, so Azimuth can compare the run:
+
+```bash
+azimuth import results.jsonl --config-dir my-rig --run 'muse-s*' --ctx 196608 --thinking high --time-limit 1200
+```
+
+Azimuth refuses to pool runs with different models, engine builds, or settings. Pass `--label` when the seeds of one setup use different model names, and `--engine` when you pool two builds on purpose.
 
 After `azimuth import` prints the `run_id`, add that value to the `runs` list on the target step or branch in `lineage.yaml`.
 
@@ -130,7 +138,7 @@ azimuth export my-rig --format site --out ./dist
 
 Pass `--base-url` with `--format markdown` to include `#family/node` deep links in the Markdown output. Pass `--format site --out ./dist` to build a static dashboard in `./dist`.
 
-To share a single step or branch from the dashboard, select **Copy link** in the inspector. Press `?` in any view to open the keyboard shortcuts dialog.
+To share a single step or branch from the dashboard, select **Copy link** in the inspector. Press `/` to search steps, rejected experiments, knobs, commit hashes, and inbox items, use the arrow keys to move across the lineage tree, press `b` for the **Benchmarks & receipts** guide, or press `?` to open **Help**.
 
 ## Keep Azimuth current
 

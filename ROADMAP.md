@@ -47,7 +47,20 @@ Azimuth is a local-first **model lineage dashboard, experiment receipt store, an
 
 ---
 
-## Tier 4: Quality Gates (Later)
+## Tier 4: Live Model Watch, Multi-Seed Receipts, and Evidence-First UI (Shipped in v0.9.15 and v0.9.16)
 
-8. **Optional evidence-backed Qualification Gates (`load · chat · reason · tools · ctx · speed`)**
-   - Optional pass/fail/untested gate strip imported from real evals or harness results so a fast quant that silently breaks tool calling or long-context recall never reads like a clean win. Never run synthetic evals inside Azimuth.
+8. **Live-model ancestry watch, pinned engine commits, and source regex filters** *(Shipped)*
+   - Automatically watch the Hugging Face repo and base-model ancestry behind every `live` step (`live_models`), alert when weights or chat templates change, list upstream commits since each `pinned` engine build (`since_build`), track quantized builds with `hf_derivatives`, and filter noisy sources with `include` and `exclude` regular expressions.
+
+9. **KILN, `swe26`, and `sregym` multi-seed receipts with 95% confidence ranges** *(Shipped)*
+   - Pool repeat seeds into one setup receipt with `passed/total`, Wilson 95% confidence intervals, Student-t timing intervals, per-seed marks, per-task breakdowns, and Newcombe-Wilson ranges on each difference (`can't tell apart yet` until the range excludes zero).
+
+10. **Evidence-first UI, `settled` branch state, `/` search, and tree keyboard navigation** *(Shipped)*
+    - Remove prose metric guessing, mark unlinked live setups `drift not checked`, reserve amber for open decisions via `state: settled`, replace overview counters with a compact `Needs you` list, flag Inbox items whose repo or pull request you already rejected, and navigate via `/` search and arrow keys.
+
+---
+
+## Tier 5: Quality Gates (Later)
+
+11. **Optional evidence-backed Qualification Gates (`load · chat · reason · tools · ctx · speed`)**
+    - Optional pass/fail/untested gate strip imported from real evals or harness results so a fast quant that silently breaks tool calling or long-context recall never reads like a clean win. Never run synthetic evals inside Azimuth.

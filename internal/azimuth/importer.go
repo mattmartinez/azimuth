@@ -23,10 +23,14 @@ type ImportOptions struct {
 	InputPaths []string
 	ConfigDir  string
 	Format     string // "auto" | "llama-bench" | "kld" | "inspect" | "inference-ledger" | "kiln-run" | "swe26" | "sregym" | "canonical"
-	RunName    string // optional run selector for multi-run ledgers or swe26/sregym JSONL (exact, comma-separated, or glob)
+	RunName    string // optional run selector for ledgers, KILN runs, and swe26 or sregym JSONL (exact, comma-separated, or glob)
 	RunID      string // optional explicit run_id override
 	Rig        string
-	Model      string
+	Model      string // selects rows by model for swe26 and sregym JSONL, names the model for every other format
+	Label      string // names the receipt's model, needed when pooled seeds use different model names
+	Engine     string // names the receipt's engine, needed when pooled seeds use different engine builds
+	Thinking   string // thinking level, when the source didn't record it
+	TimeLimit  int    // seconds per task, when the source didn't record it
 	Dataset    string
 	Reference  string
 	Context    *int
@@ -41,6 +45,7 @@ type ImportResult struct {
 	Duplicate     bool      `json:"duplicate"`
 	Updated       bool      `json:"updated"`
 	AvailableRuns []string  `json:"available_runs,omitempty"`
+	Notes         []string  `json:"notes,omitempty"` // why a receipt is partial
 }
 
 // ImportArtifact parses one or more supported benchmark output files and writes an immutable RunRecord under `<config-dir>/runs/`.
@@ -69,13 +74,16 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 	if format == "" || format == "auto" {
 		format = detectArtifactFormat(paths[0], raw)
 	}
+	if format == "kiln" {
+		format = "kiln-run"
+	}
 	multiSupported := format == "kiln-run" || format == "swe26" || format == "sregym"
 	if len(paths) > 1 && !multiSupported {
 		return nil, fmt.Errorf("format %q expects 1 input file, got %d", format, len(paths))
 	}
 
 	var rec *RunRecord
-	var availableRuns []string
+	var availableRuns, notes []string
 	switch format {
 	case "llama-bench":
 		rec, err = parseLlamaBenchJSON(raw)
@@ -90,24 +98,17 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 		if rowSHA != "" {
 			shaHex = rowSHA
 		}
-	case "kiln-run", "kiln":
-		format = "kiln-run"
-		var combinedSHA string
-		rec, combinedSHA, err = parseKilnRunFiles(paths)
-		if combinedSHA != "" {
-			shaHex = combinedSHA
+	case "kiln-run", "swe26", "sregym":
+		var runs []examRun
+		harness := format
+		if format == "kiln-run" {
+			harness = "kiln"
+			runs, availableRuns, err = readKilnRuns(paths, opts.RunName)
+		} else {
+			runs, availableRuns, err = readRowRuns(paths, format, opts.RunName, opts.Model)
 		}
-	case "swe26":
-		var combinedSHA string
-		rec, combinedSHA, availableRuns, err = parseSwe26Files(paths, opts.RunName, opts.Model)
-		if combinedSHA != "" {
-			shaHex = combinedSHA
-		}
-	case "sregym":
-		var combinedSHA string
-		rec, combinedSHA, availableRuns, err = parseSREGymFiles(paths, opts.RunName, opts.Model)
-		if combinedSHA != "" {
-			shaHex = combinedSHA
+		if err == nil {
+			rec, shaHex, notes, err = poolExamRuns(harness, runs, opts)
 		}
 	case "canonical":
 		rec, err = parseCanonicalRunJSON(raw)
@@ -115,14 +116,31 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 		return nil, fmt.Errorf("unrecognized benchmark format %q (supported: llama-bench, kld, inspect, inference-ledger, kiln-run, swe26, sregym, canonical)", format)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parsing %s as %s: %w", filepath.Base(paths[0]), format, err)
+		return nil, fmt.Errorf("importing %s as %s: %w", filepath.Base(paths[0]), format, err)
 	}
 
 	if opts.Rig != "" {
 		rec.Rig = opts.Rig
 	}
-	if opts.Model != "" {
+	if opts.Model != "" && format != "swe26" && format != "sregym" {
 		rec.Subject.Model = opts.Model
+	}
+	if opts.Label != "" {
+		rec.Subject.Model = opts.Label
+	}
+	if opts.Engine != "" {
+		rec.Subject.Engine = opts.Engine
+	}
+	if opts.Thinking != "" || opts.TimeLimit > 0 {
+		if rec.Conditions.Extra == nil {
+			rec.Conditions.Extra = map[string]string{}
+		}
+		if opts.Thinking != "" {
+			rec.Conditions.Extra["thinking"] = opts.Thinking
+		}
+		if opts.TimeLimit > 0 {
+			rec.Conditions.Extra["time_limit_s"] = strconv.Itoa(opts.TimeLimit)
+		}
 	}
 	if opts.Dataset != "" {
 		rec.Conditions.Dataset = opts.Dataset
@@ -179,6 +197,7 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 				Duplicate:     true,
 				Updated:       false,
 				AvailableRuns: availableRuns,
+				Notes:         notes,
 			}, nil
 		}
 		if !opts.Force {
@@ -196,6 +215,7 @@ func ImportArtifact(opts ImportOptions) (*ImportResult, error) {
 		Duplicate:     false,
 		Updated:       updated,
 		AvailableRuns: availableRuns,
+		Notes:         notes,
 	}, nil
 }
 
@@ -231,13 +251,14 @@ func detectArtifactFormat(path string, raw []byte) string {
 			if isKilnRunObject(obj) {
 				return "kiln-run"
 			}
-			if suite := detectJSONLRowFormat(obj); suite != "" {
-				return suite
-			}
+			// Canonical JSON can name any suite, so check it before the row formats.
 			if _, hasSuite := obj["suite"]; hasSuite {
 				if _, hasMetrics := obj["metrics"]; hasMetrics {
 					return "canonical"
 				}
+			}
+			if suite := detectJSONLRowFormat(obj); suite != "" {
+				return suite
 			}
 			if isInferenceLedgerObject(obj) {
 				return "inference-ledger"

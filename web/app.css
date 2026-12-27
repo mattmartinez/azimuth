@@ -387,11 +387,6 @@ img { display: block; }
   text-transform: uppercase;
   color: var(--muted);
 }
-.leg-live { color: var(--green); }
-.leg-sup { color: var(--accent); }
-.leg-bench { color: var(--warn); }
-.leg-pruned { color: var(--danger); }
-.leg-queued { color: var(--muted); }
 
 /* Two-column guide header above the tree */
 .tree-col-guide {
@@ -996,9 +991,15 @@ img { display: block; }
   color: var(--muted);
 }
 .run-seed-vals { color: var(--text); }
-.suite-cols, .suite-row {
+.chart-cols.suite-cols, .chart-row.suite-row {
   grid-template-columns: minmax(0, 1.35fr) minmax(90px, 1.1fr) 56px 70px 40px;
 }
+.suite-chart.mixed .suite-cols, .suite-chart.mixed .suite-row {
+  grid-template-columns: minmax(0, 1.6fr) minmax(90px, 1fr) 78px 56px 70px 40px;
+}
+.chart-note { font-size: 11px; color: var(--muted); }
+.chart-note b { font-weight: 400; color: var(--warn); }
+.chart-val.suite-cond { font-size: 11px; line-height: 1.35; white-space: normal; }
 .suite-plot { display: flex; align-items: center; min-width: 0; }
 .suite-plot .seed-svg { width: 100%; height: 18px; }
 
@@ -1062,8 +1063,11 @@ img { display: block; }
     gap: 4px;
     padding-inline: 0;
   }
-  .suite-row, .suite-cols {
+  .chart-row.suite-row, .chart-cols.suite-cols {
     grid-template-columns: minmax(0, 1fr) 52px 62px 36px;
+  }
+  .suite-chart.mixed .suite-cols, .suite-chart.mixed .suite-row {
+    grid-template-columns: minmax(0, 1fr) 76px 52px 62px 36px;
   }
   .chart-row .chart-lbl { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; }
   .chart-cols span:first-child { display: none; }
@@ -1352,6 +1356,7 @@ img { display: block; }
   margin-bottom: 7px;
   line-height: 1.4;
 }
+.run-note { margin: 6px 0; font-size: 11px; line-height: 1.45; color: var(--muted); }
 .run-delta { font-weight: 600; font-size: 11px; }
 .run-delta.good  { color: var(--green); }
 .run-delta.bad   { color: var(--danger); }
@@ -1415,6 +1420,7 @@ img { display: block; }
 .inspector .mtable td:last-child { padding-right: 0; }
 .inspector .mtable.run-table td:not(:first-child),
 .inspector .mtable.run-table th:not(:first-child) { text-align: right; }
+.run-table small { font-size: 11px; color: var(--quiet); white-space: nowrap; }
 .mtable th {
   text-align: left;
   padding: 4px 6px 5px 0;
@@ -1516,17 +1522,6 @@ img { display: block; }
   text-transform: uppercase;
   color: var(--quiet);
 }
-
-.knob-table .knob-row-main td { border-bottom: 0; padding-bottom: 2px; }
-.knob-table .knob-row-main strong { font-weight: 400; color: var(--text); }
-.knob-table .knob-row-help td {
-  padding: 0 0 8px 0;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--quiet);
-  border-bottom: 1px solid var(--line-hair);
-}
-.knob-table tr:last-child td { border-bottom: 0; }
 
 .evidence-list { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .evidence-list li { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
@@ -1734,13 +1729,6 @@ button.needs-row.warn:hover { border-color: var(--warn); background: rgba(227, 1
   letter-spacing: .12em;
   text-transform: uppercase;
   color: var(--accent);
-}
-.needs-note {
-  flex: none;
-  font-size: 11px;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  color: var(--quiet);
 }
 .needs-all-clear {
   padding: 8px 12px;
@@ -2676,6 +2664,7 @@ button.needs-row.warn:hover { border-color: var(--warn); background: rgba(227, 1
   padding: 6px 12px;
 }
 .inbox-item:last-child { border-bottom: 0; }
+.inbox-item.found { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--active); }
 .inbox-item-top {
   display: flex;
   align-items: baseline;
@@ -3020,7 +3009,7 @@ a.inbox-item-title { color: var(--accent); }
   .inspector { width: 100vw; border-left: 0; }
   .spec-grid, .health-grid, .bench-grid, .bench-trap-grid { grid-template-columns: 1fr; }
   .status { padding: 4px 10px; font-size: 11px; gap: 6px; }
-  .status > span:first-child, .status > .sep:nth-of-type(2), .status-prov, .status-motto, .status-bench-btn { display: none; }
+  .status > span:first-child, .status > .sep:nth-of-type(2), .status-prov, .status-motto { display: none; }
   .status-right { gap: 6px; margin-left: 0; }
 }
 @media (max-height: 520px) {

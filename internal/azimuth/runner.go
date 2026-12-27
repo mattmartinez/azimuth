@@ -153,9 +153,9 @@ func publishDegraded(opts CompileOptions, errMsg string, status *StatusPayload, 
 	}
 
 	if opts.OutDir != "" {
-		_ = AtomicWriteJSON(filepath.Join(opts.OutDir, "status.json"), st)
 		_ = AtomicWriteJSON(filepath.Join(opts.OutDir, "intake.json"), in)
 		_ = AtomicWriteJSON(filepath.Join(opts.OutDir, "health.json"), health)
+		_ = AtomicWriteJSON(filepath.Join(opts.OutDir, "status.json"), st)
 	}
 
 	fmt.Fprintf(os.Stderr, "azimuth-collector: overall=degraded families=preserved error=%s\n", errMsg)
@@ -306,13 +306,14 @@ func RunCollector(opts CompileOptions) (int, *CompileResult, error) {
 	}
 
 	if opts.OutDir != "" {
-		if err := AtomicWriteJSON(filepath.Join(opts.OutDir, "status.json"), status); err != nil {
-			return 1, nil, err
-		}
 		if err := AtomicWriteJSON(filepath.Join(opts.OutDir, "intake.json"), intake); err != nil {
 			return 1, nil, err
 		}
 		if err := AtomicWriteJSON(filepath.Join(opts.OutDir, "health.json"), health); err != nil {
+			return 1, nil, err
+		}
+		// Last, because an open page polls only this file and reads the others when it changes.
+		if err := AtomicWriteJSON(filepath.Join(opts.OutDir, "status.json"), status); err != nil {
 			return 1, nil, err
 		}
 	}
@@ -493,7 +494,7 @@ func AckIntake(opts AckOptions) (AckResult, error) {
 		}
 		if opts.Through != "" {
 			for _, it := range st.Items {
-				if it.Triaged || st.Sources[it.SourceID] == nil {
+				if !st.waiting(it) {
 					continue
 				}
 				ts, perr := parseISOTime(it.FirstSeen)
@@ -505,7 +506,7 @@ func AckIntake(opts AckOptions) (AckResult, error) {
 		}
 		if opts.All {
 			for _, it := range st.Items {
-				if it.Triaged || st.Sources[it.SourceID] == nil {
+				if !st.waiting(it) {
 					continue
 				}
 				it.Triaged = true
@@ -522,7 +523,7 @@ func AckIntake(opts AckOptions) (AckResult, error) {
 
 	pending, prioPending := 0, 0
 	for _, it := range st.Items {
-		if it.Triaged || st.Sources[it.SourceID] == nil {
+		if !st.waiting(it) {
 			continue
 		}
 		pending++

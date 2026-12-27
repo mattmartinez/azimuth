@@ -79,7 +79,7 @@ Usage:
   azimuth init [--write my-rig] [flags]         Detect GPU/RAM/engines and scaffold configs (supports --from-llama-swap & --from-ledger)
   azimuth serve [config-dir] [flags]            Compile, watch, refresh hourly, and serve the web UI
   azimuth ack [config-dir] [flags]              Inspect or acknowledge pending upstream inbox items
-  azimuth import <file> [flags]                 Import a llama-bench, KLD, Inspect AI, ledger, or canonical run
+  azimuth import <file>... [flags]              Import a llama-bench, KLD, Inspect AI, ledger, KILN, swe26, SREGym, or canonical run
   azimuth export [config-dir] [family] [flags]  Export Markdown Rig Card, recipe JSON, or self-contained static site (--format site)
   azimuth compile [flags]                       Compile YAML configs into static /api/*.json files
   azimuth healthcheck [--url <url>]             Probe /api/health.json (for Docker / k8s readiness)
@@ -91,6 +91,7 @@ Examples:
   azimuth serve my-rig --open
   azimuth ack my-rig --through 2026-04-12T12:00:00Z
   azimuth import bench.json --config-dir my-rig
+  azimuth import results.jsonl --config-dir my-rig --run 'muse-s*' --thinking high --time-limit 1200 --ctx 196608
   azimuth export my-rig --format markdown --base-url https://you.github.io/rig/
   azimuth export my-rig --format site --out ./dist
   azimuth serve examples --skip-network
@@ -405,13 +406,17 @@ func cmdImport(args []string) int {
 	fsFlags := flag.NewFlagSet("import", flag.ContinueOnError)
 	configDir := fsFlags.String("config-dir", "", "Config directory containing lineage.yaml (writes into <config-dir>/runs/)")
 	format := fsFlags.String("format", "auto", "Input format: auto | llama-bench | kld | inspect | inference-ledger | kiln-run | swe26 | sregym | canonical")
-	runName := fsFlags.String("run", "", "Optional run name or glob selector for multi-run ledgers, swe26, or sregym JSONL")
+	runName := fsFlags.String("run", "", "Select runs by name, comma list, or glob (ledgers, KILN runs, swe26, and sregym JSONL)")
 	runID := fsFlags.String("id", "", "Optional explicit run_id override for the written receipt")
 	rig := fsFlags.String("rig", "", "Optional hardware/rig label (e.g. 'RTX 5070 Ti' or 'Apple M5 Pro')")
-	model := fsFlags.String("model", "", "Optional model identifier override")
+	model := fsFlags.String("model", "", "Select rows by model (swe26 and sregym JSONL), or name the model (every other format)")
+	label := fsFlags.String("label", "", "Model name for the receipt. Needed to pool seeds that use different model names")
+	engine := fsFlags.String("engine", "", "Engine name for the receipt. Needed to pool seeds from different engine builds")
+	thinking := fsFlags.String("thinking", "", "Thinking level, when the results don't record it (e.g. high)")
+	timeLimit := fsFlags.Int("time-limit", 0, "Time limit per task in seconds, when the results don't record it")
 	dataset := fsFlags.String("dataset", "", "Optional dataset/corpus name (useful for KLD logs)")
 	reference := fsFlags.String("reference", "", "Optional reference model for KL divergence")
-	ctxLen := fsFlags.Int("ctx", 0, "Optional context length override")
+	ctxLen := fsFlags.Int("ctx", 0, "Context length, when the results don't record it")
 	command := fsFlags.String("command", "", "Optional command line recorded in the receipt")
 	force := fsFlags.Bool("force", false, "Overwrite an existing run record with the same ID")
 
@@ -462,6 +467,10 @@ func cmdImport(args []string) int {
 		RunID:      *runID,
 		Rig:        *rig,
 		Model:      *model,
+		Label:      strings.TrimSpace(*label),
+		Engine:     strings.TrimSpace(*engine),
+		Thinking:   strings.TrimSpace(*thinking),
+		TimeLimit:  *timeLimit,
 		Dataset:    *dataset,
 		Reference:  *reference,
 		Context:    ctxPtr,
@@ -488,6 +497,9 @@ func cmdImport(args []string) int {
 	if len(res.AvailableRuns) > 1 {
 		summary["available_runs"] = res.AvailableRuns
 	}
+	if len(res.Notes) > 0 {
+		summary["notes"] = res.Notes
+	}
 	out, _ := json.MarshalIndent(summary, "", "  ")
 	fmt.Println(string(out))
 	return 0
@@ -498,7 +510,7 @@ func needsImportValue(flagArg string) bool {
 		return false
 	}
 	switch strings.TrimLeft(flagArg, "-") {
-	case "config-dir", "format", "run", "id", "rig", "model", "dataset", "reference", "ctx", "command":
+	case "config-dir", "format", "run", "id", "rig", "model", "label", "engine", "thinking", "time-limit", "dataset", "reference", "ctx", "command":
 		return true
 	default:
 		return false

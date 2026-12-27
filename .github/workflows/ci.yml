@@ -41,6 +41,10 @@ jobs:
           test -f /tmp/ci-out/tree.json
           test -f /tmp/ci-out/status.json
           test -f /tmp/ci-out/health.json
+      - name: Check the page in headless Chrome
+        run: |
+          python3 scripts/check-ui.py --binary /tmp/azimuth
+          node scripts/check-keyboard.mjs --binary /tmp/azimuth
 
   docker:
     runs-on: ubuntu-latest

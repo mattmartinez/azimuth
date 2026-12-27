@@ -9,13 +9,16 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// KILN run.json, swe26 JSONL, and SREGym JSONL importers with pooled multi-seed statistics.
+// Importers for KILN run.json records, swe26 JSONL, and SREGym JSONL. Each one reads its source into
+// examRun values. poolExamRuns then checks that the runs share one setup, groups them into seeds, and
+// builds one receipt.
 
 type kilnRunJSON struct {
 	V        int            `json:"v"`
@@ -36,42 +39,62 @@ type kilnRunJSON struct {
 		Version string `json:"version"`
 		Build   string `json:"build"`
 	} `json:"engine"`
-	Score *struct {
-		Solved   int `json:"solved"`
-		Done     int `json:"done"`
-		Of       int `json:"of"`
-		Timeouts int `json:"timeouts"`
-	} `json:"score"`
+	Score *kilnScore `json:"score"`
 }
 
-type swe26Row struct {
-	Suite     string   `json:"suite"`
-	Run       string   `json:"run"`
-	KilnRun   string   `json:"kiln_run"`
-	Model     string   `json:"model"`
-	Task      string   `json:"task"`
-	Passed    *bool    `json:"passed"`
-	TimedOut  bool     `json:"timed_out"`
-	Secs      *float64 `json:"secs"`
-	OutTokens *float64 `json:"out_tokens"`
-	Turns     *int     `json:"turns"`
-	TS        string   `json:"ts"`
+type kilnScore struct {
+	Solved int `json:"solved"`
+	Done   int `json:"done"`
+	Of     int `json:"of"`
 }
 
-type sregymRow struct {
-	Suite            string   `json:"suite"`
-	TS               string   `json:"ts"`
-	Model            string   `json:"model"`
-	Run              string   `json:"run"`
-	KilnRun          string   `json:"kiln_run"`
-	Agent            string   `json:"agent"`
-	Profile          string   `json:"profile"`
-	Problem          string   `json:"problem"`
-	MitigationPassed *bool    `json:"mitigation_passed"`
-	TTMSecs          *float64 `json:"ttm_s"`
-	Secs             *float64 `json:"secs"`
-	OutTokens        *float64 `json:"out_tokens"`
-	RunStatus        string   `json:"run_status"`
+// examSetup is everything that must match before runs pool into one receipt. An empty field means the
+// source didn't record it.
+type examSetup struct {
+	Suite     string `json:"suite"`
+	Engine    string `json:"engine,omitempty"`
+	Context   string `json:"context,omitempty"`
+	Thinking  string `json:"thinking,omitempty"`
+	TimeLimit string `json:"time_limit_s,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	Agent     string `json:"agent,omitempty"`
+}
+
+var examSetupFields = []struct {
+	label string
+	field func(*examSetup) *string
+}{
+	{"suite", func(s *examSetup) *string { return &s.Suite }},
+	{"engine", func(s *examSetup) *string { return &s.Engine }},
+	{"context", func(s *examSetup) *string { return &s.Context }},
+	{"thinking level", func(s *examSetup) *string { return &s.Thinking }},
+	{"time limit", func(s *examSetup) *string { return &s.TimeLimit }},
+	{"profile", func(s *examSetup) *string { return &s.Profile }},
+	{"agent", func(s *examSetup) *string { return &s.Agent }},
+}
+
+// taskResult is the last result row for one task in one run. Passed is nil when the run never graded it.
+type taskResult struct {
+	Task      string  `json:"task"`
+	Passed    *bool   `json:"passed"`
+	Secs      float64 `json:"secs,omitempty"`
+	OutTokens float64 `json:"out_tokens,omitempty"`
+	FixSecs   float64 `json:"fix_secs,omitempty"`
+}
+
+// examRun is one KILN run, or the JSONL rows that share a run name, a model, and a setup.
+type examRun struct {
+	ID      string       `json:"id,omitempty"`
+	Name    string       `json:"name"`
+	Model   string       `json:"model,omitempty"`
+	Setup   examSetup    `json:"setup"`
+	Planned []string     `json:"planned,omitempty"`
+	Tasks   []taskResult `json:"tasks"`
+	Score   *kilnScore   `json:"score,omitempty"` // only when KILN kept the score but the result rows are gone
+	Done    bool         `json:"done"`
+	Started string       `json:"started,omitempty"`
+	Ended   string       `json:"ended,omitempty"`
+	command string       // shown in the receipt, but not evidence, so it stays out of the hash
 }
 
 func isKilnRunObject(obj map[string]any) bool {
@@ -98,7 +121,7 @@ func detectJSONLRowFormat(obj map[string]any) string {
 		return ""
 	}
 	suite := strings.ToLower(strings.TrimSpace(asString(obj["suite"])))
-	if suite == "swe26" || strings.HasPrefix(suite, "swe26") {
+	if strings.HasPrefix(suite, "swe26") {
 		return "swe26"
 	}
 	if suite == "sregym" {
@@ -192,11 +215,7 @@ func matchRunSelector(name, selector string) bool {
 	return false
 }
 
-func readJSONLObjects(path string) []map[string]any {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
+func parseJSONLObjects(raw []byte) []map[string]any {
 	out := []map[string]any{}
 	for _, line := range bytes.Split(raw, []byte("\n")) {
 		line = bytes.TrimSpace(line)
@@ -238,745 +257,719 @@ func expandResultPatterns(patterns []string) []string {
 	return out
 }
 
-func kilnReadRows(kr *kilnRunJSON) []map[string]any {
-	files := expandResultPatterns(kr.Results)
-	var found []map[string]any
-	for _, f := range files {
-		for _, obj := range readJSONLObjects(f) {
-			if strings.TrimSpace(asString(obj["task"])) != "" || strings.TrimSpace(asString(obj["problem"])) != "" {
-				found = append(found, obj)
-			}
-		}
+func trimmed(v any) string {
+	return strings.TrimSpace(asString(v))
+}
+
+func positive(v any) float64 {
+	if f, ok := asFloat(v); ok && f > 0 {
+		return f
 	}
-	var mine []map[string]any
-	if kr.ID != "" {
-		for _, r := range found {
-			if asString(r["kiln_run"]) == kr.ID {
-				mine = append(mine, r)
-			}
-		}
+	return 0
+}
+
+func positiveInt(v any) string {
+	if f := positive(v); f >= 1 {
+		return strconv.Itoa(int(f))
 	}
-	if len(mine) == 0 {
-		for _, r := range found {
-			if asString(r["kiln_run"]) != "" {
-				continue
-			}
-			if kr.Name != "" && asString(r["run"]) == kr.Name && (kr.Model == "" || asString(r["model"]) == "" || asString(r["model"]) == kr.Model) {
-				mine = append(mine, r)
-			}
-		}
+	return ""
+}
+
+func rowTask(row map[string]any) string {
+	if t := trimmed(row["task"]); t != "" {
+		return t
 	}
-	if len(mine) == 0 && len(found) > 0 {
-		pairs := map[string]bool{}
-		for _, r := range found {
-			pairs[asString(r["run"])+"|"+asString(r["model"])] = true
-		}
-		if len(pairs) == 1 {
-			mine = found
-		}
+	return trimmed(row["problem"])
+}
+
+func rowSetup(row map[string]any) examSetup {
+	return examSetup{
+		Suite:     strings.ToLower(trimmed(row["suite"])),
+		Context:   positiveInt(row["context"]),
+		Thinking:  trimmed(row["thinking"]),
+		TimeLimit: positiveInt(row["time_limit_s"]),
+		Profile:   trimmed(row["profile"]),
+		Agent:     trimmed(row["agent"]),
 	}
-	// Last row per task/problem wins, matching KILN's runs.py.
-	order := []string{}
-	byKey := map[string]map[string]any{}
-	for _, r := range mine {
-		k := strings.TrimSpace(asString(r["task"]))
-		if k == "" {
-			k = strings.TrimSpace(asString(r["problem"]))
-		}
-		if k == "" {
-			continue
-		}
-		if _, exists := byKey[k]; !exists {
-			order = append(order, k)
-		}
-		byKey[k] = r
+}
+
+func rowResult(row map[string]any) taskResult {
+	grade, graded := row["passed"].(bool)
+	if raw, incident := row["mitigation_passed"]; incident {
+		// SREGym models grade their own diagnosis. Only the mitigation check is independent.
+		grade, graded = raw.(bool)
 	}
-	res := make([]map[string]any, 0, len(order))
-	for _, k := range order {
-		res = append(res, byKey[k])
+	res := taskResult{Task: rowTask(row), Secs: positive(row["secs"]), OutTokens: positive(row["out_tokens"])}
+	if graded {
+		res.Passed = &grade
+		if grade {
+			res.FixSecs = positive(row["ttm_s"])
+		}
 	}
 	return res
 }
 
-type seedSummary struct {
-	name       string
-	passed     int
-	total      int
-	elapsedMin *float64
-	outTokens  *float64
-	ttmVals    []float64
-	taskPass   map[string]bool
-	incomplete bool
+// lastPerTask keeps the last row of each task, sorted by task name. KILN scores a run the same way.
+func lastPerTask(rows []map[string]any) []taskResult {
+	byTask := map[string]taskResult{}
+	for _, row := range rows {
+		if res := rowResult(row); res.Task != "" {
+			byTask[res.Task] = res
+		}
+	}
+	out := make([]taskResult, 0, len(byTask))
+	for _, res := range byTask {
+		out = append(out, res)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Task < out[j].Task })
+	return out
 }
 
-func buildPooledTaskRunRecord(
-	suite string,
-	harnessName string,
-	model string,
-	engine string,
-	executedAt string,
-	command string,
-	ctxLen *int,
-	extra map[string]string,
-	seeds []seedSummary,
-	rateKey string,
-	rateLabel string,
-	timeKey string,
-	timeLabel string,
-	timeUnit string,
-) (*RunRecord, error) {
-	if len(seeds) == 0 {
-		return nil, fmt.Errorf("no graded runs found for %s", suite)
-	}
-
-	taskStats := map[string]*TaskOutcome{}
-	totalPassed, totalGraded := 0, 0
-	seedScores := make([]float64, 0, len(seeds))
-	seedOf := 0
-	var elapsedMins []float64
-	var outToks []float64
-	var allTTM []float64
-	anyPartial := false
-
-	for _, s := range seeds {
-		if s.total <= 0 {
+// kilnRows returns the result rows that belong to one KILN run. It follows read_rows in KILN's runs.py,
+// so a run that crashed before its first result never picks up the rows of another run.
+func kilnRows(kr *kilnRunJSON) []map[string]any {
+	files := expandResultPatterns(kr.Results)
+	var mine, unclaimed []map[string]any
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
 			continue
 		}
-		if seedOf == 0 {
-			seedOf = s.total
-		} else if s.total != seedOf {
-			seedOf = -1 // varying denominator across seeds
-		}
-		totalPassed += s.passed
-		totalGraded += s.total
-		seedScores = append(seedScores, float64(s.passed))
-		if s.incomplete {
-			anyPartial = true
-		}
-		if s.elapsedMin != nil && *s.elapsedMin > 0 {
-			elapsedMins = append(elapsedMins, *s.elapsedMin)
-		}
-		if s.outTokens != nil && *s.outTokens > 0 {
-			outToks = append(outToks, *s.outTokens)
-		}
-		allTTM = append(allTTM, s.ttmVals...)
-		for t, ok := range s.taskPass {
-			st := taskStats[t]
-			if st == nil {
-				st = &TaskOutcome{Task: t}
-				taskStats[t] = st
+		for _, row := range parseJSONLObjects(raw) {
+			if rowTask(row) == "" {
+				continue
 			}
-			st.Total++
-			if ok {
-				st.Passed++
+			switch owner := trimmed(row["kiln_run"]); {
+			case owner == "":
+				unclaimed = append(unclaimed, row)
+			case owner == kr.ID:
+				mine = append(mine, row)
 			}
 		}
 	}
-	if totalGraded == 0 {
-		return nil, fmt.Errorf("no graded task outcomes found for %s", suite)
+	if len(mine) > 0 {
+		return mine
 	}
-
-	perTask := make([]TaskOutcome, 0, len(taskStats))
-	taskNames := make([]string, 0, len(taskStats))
-	for _, st := range taskStats {
-		perTask = append(perTask, *st)
-		taskNames = append(taskNames, st.Task)
-	}
-	sort.Slice(perTask, func(i, j int) bool { return perTask[i].Task < perTask[j].Task })
-	sort.Strings(taskNames)
-	if len(taskNames) > 0 && seedOf > 0 && seedOf < len(taskNames) {
-		anyPartial = true
-	}
-
-	ratePct := math.RoundToEven((float64(totalPassed)*100.0/float64(totalGraded))*10) / 10
-	ciLo, ciHi := WilsonCI95(totalPassed, totalGraded)
-	se := BinomialStderr(ratePct, totalGraded, true)
-	nSeeds := len(seedScores)
-	passCopy, totCopy := totalPassed, totalGraded
-
-	primaryMetric := RunMetric{
-		Key:         rateKey,
-		Label:       rateLabel,
-		Value:       ratePct,
-		Stderr:      se,
-		CILow:       &ciLo,
-		CIHigh:      &ciHi,
-		Passed:      &passCopy,
-		Total:       &totCopy,
-		Seeds:       seedScores,
-		SeedCount:   &nSeeds,
-		Unit:        "%",
-		Direction:   "higher",
-		SampleCount: &totCopy,
-	}
-	if seedOf > 0 {
-		so := seedOf
-		primaryMetric.SeedOf = &so
-	}
-
-	metrics := []RunMetric{primaryMetric}
-	if len(allTTM) > 0 && timeKey == "mean_ttm_s" {
-		m, mse, mlo, mhi := sampleMeanAndSE(allTTM)
-		n := len(allTTM)
-		metrics = append(metrics, RunMetric{
-			Key:         timeKey,
-			Label:       timeLabel,
-			Value:       math.RoundToEven(m*10) / 10,
-			Stderr:      mse,
-			CILow:       mlo,
-			CIHigh:      mhi,
-			SeedCount:   &n,
-			Unit:        timeUnit,
-			Direction:   "lower",
-			SampleCount: &n,
-		})
-	} else if len(elapsedMins) > 0 {
-		m, mse, mlo, mhi := sampleMeanAndSE(elapsedMins)
-		n := len(elapsedMins)
-		roundedSeeds := make([]float64, len(elapsedMins))
-		for i, v := range elapsedMins {
-			roundedSeeds[i] = math.RoundToEven(v*10) / 10
+	names := map[string]bool{}
+	for _, row := range unclaimed {
+		run, model := trimmed(row["run"]), trimmed(row["model"])
+		names[run+"\x00"+model] = true
+		if run == kr.Name && (kr.Model == "" || model == kr.Model) {
+			mine = append(mine, row)
 		}
-		metrics = append(metrics, RunMetric{
-			Key:         timeKey,
-			Label:       timeLabel,
-			Value:       math.RoundToEven(m*10) / 10,
-			Stderr:      mse,
-			CILow:       mlo,
-			CIHigh:      mhi,
-			Seeds:       roundedSeeds,
-			SeedCount:   &n,
-			Unit:        timeUnit,
-			Direction:   "lower",
-			SampleCount: &n,
-		})
 	}
-	if len(outToks) > 0 {
-		ktoks := make([]float64, len(outToks))
-		for i, v := range outToks {
-			ktoks[i] = math.RoundToEven((v/1000.0)*10) / 10
+	if len(mine) > 0 || len(names) != 1 {
+		return mine
+	}
+	// One run, under a name of its own. It is this run only if this run wrote the file.
+	started, err := time.Parse(time.RFC3339, kr.Started)
+	for _, f := range files {
+		if info, serr := os.Stat(f); err == nil && serr == nil && info.ModTime().Before(started) {
+			return nil
 		}
-		m, mse, mlo, mhi := sampleMeanAndSE(ktoks)
-		n := len(ktoks)
-		metrics = append(metrics, RunMetric{
-			Key:         "out_ktok",
-			Label:       "Output tokens per run",
-			Value:       math.RoundToEven(m*10) / 10,
-			Stderr:      mse,
-			CILow:       mlo,
-			CIHigh:      mhi,
-			Seeds:       ktoks,
-			SeedCount:   &n,
-			Unit:        "ktok",
-			Direction:   "lower",
-			SampleCount: &n,
-		})
 	}
-
-	taskDesc := fmt.Sprintf("%s (%d tasks)", suite, len(taskNames))
-	if len(taskNames) == 0 && seedOf > 0 {
-		taskDesc = fmt.Sprintf("%s (%d tasks)", suite, seedOf)
-	}
-	taskSet := strings.Join(taskNames, ",")
-
-	status := "completed"
-	if anyPartial {
-		status = "partial"
-	}
-	cond := RunConditions{
-		ContextLen:  ctxLen,
-		SampleCount: &totCopy,
-		TaskSet:     taskSet,
-	}
-	if len(extra) > 0 {
-		cond.Extra = extra
-	}
-
-	meta := LookupSuite(suite)
-	return &RunRecord{
-		SchemaVersion: SchemaVersion,
-		Source:        "imported",
-		Status:        status,
-		Suite:         suite,
-		SuiteLabel:    meta.Label,
-		Task:          taskDesc,
-		Harness:       RunHarness{Name: harnessName},
-		ExecutedAt:    executedAt,
-		Subject: RunSubject{
-			Model:  model,
-			Engine: engine,
-		},
-		Conditions: cond,
-		Artifact: RunArtifact{
-			Command: command,
-		},
-		Metrics: metrics,
-		PerTask: perTask,
-	}, nil
+	return unclaimed
 }
 
-func parseKilnRunFiles(paths []string) (*RunRecord, string, error) {
+func readKilnRuns(paths []string, runFilter string) ([]examRun, []string, error) {
+	runs := []examRun{}
+	names := []string{}
+	seenID := map[string]bool{}
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading %s: %w", p, err)
+		}
+		var kr kilnRunJSON
+		if err := json.Unmarshal(raw, &kr); err != nil {
+			return nil, nil, fmt.Errorf("parsing %s: %w", p, err)
+		}
+		if kr.ID == "" && kr.Name == "" {
+			return nil, nil, fmt.Errorf("%s is not a KILN run record", p)
+		}
+		if kr.ID != "" && seenID[kr.ID] {
+			continue // the same run given twice counts once
+		}
+		seenID[kr.ID] = true
+		name := strings.TrimSpace(kr.Name)
+		if name == "" {
+			name = kr.ID
+		}
+		names = append(names, name)
+		if !matchRunSelector(name, runFilter) {
+			continue
+		}
+
+		run := examRun{
+			ID:      kr.ID,
+			Name:    name,
+			Model:   trimmed(kr.Settings["model_id"]),
+			Planned: kr.Tasks,
+			Done:    kr.Status == "" || kr.Status == "done",
+			Started: kr.Started,
+			Ended:   kr.Ended,
+			command: kr.Command,
+		}
+		if run.Model == "" {
+			run.Model = strings.TrimSpace(kr.Model)
+		}
+		rows := kilnRows(&kr)
+		run.Tasks = lastPerTask(rows)
+		if len(rows) > 0 {
+			run.Setup = rowSetup(rows[len(rows)-1])
+		} else if kr.Score != nil && kr.Score.Done > 0 {
+			run.Score = kr.Score
+		}
+		run.Setup.Suite = strings.ToLower(strings.TrimSpace(kr.Exam))
+		if run.Setup.Suite == "" {
+			run.Setup.Suite = "custom"
+		}
+		run.Setup.Engine = formatKilnEngine(kr.Engine.Name, kr.Engine.Version, kr.Engine.Build)
+		for _, set := range []struct {
+			field *string
+			value string
+		}{
+			{&run.Setup.Context, positiveInt(kr.Settings["context"])},
+			{&run.Setup.Thinking, trimmed(kr.Settings["thinking"])},
+			{&run.Setup.TimeLimit, positiveInt(kr.Settings["time_limit_s"])},
+		} {
+			if set.value != "" {
+				*set.field = set.value
+			}
+		}
+		runs = append(runs, run)
+	}
+	if len(runs) == 0 {
+		return nil, names, fmt.Errorf("no KILN run matches --run %q (found: %s)", runFilter, strings.Join(names, ", "))
+	}
+	sort.SliceStable(runs, func(i, j int) bool {
+		if runs[i].Started != runs[j].Started {
+			return runs[i].Started < runs[j].Started
+		}
+		return runs[i].ID < runs[j].ID
+	})
+	return runs, names, nil
+}
+
+func readRowRuns(paths []string, format, runFilter, modelFilter string) ([]examRun, []string, error) {
+	type bucket struct {
+		run  examRun
+		rows []map[string]any
+	}
+	buckets := map[string]*bucket{}
+	order := []string{}
+	seen := map[string]bool{}
 	sorted := append([]string(nil), paths...)
 	sort.Strings(sorted)
-	h := sha256.New()
-
-	var suite, model, engine, executedAt, command string
-	var ctxLen *int
-	extra := map[string]string{}
-	var seeds []seedSummary
-
 	for _, p := range sorted {
 		raw, err := os.ReadFile(p)
 		if err != nil {
-			return nil, "", fmt.Errorf("reading %s: %w", p, err)
+			return nil, nil, fmt.Errorf("reading %s: %w", p, err)
 		}
-		h.Write(raw)
-		h.Write([]byte{'\n'})
+		for _, row := range parseJSONLObjects(raw) {
+			if rowTask(row) == "" {
+				continue
+			}
+			name := trimmed(row["run"])
+			if name == "" {
+				name = filepath.Base(p)
+			}
+			seen[name] = true
+			model := trimmed(row["model"])
+			if !matchRunSelector(name, runFilter) || !matchRunSelector(model, modelFilter) {
+				continue
+			}
+			setup := rowSetup(row)
+			if setup.Suite == "" {
+				setup.Suite = format
+			}
+			id := trimmed(row["kiln_run"])
+			key := fmt.Sprintf("%q %q %q %q", id, name, model, setup)
+			b := buckets[key]
+			if b == nil {
+				b = &bucket{run: examRun{ID: id, Name: name, Model: model, Setup: setup, Done: true}}
+				buckets[key] = b
+				order = append(order, key)
+			}
+			b.rows = append(b.rows, row)
+			if ts := trimmed(row["ts"]); ts > b.run.Ended {
+				b.run.Ended = ts
+			}
+		}
+	}
 
-		var kr kilnRunJSON
-		if err := json.Unmarshal(raw, &kr); err != nil {
-			return nil, "", fmt.Errorf("parsing %s: %w", p, err)
-		}
-		exam := strings.ToLower(strings.TrimSpace(kr.Exam))
-		if exam == "" {
-			exam = "custom"
-		}
-		if suite == "" {
-			suite = exam
-		} else if suite != exam {
-			return nil, "", fmt.Errorf("cannot pool mixed KILN exams (%s and %s)", suite, exam)
-		}
-		if model == "" {
-			if mid := strings.TrimSpace(asString(kr.Settings["model_id"])); mid != "" {
-				model = mid
-			} else {
-				model = strings.TrimSpace(kr.Model)
-			}
-		}
-		if eng := formatKilnEngine(kr.Engine.Name, kr.Engine.Version, kr.Engine.Build); eng != "" {
-			engine = eng
-		}
-		if kr.Ended != "" && (executedAt == "" || kr.Ended > executedAt) {
-			executedAt = kr.Ended
-		} else if executedAt == "" && kr.Started != "" {
-			executedAt = kr.Started
-		}
-		if command == "" && kr.Command != "" {
-			command = kr.Command
-		}
-		if ctxLen == nil {
-			if c, ok := asFloat(kr.Settings["context"]); ok && c > 0 {
-				v := int(c)
-				ctxLen = &v
-			}
-		}
-		if th := strings.TrimSpace(asString(kr.Settings["thinking"])); th != "" && extra["thinking"] == "" {
-			extra["thinking"] = th
-		}
-		if tl, ok := asFloat(kr.Settings["time_limit_s"]); ok && tl > 0 && extra["time_limit_s"] == "" {
-			extra["time_limit_s"] = strconv.Itoa(int(tl))
-		}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(order) == 0 {
+		return nil, names, fmt.Errorf("no matching %s rows found (available runs: %s)", format, strings.Join(names, ", "))
+	}
+	runs := make([]examRun, 0, len(order))
+	for _, key := range order {
+		b := buckets[key]
+		b.run.Tasks = lastPerTask(b.rows)
+		runs = append(runs, b.run)
+	}
+	return runs, names, nil
+}
 
-		rows := kilnReadRows(&kr)
-		ss := seedSummary{
-			name:     kr.Name,
-			taskPass: map[string]bool{},
-		}
-		if kr.Status != "done" && kr.Status != "" {
-			ss.incomplete = true
-		}
+// examSeed is one full pass over the exam. KILN can record each task as a run of its own, so a seed
+// can hold several runs.
+type examSeed struct {
+	name, model, engine string
+	covered             map[string]bool
+	graded              map[string]bool
+	passed, total       int
+	secs, outTokens     float64
+	noSecs, noTokens    bool
+	countsOnly          bool
+	fixSecs             map[string]float64 // only the tasks it fixed
+}
 
-		if suite == "sregym" {
-			var secsSum, outSum float64
-			hasSecs, hasOut := false, false
-			for _, r := range rows {
-				prob := strings.TrimSpace(asString(r["problem"]))
-				if prob == "" {
-					prob = strings.TrimSpace(asString(r["task"]))
-				}
-				if prof := strings.TrimSpace(asString(r["profile"])); prof != "" && extra["profile"] == "" {
-					extra["profile"] = prof
-				}
-				if ag := strings.TrimSpace(asString(r["agent"])); ag != "" && extra["agent"] == "" {
-					extra["agent"] = ag
-				}
-				if mp, ok := r["mitigation_passed"].(bool); ok {
-					ss.total++
-					if mp {
-						ss.passed++
-					}
-					if prob != "" {
-						ss.taskPass[prob] = mp
-					}
-				}
-				if ttm, ok := asFloat(r["ttm_s"]); ok && ttm > 0 {
-					ss.ttmVals = append(ss.ttmVals, ttm)
-				}
-				if s, ok := asFloat(r["secs"]); ok && s > 0 {
-					secsSum += s
-					hasSecs = true
-				}
-				if ot, ok := asFloat(r["out_tokens"]); ok && ot > 0 {
-					outSum += ot
-					hasOut = true
-				}
-			}
-			if hasSecs {
-				m := secsSum / 60.0
-				ss.elapsedMin = &m
-			}
-			if hasOut {
-				ss.outTokens = &outSum
-			}
-		} else if len(rows) > 0 {
-			var secsSum, outSum float64
-			hasSecs, hasOut := false, false
-			for _, r := range rows {
-				task := strings.TrimSpace(asString(r["task"]))
-				if passed, ok := r["passed"].(bool); ok {
-					ss.total++
-					if passed {
-						ss.passed++
-					}
-					if task != "" {
-						ss.taskPass[task] = passed
-					}
-				}
-				if s, ok := asFloat(r["secs"]); ok && s > 0 {
-					secsSum += s
-					hasSecs = true
-				}
-				if ot, ok := asFloat(r["out_tokens"]); ok && ot > 0 {
-					outSum += ot
-					hasOut = true
-				}
-			}
-			if hasSecs {
-				m := secsSum / 60.0
-				ss.elapsedMin = &m
-			}
-			if hasOut {
-				ss.outTokens = &outSum
-			}
-		} else if kr.Score != nil && kr.Score.Of > 0 {
-			ss.passed = kr.Score.Solved
-			ss.total = kr.Score.Of
-			if kr.Score.Done < kr.Score.Of {
-				ss.incomplete = true
-			}
+// covers lists the tasks a run has results for.
+func (r *examRun) covers() []string {
+	if r.Score != nil {
+		return r.Planned
+	}
+	out := []string{}
+	for _, t := range r.Tasks {
+		if t.Passed != nil {
+			out = append(out, t.Task)
 		}
+	}
+	return out
+}
 
-		// Fallback to started->ended wall time if row secs were unavailable.
-		if ss.elapsedMin == nil && kr.Started != "" && kr.Ended != "" {
-			if t0, err1 := time.Parse(time.RFC3339, kr.Started); err1 == nil {
-				if t1, err2 := time.Parse(time.RFC3339, kr.Ended); err2 == nil && t1.After(t0) {
-					m := t1.Sub(t0).Minutes()
-					ss.elapsedMin = &m
-				}
+func (s *examSeed) add(r *examRun) {
+	if r.Score == nil && len(r.covers()) == 0 {
+		return // crashed before its first result
+	}
+	for _, t := range r.covers() {
+		s.covered[t] = true
+	}
+	if r.Score != nil {
+		s.countsOnly = true
+		s.passed += r.Score.Solved
+		s.total += r.Score.Done
+		s.noTokens = true
+		if m := wallSecs(r.Started, r.Ended); m > 0 {
+			s.secs += m
+		} else {
+			s.noSecs = true
+		}
+		return
+	}
+	rowSecs, missingSecs := 0.0, false
+	for _, t := range r.Tasks {
+		if t.Passed == nil {
+			continue
+		}
+		s.graded[t.Task] = *t.Passed
+		s.total++
+		if *t.Passed {
+			s.passed++
+		}
+		rowSecs += t.Secs
+		missingSecs = missingSecs || t.Secs == 0
+		s.outTokens += t.OutTokens
+		s.noTokens = s.noTokens || t.OutTokens == 0
+		if t.FixSecs > 0 {
+			s.fixSecs[t.Task] = t.FixSecs
+		}
+	}
+	if rowSecs == 0 {
+		// The rows have no times at all, so use the time KILN measured around the run.
+		rowSecs = wallSecs(r.Started, r.Ended)
+		missingSecs = rowSecs == 0
+	}
+	s.secs += rowSecs
+	s.noSecs = s.noSecs || missingSecs
+}
+
+func wallSecs(started, ended string) float64 {
+	t0, err0 := time.Parse(time.RFC3339, started)
+	t1, err1 := time.Parse(time.RFC3339, ended)
+	if err0 != nil || err1 != nil || !t1.After(t0) {
+		return 0
+	}
+	return t1.Sub(t0).Seconds()
+}
+
+// groupSeeds puts runs with the same name and model into one seed while they cover different tasks.
+// A task that repeats starts another seed.
+func groupSeeds(runs []examRun) []*examSeed {
+	seeds := []*examSeed{}
+	for i := range runs {
+		r := &runs[i]
+		var home *examSeed
+		for _, s := range seeds {
+			if s.name != r.Name || s.model != r.Model {
+				continue
+			}
+			repeats := false
+			for _, t := range r.covers() {
+				repeats = repeats || s.covered[t]
+			}
+			if !repeats {
+				home = s
+				break
 			}
 		}
-		if ss.total > 0 {
-			seeds = append(seeds, ss)
+		if home == nil {
+			home = &examSeed{name: r.Name, model: r.Model, engine: r.Setup.Engine, covered: map[string]bool{}, graded: map[string]bool{}, fixSecs: map[string]float64{}}
+			seeds = append(seeds, home)
+		}
+		home.add(r)
+	}
+	return seeds
+}
+
+// fillSetup applies --ctx, --thinking, and --time-limit. They fill in what the source didn't record.
+// They never replace a recorded setting, because that would hide a mixed setup.
+func fillSetup(runs []examRun, opts ImportOptions) error {
+	context, limit := "", ""
+	if opts.Context != nil && *opts.Context > 0 {
+		context = strconv.Itoa(*opts.Context)
+	}
+	if opts.TimeLimit > 0 {
+		limit = strconv.Itoa(opts.TimeLimit)
+	}
+	for i := range runs {
+		setup := &runs[i].Setup
+		for _, f := range []struct {
+			flag, value string
+			field       *string
+		}{
+			{"--ctx", context, &setup.Context},
+			{"--thinking", strings.TrimSpace(opts.Thinking), &setup.Thinking},
+			{"--time-limit", limit, &setup.TimeLimit},
+		} {
+			if f.value == "" {
+				continue
+			}
+			if *f.field == "" {
+				*f.field = f.value
+			} else if !strings.EqualFold(*f.field, f.value) {
+				return fmt.Errorf("%s %s contradicts %s, which recorded %s", f.flag, f.value, runs[i].Name, *f.field)
+			}
+		}
+	}
+	return nil
+}
+
+var versionPrefixRe = regexp.MustCompile(`\bv(\d)`)
+
+// describeSplit lists which runs recorded which value. It returns "" when all runs agree.
+func describeSplit(label string, runs []examRun, value func(*examRun) string) string {
+	type group struct {
+		text string
+		runs []string
+	}
+	groups := []*group{}
+	byKey := map[string]*group{}
+	for i := range runs {
+		text := value(&runs[i])
+		// KILN has written the same build as "Basalt v0.11.0" and as "basalt 0.11.0".
+		key := strings.ToLower(text)
+		if label == "engine" {
+			key = versionPrefixRe.ReplaceAllString(key, "$1")
+		}
+		g := byKey[key]
+		if g == nil {
+			if text == "" {
+				text = "not recorded"
+			}
+			g = &group{text: text}
+			byKey[key] = g
+			groups = append(groups, g)
+		}
+		known := false
+		for _, n := range g.runs {
+			known = known || n == runs[i].Name
+		}
+		if !known {
+			g.runs = append(g.runs, runs[i].Name)
+		}
+	}
+	if len(groups) < 2 {
+		return ""
+	}
+	parts := []string{}
+	for i, g := range groups {
+		if i == 6 {
+			parts = append(parts, fmt.Sprintf("and %d more", len(groups)-i))
+			break
+		}
+		names := strings.Join(g.runs, ", ")
+		if len(g.runs) > 3 {
+			names = fmt.Sprintf("%s, +%d", strings.Join(g.runs[:3], ", "), len(g.runs)-3)
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s)", g.text, names))
+	}
+	return label + " " + strings.Join(parts, ", ")
+}
+
+// checkOneSetup refuses to pool runs that differ in more than the seed. A receipt describes one setup, so
+// different test conditions never pool. Different model or engine names pool only under one given name.
+func checkOneSetup(runs []examRun, modelLabel, engineLabel string) error {
+	splits := []string{}
+	for _, f := range examSetupFields {
+		if f.label == "engine" && engineLabel != "" {
+			continue
+		}
+		if split := describeSplit(f.label, runs, func(r *examRun) string { return *f.field(&r.Setup) }); split != "" {
+			splits = append(splits, split)
+		}
+	}
+	models := ""
+	if modelLabel == "" {
+		models = describeSplit("model", runs, func(r *examRun) string { return r.Model })
+	}
+	if len(splits) == 0 && models == "" {
+		return nil
+	}
+	if len(splits) == 0 {
+		return fmt.Errorf("these runs use different model names: %s. Pass --label with one name if they are seeds of one setup, or select one setup with --run or --model", models)
+	}
+	if models != "" {
+		splits = append(splits, models)
+	}
+	return fmt.Errorf("these runs have different setups: %s. Import each setup on its own", strings.Join(splits, "; "))
+}
+
+func hashExamRuns(runs []examRun) string {
+	raw, _ := json.Marshal(runs)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// poolExamRuns builds one receipt from the runs of one setup. It returns the receipt, a hash of the
+// selected results, and notes that explain a partial receipt.
+func poolExamRuns(harness string, runs []examRun, opts ImportOptions) (*RunRecord, string, []string, error) {
+	// Hash only the selected results, before any flag fills in a setting. The receipt keeps its ID when
+	// other runs land in the same file.
+	hash := hashExamRuns(runs)
+	if err := fillSetup(runs, opts); err != nil {
+		return nil, "", nil, err
+	}
+	model, engine := strings.TrimSpace(opts.Label), strings.TrimSpace(opts.Engine)
+	if model == "" && harness == "kiln" {
+		model = strings.TrimSpace(opts.Model)
+	}
+	if err := checkOneSetup(runs, model, engine); err != nil {
+		return nil, "", nil, err
+	}
+	setup := runs[0].Setup
+	if model == "" {
+		model = runs[0].Model
+	}
+	if engine == "" {
+		engine = setup.Engine
+	}
+
+	// Every seed has to grade every task that any run planned or tried.
+	planned := map[string]bool{}
+	taskCount := 0
+	finished := false
+	executedAt, command := "", ""
+	for i := range runs {
+		r := &runs[i]
+		for _, t := range r.Planned {
+			planned[t] = true
+		}
+		for _, t := range r.Tasks {
+			planned[t.Task] = true
+		}
+		if r.Score != nil && r.Score.Of > taskCount {
+			taskCount = r.Score.Of
+		}
+		finished = finished || r.Done
+		if at := r.Ended; at != "" && at > executedAt {
+			executedAt = at
+		}
+		if command == "" {
+			command = r.command
+		}
+	}
+	if executedAt == "" {
+		executedAt = runs[0].Started
+	}
+	taskNames := make([]string, 0, len(planned))
+	for t := range planned {
+		taskNames = append(taskNames, t)
+	}
+	sort.Strings(taskNames)
+	if len(taskNames) > taskCount {
+		taskCount = len(taskNames)
+	}
+
+	seeds := groupSeeds(runs)
+	notes := []string{}
+	passed, total, perSeed := 0, 0, 0
+	sameSize, countsOnly := true, false
+	perTask := map[string]*TaskOutcome{}
+	sources := []RunSource{}
+	fixes := map[string][]float64{}
+	var solved, solvedPct, minutes, kiloTokens []float64
+	for _, s := range seeds {
+		if s.total > taskCount {
+			taskCount = s.total
+		}
+	}
+	for _, s := range seeds {
+		if s.total < taskCount {
+			notes = append(notes, fmt.Sprintf("%s graded %d of %d tasks", s.name, s.total, taskCount))
+		}
+		if s.total == 0 {
+			continue
+		}
+		passed += s.passed
+		total += s.total
+		sameSize = sameSize && (perSeed == 0 || perSeed == s.total)
+		perSeed = s.total
+		countsOnly = countsOnly || s.countsOnly
+		solved = append(solved, float64(s.passed))
+		solvedPct = append(solvedPct, round1(100*float64(s.passed)/float64(s.total)))
+		if s.total == taskCount {
+			// A seed that stopped early took less time and fewer tokens than a full run.
+			if !s.noSecs {
+				minutes = append(minutes, s.secs/60)
+			}
+			if !s.noTokens {
+				kiloTokens = append(kiloTokens, s.outTokens/1000)
+			}
+		}
+		for t, ok := range s.graded {
+			if perTask[t] == nil {
+				perTask[t] = &TaskOutcome{Task: t}
+			}
+			perTask[t].Total++
+			if ok {
+				perTask[t].Passed++
+			}
+			if secs := s.fixSecs[t]; secs > 0 {
+				fixes[t] = append(fixes[t], secs)
+			}
+		}
+		source := RunSource{Name: s.name}
+		if s.model != model {
+			source.Model = s.model
+		}
+		if s.engine != engine {
+			source.Engine = s.engine
+		}
+		sources = append(sources, source)
+	}
+	if total == 0 {
+		return nil, "", nil, fmt.Errorf("no graded %s results: the run stopped before its first result, or its result files are gone", setup.Suite)
+	}
+	if !finished {
+		notes = append(notes, "KILN marks none of these runs as done")
+	}
+
+	outcomes, fixSecs := []TaskOutcome{}, []float64{}
+	if !countsOnly {
+		for t, o := range perTask {
+			if len(fixes[t]) > 0 {
+				mean, _, _, _ := sampleMeanAndSE(fixes[t])
+				o.FixSecs = round1(mean)
+			}
+			outcomes = append(outcomes, *o)
+		}
+		sort.Slice(outcomes, func(i, j int) bool { return outcomes[i].Task < outcomes[j].Task })
+		for _, o := range outcomes {
+			if o.FixSecs > 0 {
+				fixSecs = append(fixSecs, o.FixSecs)
+			}
 		}
 	}
 
 	rateKey, rateLabel := "solve_rate", "Solve rate"
-	timeKey, timeLabel, timeUnit := "run_time_min", "Elapsed per run", "min"
-	if suite == "sregym" {
+	if setup.Suite == "sregym" {
 		rateKey, rateLabel = "mitigation_rate", "Mitigation pass rate"
-		timeKey, timeLabel, timeUnit = "mean_ttm_s", "Mean time to mitigate", "s"
 	}
+	rate := round1(float64(passed) * 100 / float64(total))
+	ciLo, ciHi := WilsonCI95(passed, total)
+	primary := RunMetric{
+		Key:         rateKey,
+		Label:       rateLabel,
+		Value:       rate,
+		Stderr:      BinomialStderr(rate, total, true),
+		CILow:       &ciLo,
+		CIHigh:      &ciHi,
+		Passed:      intPtr(passed),
+		Total:       intPtr(total),
+		Seeds:       solvedPct,
+		SeedCount:   intPtr(len(solved)),
+		Unit:        "%",
+		Direction:   "higher",
+		SampleCount: intPtr(total),
+	}
+	if sameSize {
+		primary.Seeds = solved
+		primary.SeedOf = intPtr(perSeed)
+	}
+	metrics := []RunMetric{primary}
+	perRun := func(key, label, unit string, vals []float64) {
+		if len(vals) == 0 {
+			return
+		}
+		mean, se, lo, hi := sampleMeanAndSE(vals)
+		shown := make([]float64, len(vals))
+		for i, v := range vals {
+			shown[i] = round1(v)
+		}
+		metrics = append(metrics, RunMetric{
+			Key: key, Label: label, Unit: unit, Direction: "lower",
+			Value: round1(mean), Stderr: se, CILow: lo, CIHigh: hi,
+			Seeds: shown, SeedCount: intPtr(len(vals)), SampleCount: intPtr(len(vals)),
+		})
+	}
+	if setup.Suite != "sregym" {
+		perRun("run_time_min", "Elapsed per run", "min", minutes)
+	} else if len(fixSecs) > 0 {
+		// An incident the model never fixed has no time to mitigate, only the time until it gave up.
+		mean, se, lo, hi := sampleMeanAndSE(fixSecs)
+		metrics = append(metrics, RunMetric{
+			Key: fixTimeKey, Label: "Mean time to mitigate (fixed only)", Unit: "s", Direction: "lower",
+			Value: round1(mean), Stderr: se, CILow: lo, CIHigh: hi,
+			SampleCount: intPtr(len(fixSecs)),
+		})
+	}
+	perRun("out_ktok", "Output tokens per run", "ktok", kiloTokens)
 
-	rec, err := buildPooledTaskRunRecord(
-		suite, "kiln", model, engine, executedAt, command, ctxLen, extra, seeds,
-		rateKey, rateLabel, timeKey, timeLabel, timeUnit,
-	)
-	if err != nil {
-		return nil, "", err
+	cond := RunConditions{SampleCount: intPtr(total), TaskSet: strings.Join(taskNames, ",")}
+	if n, err := strconv.Atoi(setup.Context); err == nil {
+		cond.ContextLen = &n
 	}
-	return rec, hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func parseSwe26Files(paths []string, runFilter, modelFilter string) (*RunRecord, string, []string, error) {
-	sorted := append([]string(nil), paths...)
-	sort.Strings(sorted)
-	h := sha256.New()
-	h.Write([]byte("swe26|" + runFilter + "|" + modelFilter + "\n"))
-
-	type runBucket struct {
-		name   string
-		model  string
-		byTask map[string]swe26Row
-		order  []string
-		ts     string
-	}
-	buckets := map[string]*runBucket{}
-	bucketOrder := []string{}
-	allRunNames := map[string]bool{}
-	modelsSeen := map[string]bool{}
-
-	for _, p := range sorted {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, "", nil, fmt.Errorf("reading %s: %w", p, err)
-		}
-		h.Write(raw)
-		h.Write([]byte{'\n'})
-		for _, line := range bytes.Split(raw, []byte("\n")) {
-			line = bytes.TrimSpace(line)
-			if len(line) == 0 || line[0] != '{' {
-				continue
-			}
-			var r swe26Row
-			if json.Unmarshal(line, &r) != nil || strings.TrimSpace(r.Task) == "" || r.Passed == nil {
-				continue
-			}
-			runName := strings.TrimSpace(r.Run)
-			if runName == "" {
-				runName = filepath.Base(p)
-			}
-			allRunNames[runName] = true
-			if runFilter != "" && !matchRunSelector(runName, runFilter) {
-				continue
-			}
-			if modelFilter != "" && !strings.EqualFold(strings.TrimSpace(r.Model), strings.TrimSpace(modelFilter)) {
-				continue
-			}
-			key := runName + "|" + strings.TrimSpace(r.Model)
-			b := buckets[key]
-			if b == nil {
-				b = &runBucket{name: runName, model: strings.TrimSpace(r.Model), byTask: map[string]swe26Row{}}
-				buckets[key] = b
-				bucketOrder = append(bucketOrder, key)
-			}
-			if _, exists := b.byTask[r.Task]; !exists {
-				b.order = append(b.order, r.Task)
-			}
-			b.byTask[r.Task] = r
-			if r.TS != "" && r.TS > b.ts {
-				b.ts = r.TS
-			}
-			if b.model != "" {
-				modelsSeen[b.model] = true
-			}
+	extra := map[string]string{"thinking": setup.Thinking, "time_limit_s": setup.TimeLimit, "profile": setup.Profile, "agent": setup.Agent}
+	for k, v := range extra {
+		if v == "" {
+			delete(extra, k)
 		}
 	}
-
-	avail := make([]string, 0, len(allRunNames))
-	for k := range allRunNames {
-		avail = append(avail, k)
+	if len(extra) > 0 {
+		cond.Extra = extra
 	}
-	sort.Strings(avail)
-
-	if len(bucketOrder) == 0 {
-		return nil, "", avail, fmt.Errorf("no matching swe26 rows found (available runs: %s)", strings.Join(avail, ", "))
+	status := "completed"
+	if len(notes) > 0 {
+		status = "partial"
 	}
-	if len(modelsSeen) > 1 && runFilter == "" && modelFilter == "" {
-		models := make([]string, 0, len(modelsSeen))
-		for m := range modelsSeen {
-			models = append(models, m)
-		}
-		sort.Strings(models)
-		return nil, "", avail, fmt.Errorf("swe26 file contains %d models (%s); pass --run or --model to select one setup", len(models), strings.Join(models, ", "))
-	}
-
-	var model, executedAt string
-	seeds := make([]seedSummary, 0, len(bucketOrder))
-	for _, key := range bucketOrder {
-		b := buckets[key]
-		if model == "" {
-			model = b.model
-		}
-		if b.ts > executedAt {
-			executedAt = b.ts
-		}
-		ss := seedSummary{name: b.name, taskPass: map[string]bool{}}
-		var secsSum, outSum float64
-		hasSecs, hasOut := false, false
-		for _, task := range b.order {
-			r := b.byTask[task]
-			if r.Passed == nil {
-				continue
-			}
-			ss.total++
-			if *r.Passed {
-				ss.passed++
-			}
-			ss.taskPass[task] = *r.Passed
-			if r.Secs != nil && *r.Secs > 0 {
-				secsSum += *r.Secs
-				hasSecs = true
-			}
-			if r.OutTokens != nil && *r.OutTokens > 0 {
-				outSum += *r.OutTokens
-				hasOut = true
-			}
-		}
-		if hasSecs {
-			m := secsSum / 60.0
-			ss.elapsedMin = &m
-		}
-		if hasOut {
-			ss.outTokens = &outSum
-		}
-		if ss.total > 0 {
-			seeds = append(seeds, ss)
-		}
-	}
-
-	rec, err := buildPooledTaskRunRecord(
-		"swe26", "swe26", model, "", executedAt, "", nil, nil, seeds,
-		"solve_rate", "Solve rate", "run_time_min", "Elapsed per run", "min",
-	)
-	if err != nil {
-		return nil, "", avail, err
-	}
-	return rec, hex.EncodeToString(h.Sum(nil)), avail, nil
-}
-
-func parseSREGymFiles(paths []string, runFilter, modelFilter string) (*RunRecord, string, []string, error) {
-	sorted := append([]string(nil), paths...)
-	sort.Strings(sorted)
-	h := sha256.New()
-	h.Write([]byte("sregym|" + runFilter + "|" + modelFilter + "\n"))
-
-	type runBucket struct {
-		name    string
-		model   string
-		profile string
-		agent   string
-		byProb  map[string]sregymRow
-		order   []string
-		ts      string
-	}
-	buckets := map[string]*runBucket{}
-	bucketOrder := []string{}
-	allRunNames := map[string]bool{}
-	modelsSeen := map[string]bool{}
-
-	for _, p := range sorted {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, "", nil, fmt.Errorf("reading %s: %w", p, err)
-		}
-		h.Write(raw)
-		h.Write([]byte{'\n'})
-		for _, line := range bytes.Split(raw, []byte("\n")) {
-			line = bytes.TrimSpace(line)
-			if len(line) == 0 || line[0] != '{' {
-				continue
-			}
-			var r sregymRow
-			if json.Unmarshal(line, &r) != nil || strings.TrimSpace(r.Problem) == "" {
-				continue
-			}
-			runName := strings.TrimSpace(r.Run)
-			if runName == "" {
-				runName = filepath.Base(p)
-			}
-			allRunNames[runName] = true
-			if runFilter != "" && !matchRunSelector(runName, runFilter) {
-				continue
-			}
-			if modelFilter != "" && !strings.EqualFold(strings.TrimSpace(r.Model), strings.TrimSpace(modelFilter)) {
-				continue
-			}
-			key := runName + "|" + strings.TrimSpace(r.Model)
-			b := buckets[key]
-			if b == nil {
-				b = &runBucket{
-					name:    runName,
-					model:   strings.TrimSpace(r.Model),
-					profile: strings.TrimSpace(r.Profile),
-					agent:   strings.TrimSpace(r.Agent),
-					byProb:  map[string]sregymRow{},
-				}
-				buckets[key] = b
-				bucketOrder = append(bucketOrder, key)
-			}
-			if _, exists := b.byProb[r.Problem]; !exists {
-				b.order = append(b.order, r.Problem)
-			}
-			b.byProb[r.Problem] = r
-			if r.TS != "" && r.TS > b.ts {
-				b.ts = r.TS
-			}
-			if b.model != "" {
-				modelsSeen[b.model] = true
-			}
-		}
-	}
-
-	avail := make([]string, 0, len(allRunNames))
-	for k := range allRunNames {
-		avail = append(avail, k)
-	}
-	sort.Strings(avail)
-
-	if len(bucketOrder) == 0 {
-		return nil, "", avail, fmt.Errorf("no matching SREGym rows found (available runs: %s)", strings.Join(avail, ", "))
-	}
-	if len(modelsSeen) > 1 && runFilter == "" && modelFilter == "" {
-		models := make([]string, 0, len(modelsSeen))
-		for m := range modelsSeen {
-			models = append(models, m)
-		}
-		sort.Strings(models)
-		return nil, "", avail, fmt.Errorf("SREGym file contains %d models (%s); pass --run or --model to select one setup", len(models), strings.Join(models, ", "))
-	}
-
-	var model, executedAt string
-	extra := map[string]string{}
-	seeds := make([]seedSummary, 0, len(bucketOrder))
-	for _, key := range bucketOrder {
-		b := buckets[key]
-		if model == "" {
-			model = b.model
-		}
-		if b.profile != "" && extra["profile"] == "" {
-			extra["profile"] = b.profile
-		}
-		if b.agent != "" && extra["agent"] == "" {
-			extra["agent"] = b.agent
-		}
-		if b.ts > executedAt {
-			executedAt = b.ts
-		}
-		ss := seedSummary{name: b.name, taskPass: map[string]bool{}}
-		var outSum float64
-		hasOut := false
-		for _, prob := range b.order {
-			r := b.byProb[prob]
-			if r.MitigationPassed == nil {
-				continue // compare mitigation only; skip incomplete/ungraded rows
-			}
-			ss.total++
-			if *r.MitigationPassed {
-				ss.passed++
-			}
-			ss.taskPass[prob] = *r.MitigationPassed
-			if r.TTMSecs != nil && *r.TTMSecs > 0 {
-				ss.ttmVals = append(ss.ttmVals, *r.TTMSecs)
-			}
-			if r.OutTokens != nil && *r.OutTokens > 0 {
-				outSum += *r.OutTokens
-				hasOut = true
-			}
-		}
-		if hasOut {
-			ss.outTokens = &outSum
-		}
-		if ss.total > 0 {
-			seeds = append(seeds, ss)
-		}
-	}
-
-	rec, err := buildPooledTaskRunRecord(
-		"sregym", "sregym", model, "", executedAt, "", nil, extra, seeds,
-		"mitigation_rate", "Mitigation pass rate", "mean_ttm_s", "Mean time to mitigate", "s",
-	)
-	if err != nil {
-		return nil, "", avail, err
-	}
-	return rec, hex.EncodeToString(h.Sum(nil)), avail, nil
+	return &RunRecord{
+		SchemaVersion: SchemaVersion,
+		Source:        "imported",
+		Status:        status,
+		Suite:         setup.Suite,
+		SuiteLabel:    LookupSuite(setup.Suite).Label,
+		Task:          fmt.Sprintf("%s (%d tasks)", setup.Suite, taskCount),
+		Harness:       RunHarness{Name: harness},
+		ExecutedAt:    executedAt,
+		Subject:       RunSubject{Model: model, Engine: engine},
+		Conditions:    cond,
+		Artifact:      RunArtifact{Command: command, Runs: sources},
+		Metrics:       metrics,
+		PerTask:       outcomes,
+	}, hash, notes, nil
 }

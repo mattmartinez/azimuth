@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -164,10 +165,19 @@ type RunConditions struct {
 }
 
 type RunArtifact struct {
-	Format   string `json:"format"`
-	Filename string `json:"filename,omitempty"`
-	SHA256   string `json:"sha256,omitempty"`
-	Command  string `json:"command,omitempty"`
+	Format   string      `json:"format"`
+	Filename string      `json:"filename,omitempty"`
+	SHA256   string      `json:"sha256,omitempty"`
+	Command  string      `json:"command,omitempty"`
+	Runs     []RunSource `json:"runs,omitempty"`
+}
+
+// RunSource names one seed that a receipt pools. Model and Engine are set only when they differ from the
+// receipt's subject.
+type RunSource struct {
+	Name   string `json:"name"`
+	Model  string `json:"model,omitempty"`
+	Engine string `json:"engine,omitempty"`
 }
 
 // TaskOutcome records pooled pass counts for one benchmark task or bug.
@@ -175,7 +185,12 @@ type TaskOutcome struct {
 	Task   string `json:"task"`
 	Passed int    `json:"passed"`
 	Total  int    `json:"total"`
+	// FixSecs is the mean time to mitigate over the runs that fixed this task.
+	FixSecs float64 `json:"fix_s,omitempty"`
 }
+
+// fixTimeKey is a mean over the incidents a run fixed, so two runs only compare on the ones both fixed.
+const fixTimeKey = "mean_ttm_fixed_s"
 
 type RunMetric struct {
 	Key         string            `json:"key"`
@@ -235,33 +250,60 @@ type RunMetricDelta struct {
 	AfterCIHigh  *float64 `json:"after_ci_high,omitempty"`
 	AfterPassed  *int     `json:"after_passed,omitempty"`
 	AfterTotal   *int     `json:"after_total,omitempty"`
+	BeforeCount  *int     `json:"before_count,omitempty"`
+	AfterCount   *int     `json:"after_count,omitempty"`
 	Delta        float64  `json:"delta"`
 	DeltaPct     *float64 `json:"delta_pct,omitempty"`
 	Improved     bool     `json:"improved"`
-	WithinNoise  bool     `json:"within_noise"`
+	WithinNoise  bool     `json:"within_noise"` // the runs can't show that this change is real
+	oneRun       bool     // one run on each side, so nothing shows how much a repeat would differ
 }
 
-// CompiledRunResult attaches a run record plus its comparability check against a baseline run.
-type CompiledRunResult struct {
-	RunID           string           `json:"run_id"`
-	Suite           string           `json:"suite"`
-	SuiteLabel      string           `json:"suite_label"`
-	SuiteVersion    string           `json:"suite_version,omitempty"`
-	Task            string           `json:"task"`
-	Source          string           `json:"source"` // "imported" | "custom"
-	Status          string           `json:"status"`
-	ComparisonKey   string           `json:"comparison_key"`
+// RunComparison is one run measured against one baseline run.
+type RunComparison struct {
 	BaselineRunID   *string          `json:"baseline_run_id,omitempty"`
 	Comparable      bool             `json:"comparable"`
 	MismatchReasons []string         `json:"mismatch_reasons"`
+	Caveats         []string         `json:"caveats,omitempty"` // what to know before trusting the changes
 	Deltas          []RunMetricDelta `json:"deltas"`
-	Metrics         []RunMetric      `json:"metrics"`
-	PerTask         []TaskOutcome    `json:"per_task,omitempty"`
 	BaselinePerTask []TaskOutcome    `json:"baseline_per_task,omitempty"`
+}
+
+// CompiledRunResult attaches a run record plus its comparison with the parent's run and the live step's run.
+type CompiledRunResult struct {
+	RunID         string `json:"run_id"`
+	Suite         string `json:"suite"`
+	SuiteLabel    string `json:"suite_label"`
+	SuiteVersion  string `json:"suite_version,omitempty"`
+	Task          string `json:"task"`
+	Source        string `json:"source"` // "imported" | "custom"
+	Status        string `json:"status"`
+	ComparisonKey string `json:"comparison_key"`
+	RunComparison
+	VsLive  *RunComparison `json:"vs_live,omitempty"`
+	Metrics []RunMetric    `json:"metrics"`
+	PerTask []TaskOutcome  `json:"per_task,omitempty"`
 }
 
 func equalTrimFold(a, b string) bool {
 	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// examSettings are the conditions.extra keys that change what a model can do in an exam.
+var examSettings = []struct {
+	key, label string
+	expected   bool // every agent exam has one, so a receipt without it left it out
+}{
+	{"thinking", "thinking level", true},
+	{"time_limit_s", "time limit", true},
+	{"profile", "profile", false},
+	{"agent", "agent", false},
+}
+
+// isAgentExam reports whether a model worked through tasks with tools, a thinking level, and a time limit.
+func isAgentExam(r *RunRecord) bool {
+	suite := strings.ToLower(strings.TrimSpace(r.Suite))
+	return strings.HasPrefix(suite, "swe26") || suite == "sregym" || r.Harness.Name == "kiln"
 }
 
 // ComputeComparisonKey hashes the protocol fields that must match for two runs to be comparable.
@@ -280,14 +322,14 @@ func ComputeComparisonKey(r *RunRecord) string {
 		"reference":     strings.ToLower(strings.TrimSpace(r.Conditions.Reference)),
 		"scorer":        strings.ToLower(strings.TrimSpace(r.Conditions.Scorer)),
 	}
+	for _, set := range examSettings {
+		if v := strings.TrimSpace(r.Conditions.Extra[set.key]); v != "" {
+			canon["extra_"+set.key] = strings.ToLower(v)
+		}
+	}
 	if ts := strings.TrimSpace(r.Conditions.TaskSet); ts != "" {
 		// Fixed task-set suites (swe26, SREGym) compare rates across differing repeat/seed counts.
 		canon["task_set"] = strings.ToLower(ts)
-		for _, k := range []string{"thinking", "time_limit_s", "profile"} {
-			if v := strings.TrimSpace(r.Conditions.Extra[k]); v != "" {
-				canon["extra_"+k] = strings.ToLower(v)
-			}
-		}
 	} else {
 		canon["sample_count"] = r.Conditions.SampleCount
 	}
@@ -356,6 +398,40 @@ func newcombeWilsonWithinNoise(pass1, tot1, pass2, tot2 int) bool {
 	return lo <= 0 && hi >= 0
 }
 
+// MissingSettings names the exam settings that a run didn't record. Runs with a missing setting still
+// compare, but no change between them counts as real, because the setting could have caused it.
+func MissingSettings(baseline, candidate *RunRecord) []string {
+	missing := []string{}
+	exam := isAgentExam(baseline) && isAgentExam(candidate)
+	check := func(label, before, after string, expected bool) {
+		switch {
+		case before != "" && after != "":
+		case before == "" && after == "":
+			if exam && expected {
+				missing = append(missing, label+" not recorded for either run")
+			}
+		case before == "":
+			missing = append(missing, fmt.Sprintf("%s not recorded for %s", label, baseline.RunID))
+		default:
+			missing = append(missing, fmt.Sprintf("%s not recorded for %s", label, candidate.RunID))
+		}
+	}
+	if exam {
+		check("context", intText(baseline.Conditions.ContextLen), intText(candidate.Conditions.ContextLen), true)
+	}
+	for _, set := range examSettings {
+		check(set.label, strings.TrimSpace(baseline.Conditions.Extra[set.key]), strings.TrimSpace(candidate.Conditions.Extra[set.key]), set.expected)
+	}
+	return missing
+}
+
+func intText(v *int) string {
+	if v == nil {
+		return ""
+	}
+	return strconv.Itoa(*v)
+}
+
 // CompareRuns enforces mechanical apples-to-apples checks between a baseline and candidate run.
 func CompareRuns(baseline, candidate *RunRecord) (bool, []string, []RunMetricDelta) {
 	if baseline == nil || candidate == nil {
@@ -401,28 +477,26 @@ func CompareRuns(baseline, candidate *RunRecord) (bool, []string, []RunMetricDel
 			reasons = append(reasons, fmt.Sprintf("%s %d vs %d", name, *a, *b))
 		}
 	}
-	checkInt("ctx", baseline.Conditions.ContextLen, candidate.Conditions.ContextLen)
+	missing := MissingSettings(baseline, candidate)
+	ctxUnknown := baseline.Conditions.ContextLen == nil || candidate.Conditions.ContextLen == nil
+	if !(ctxUnknown && isAgentExam(baseline) && isAgentExam(candidate)) {
+		checkInt("ctx", baseline.Conditions.ContextLen, candidate.Conditions.ContextLen)
+	}
 	checkInt("depth", baseline.Conditions.Depth, candidate.Conditions.Depth)
 	checkInt("prompt_tokens", baseline.Conditions.PromptTokens, candidate.Conditions.PromptTokens)
 	checkInt("gen_tokens", baseline.Conditions.GenTokens, candidate.Conditions.GenTokens)
 
+	for _, set := range examSettings {
+		bv := strings.TrimSpace(baseline.Conditions.Extra[set.key])
+		cv := strings.TrimSpace(candidate.Conditions.Extra[set.key])
+		if bv != "" && cv != "" && !equalTrimFold(bv, cv) {
+			reasons = append(reasons, fmt.Sprintf("%s %s vs %s", set.label, bv, cv))
+		}
+	}
 	hasTaskSet := strings.TrimSpace(baseline.Conditions.TaskSet) != "" || strings.TrimSpace(candidate.Conditions.TaskSet) != ""
 	if hasTaskSet {
 		if !equalTrimFold(baseline.Conditions.TaskSet, candidate.Conditions.TaskSet) {
 			reasons = append(reasons, "task set differs")
-		}
-		for _, k := range []string{"thinking", "time_limit_s", "profile"} {
-			bv := strings.TrimSpace(baseline.Conditions.Extra[k])
-			cv := strings.TrimSpace(candidate.Conditions.Extra[k])
-			if (bv != "" || cv != "") && !equalTrimFold(bv, cv) {
-				if bv == "" {
-					bv = "unset"
-				}
-				if cv == "" {
-					cv = "unset"
-				}
-				reasons = append(reasons, fmt.Sprintf("%s %s vs %s", k, bv, cv))
-			}
 		}
 	} else {
 		checkInt("samples", baseline.Conditions.SampleCount, candidate.Conditions.SampleCount)
@@ -452,6 +526,10 @@ func CompareRuns(baseline, candidate *RunRecord) (bool, []string, []RunMetricDel
 		if !ok || bm.Unit != cm.Unit {
 			continue
 		}
+		withinNoise, oneRun := false, false
+		if cm.Key == fixTimeKey {
+			bm, cm, withinNoise = onSharedFixes(baseline.PerTask, candidate.PerTask, bm, cm)
+		}
 		diff := cm.Value - bm.Value
 		var pct *float64
 		if math.Abs(bm.Value) > 1e-12 {
@@ -463,8 +541,9 @@ func CompareRuns(baseline, candidate *RunRecord) (bool, []string, []RunMetricDel
 			improved = diff < 0
 		}
 
-		withinNoise := false
-		if bm.Passed != nil && bm.Total != nil && *bm.Total > 0 && cm.Passed != nil && cm.Total != nil && *cm.Total > 0 {
+		if cm.Key == fixTimeKey {
+			// Judged incident by incident above.
+		} else if bm.Passed != nil && bm.Total != nil && *bm.Total > 0 && cm.Passed != nil && cm.Total != nil && *cm.Total > 0 {
 			withinNoise = newcombeWilsonWithinNoise(*bm.Passed, *bm.Total, *cm.Passed, *cm.Total)
 		} else if bm.Stderr != nil && cm.Stderr != nil {
 			comb := math.Sqrt((*bm.Stderr)*(*bm.Stderr) + (*cm.Stderr)*(*cm.Stderr))
@@ -489,7 +568,10 @@ func CompareRuns(baseline, candidate *RunRecord) (bool, []string, []RunMetricDel
 			if comb > 0 && math.Abs(diff) <= StudentT95(*cm.SeedCount-1)*comb {
 				withinNoise = true
 			}
+		} else if bm.Stderr == nil && cm.Stderr == nil && bm.SeedCount != nil && cm.SeedCount != nil && *bm.SeedCount == 1 && *cm.SeedCount == 1 {
+			withinNoise, oneRun = true, true
 		}
+		withinNoise = withinNoise || len(missing) > 0
 
 		deltas = append(deltas, RunMetricDelta{
 			Key:          cm.Key,
@@ -508,13 +590,85 @@ func CompareRuns(baseline, candidate *RunRecord) (bool, []string, []RunMetricDel
 			AfterCIHigh:  cm.CIHigh,
 			AfterPassed:  cm.Passed,
 			AfterTotal:   cm.Total,
+			BeforeCount:  bm.SampleCount,
+			AfterCount:   cm.SampleCount,
 			Delta:        math.RoundToEven(diff*10000) / 10000,
 			DeltaPct:     pct,
 			Improved:     improved && !withinNoise && math.Abs(diff) > 1e-12,
 			WithinNoise:  withinNoise,
+			oneRun:       oneRun,
 		})
 	}
 	return true, []string{}, deltas
+}
+
+// compareWith runs CompareRuns and explains, in words, why some of its changes don't count as real.
+func compareWith(baseline, candidate *RunRecord) RunComparison {
+	comparable, reasons, deltas := CompareRuns(baseline, candidate)
+	cmp := RunComparison{
+		BaselineRunID:   strPtr(baseline.RunID),
+		Comparable:      comparable,
+		MismatchReasons: reasons,
+		Deltas:          deltas,
+	}
+	if !comparable {
+		return cmp
+	}
+	cmp.BaselinePerTask = baseline.PerTask
+	if missing := MissingSettings(baseline, candidate); len(missing) > 0 {
+		cmp.Caveats = append(cmp.Caveats, fmt.Sprintf("No change counts as real yet: %s.", strings.Join(missing, ", ")))
+	}
+	for _, d := range deltas {
+		if d.oneRun {
+			cmp.Caveats = append(cmp.Caveats, "One run on each side can't show a real change in run time or output tokens.")
+			break
+		}
+	}
+	for _, d := range deltas {
+		if d.Key != fixTimeKey {
+			continue
+		}
+		note := "Time to mitigate proves nothing here, because the runs share fewer than two fixed incidents."
+		if before, _ := sharedFixes(baseline.PerTask, candidate.PerTask); len(before) > 1 {
+			note = fmt.Sprintf("Time to mitigate covers only the %d incidents both runs fixed.", len(before))
+		}
+		cmp.Caveats = append(cmp.Caveats, note)
+	}
+	return cmp
+}
+
+// sharedFixes pairs the times to mitigate of the incidents both runs fixed.
+func sharedFixes(baseline, candidate []TaskOutcome) (before, after []float64) {
+	fixed := map[string]float64{}
+	for _, t := range baseline {
+		fixed[t.Task] = t.FixSecs
+	}
+	for _, t := range candidate {
+		if b := fixed[t.Task]; b > 0 && t.FixSecs > 0 {
+			before, after = append(before, b), append(after, t.FixSecs)
+		}
+	}
+	return before, after
+}
+
+// onSharedFixes narrows two times to mitigate to the incidents both runs fixed and compares them
+// incident by incident. Without this, a model that fixes only the quick incidents looks fast.
+func onSharedFixes(baseline, candidate []TaskOutcome, bm, cm RunMetric) (RunMetric, RunMetric, bool) {
+	before, after := sharedFixes(baseline, candidate)
+	if len(before) < 2 {
+		return bm, cm, true
+	}
+	narrow := func(m RunMetric, vals []float64) RunMetric {
+		mean, se, lo, hi := sampleMeanAndSE(vals)
+		m.Value, m.Stderr, m.CILow, m.CIHigh, m.SampleCount = round1(mean), se, lo, hi, intPtr(len(vals))
+		return m
+	}
+	change := make([]float64, len(before))
+	for i := range before {
+		change[i] = after[i] - before[i]
+	}
+	mean, se, _, _ := sampleMeanAndSE(change)
+	return narrow(bm, before), narrow(cm, after), math.Abs(mean) <= StudentT95(len(change)-1)*(*se)
 }
 
 func metricMatchKey(m RunMetric) string {

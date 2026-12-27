@@ -1125,6 +1125,35 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 			includeRes, _ = parseRegexList(job.cfg["include"], "include", job.id)
 			excludeRes, _ = parseRegexList(job.cfg["exclude"], "exclude", job.id)
 		}
+		// Hidden items stay in the state. Editing a filter shows or hides them on the next pass, even offline.
+		hides := func(it *StoredItem) bool {
+			if len(includeRes) == 0 && len(excludeRes) == 0 {
+				return false
+			}
+			if repo, ok := strings.CutPrefix(it.ItemID, "hf_model:"); ok {
+				if _, isLiveRepo := live.repos[repo]; isLiveRepo {
+					return false
+				}
+			}
+			return !matchesSourceFilters(includeRes, excludeRes, it.Title+" "+it.ItemID+" "+it.Summary)
+		}
+		shown, hidden := 0, 0
+		for _, it := range st.Items {
+			if it.SourceID != job.id {
+				continue
+			}
+			if was := it.Filtered; was != hides(it) {
+				it.Filtered = !was
+				if was {
+					shown++
+				} else {
+					hidden++
+				}
+			}
+		}
+		if shown+hidden > 0 {
+			logCollector("%s: include and exclude patterns now show %d more stored items and hide %d", job.id, shown, hidden)
+		}
 		var etag, prevLastOK, prevLastItem *string
 		prevFails := 0
 		if row != nil {
@@ -1165,21 +1194,14 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 				continue
 			}
 			repo, isModel := strings.CutPrefix(itemID, "hf_model:")
-			_, isLiveRepo := live.repos[repo]
-			if !job.builtin && !isLiveRepo && (len(includeRes) > 0 || len(excludeRes) > 0) {
-				filterText := item.Title + " " + itemID + " " + item.Summary
-				if !matchesSourceFilters(includeRes, excludeRes, filterText) {
-					continue
-				}
-			}
 
 			it := st.Items[itemID]
 			isNew := it == nil
 			if isNew {
 				it = &StoredItem{ItemID: itemID, SourceID: job.id, FirstSeen: now, Triaged: baseline}
 				st.Items[itemID] = it
-			} else if st.Sources[it.SourceID] == nil {
-				it.SourceID = job.id // the source that found it is gone
+			} else if st.Sources[it.SourceID] == nil || (it.Filtered && it.SourceID != job.id && !hides(it)) {
+				it.SourceID = job.id // the source that found it is gone, or hides it
 			}
 			if it.SourceID == job.id {
 				it.Kind = SanitizeUntrustedText(item.Kind, 40)
@@ -1188,11 +1210,18 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 				it.Summary = SanitizeUntrustedBody(item.Summary, 280)
 				it.PriorityHits = matchKeywords(it.Title+" "+it.Summary, keywords)
 				it.State = item.State
+				it.Filtered = hides(it)
 			}
 			if !isModel {
 				it.PublishedAt = item.PublishedAt
-				if isNew {
+				if isNew && !it.Filtered {
 					newTotal++
+				}
+				continue
+			}
+			if it.Filtered {
+				if isNew {
+					it.PublishedAt, it.Unread = item.PublishedAt, !baseline
 				}
 				continue
 			}
@@ -1249,21 +1278,6 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 			}
 			it.PublishedAt = item.PublishedAt
 		}
-		if !job.builtin && (len(includeRes) > 0 || len(excludeRes) > 0) {
-			for _, it := range st.Items {
-				if it.Triaged || it.SourceID != job.id {
-					continue
-				}
-				if r, ok := strings.CutPrefix(it.ItemID, "hf_model:"); ok {
-					if _, isLiveRepo := live.repos[r]; isLiveRepo {
-						continue
-					}
-				}
-				if !matchesSourceFilters(includeRes, excludeRes, it.Title+" "+it.ItemID+" "+it.Summary) {
-					it.Triaged = true
-				}
-			}
-		}
 		if recheck {
 			newETag, latestItemTS = nil, prevLastItem // read the same rows again next time
 		}
@@ -1294,6 +1308,16 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 				State:               state,
 			}
 			continue
+		}
+
+		// Models that a pattern hid until now still need their size line.
+		for _, it := range st.Items {
+			if it.Unread && it.SourceID == job.id && !it.Filtered {
+				it.Unread = false
+				if !it.Triaged {
+					it.Reason, it.Triaged = describeNewModel(job.cfg, strings.TrimPrefix(it.ItemID, "hf_model:"), rig, userAgent)
+				}
+			}
 		}
 
 		state := "ok"
@@ -1333,7 +1357,7 @@ func pollSourcesInternal(st *StateStore, tuneables map[string]any, seed, autoSee
 		r := st.Sources[sid]
 		cnt30 := 0
 		for _, it := range st.Items {
-			if it.SourceID == sid && it.FirstSeen >= cutoff {
+			if it.SourceID == sid && !it.Filtered && it.FirstSeen >= cutoff {
 				cnt30++
 			}
 		}
@@ -1403,7 +1427,7 @@ func describeNewModel(cfg map[string]any, repo string, rig rigMemory, userAgent 
 func pendingCount(st *StateStore) int {
 	pending := 0
 	for _, it := range st.Items {
-		if !it.Triaged && st.Sources[it.SourceID] != nil {
+		if st.waiting(it) {
 			pending++
 		}
 	}

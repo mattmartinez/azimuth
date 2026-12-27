@@ -8,6 +8,7 @@ on:
       - "examples/**"
       - "cmd/**"
       - "internal/**"
+      - "assets/azimuth-og-preview.png"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 

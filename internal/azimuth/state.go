@@ -48,6 +48,8 @@ type StoredItem struct {
 	Reason       string   `json:"reason,omitempty"`
 	FirstSeen    string   `json:"first_seen"` // moves forward when new weights bring a model back
 	Triaged      bool     `json:"triaged"`
+	Filtered     bool     `json:"filtered,omitempty"` // hidden by its source's include or exclude patterns, checked on every pass
+	Unread       bool     `json:"unread,omitempty"`   // a model whose files were not read, because a pattern hid it
 
 	liveModel string // the live model this repo is behind, set from the lineage on every pass
 }
@@ -297,19 +299,20 @@ func isPRorCommitKind(kind string) bool {
 		strings.HasSuffix(k, "_pr") || strings.HasSuffix(k, "_prs") || strings.Contains(k, "commit")
 }
 
+// waiting reports whether an item belongs in the inbox.
+func (st *StateStore) waiting(it *StoredItem) bool {
+	return !it.Triaged && !it.Filtered && st.Sources[it.SourceID] != nil
+}
+
 // BuildIntakeJSON returns up to 200 untriaged items from active sources, sorted newest first.
 // When more are pending, up to 100 releases, tags, and models are kept ahead of the high-volume
 // PR stream. Within each group, repos behind live models are kept first, then keyword matches.
 func BuildIntakeJSON(st *StateStore) IntakePayload {
 	var untriaged []*StoredItem
 	for _, it := range st.Items {
-		if it.Triaged {
-			continue
+		if st.waiting(it) {
+			untriaged = append(untriaged, it)
 		}
-		if st.Sources[it.SourceID] == nil {
-			continue
-		}
-		untriaged = append(untriaged, it)
 	}
 	sortUntriaged := func(list []*StoredItem) {
 		sort.Slice(list, func(i, j int) bool {

@@ -195,6 +195,11 @@
     }[c]));
   }
 
+  // "a", "a and b", "a, b, and c"
+  function joinWords(words) {
+    return words.length > 2 ? `${words.slice(0, -1).join(', ')}, and ${words[words.length - 1]}` : words.join(' and ');
+  }
+
   function cssEsc(v) {
     return typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&');
   }
@@ -380,12 +385,23 @@
     return map[gtitle] || String(gtitle).toUpperCase().slice(0, 10);
   }
 
+  // Returns null when no step is live, so a plan never reads as something you run.
   function liveStepOf(fam) {
     const steps = fam?.steps || [];
     for (let i = steps.length - 1; i >= 0; i--) {
       if (steps[i].state === 'live') return steps[i];
     }
-    return steps[steps.length - 1] || null;
+    return null;
+  }
+
+  // The step to open or export first: the live one, or else the newest.
+  function mainStepOf(fam) {
+    const steps = fam?.steps || [];
+    return liveStepOf(fam) || steps[steps.length - 1] || null;
+  }
+
+  function revLabel(idx) {
+    return `R${String(idx + 1).padStart(2, '0')}`;
   }
 
   function ensureSelection(fam) {
@@ -398,8 +414,8 @@
         return selectedNode;
       }
     }
-    const ls = liveStepOf(fam);
-    selectedNode = ls ? { kind: 'step', id: ls.id } : null;
+    const first = mainStepOf(fam);
+    selectedNode = first ? { kind: 'step', id: first.id } : null;
     return selectedNode;
   }
 
@@ -784,14 +800,29 @@
     return m ? parseFloat(m[1]) : null;
   }
 
-  function deriveCallout(item, state, baselineLabel) {
+  // What a run is measured against: the parent's run, or the live step's run after you press "vs live".
+  // `label` names the revision behind the baseline. Steps can share a run, so look back from `fromIdx` first.
+  function runComparison(fam, rr, vsLive, fromIdx) {
+    const cmp = (vsLive ? rr.vs_live : rr) || {};
+    const id = cmp.baseline_run_id;
+    if (!id) return { ...cmp, label: '' };
+    const steps = fam.steps || [];
+    const owns = (node) => (node.run_ids || []).includes(id);
+    let idx = fromIdx;
+    while (idx >= 0 && !owns(steps[idx])) idx--;
+    if (idx < 0) idx = steps.findIndex(owns);
+    return { ...cmp, label: idx >= 0 ? revLabel(idx) : (fam.branches || []).find(owns)?.title || id };
+  }
+
+  function deriveCallout(item, state, baselineLabel, compare, vsLive) {
     const runResults = item?.run_results || [];
     if (runResults.length) {
       const rr = runResults[0];
       const m = primaryMetricOf(rr);
       if (m) {
         const primary = formatRichMetricVal(m);
-        const d = rr.comparable && (rr.deltas || []).find((x) => x.key === m.key);
+        const cmp = compare(rr);
+        const d = cmp.comparable && (cmp.deltas || []).find((x) => x.key === m.key);
         const deltaStr = d
           ? (d.within_noise ? "can't tell apart yet" : (d.delta_pct != null ? `${d.delta_pct > 0 ? '+' : ''}${d.delta_pct}%` : ''))
           : (rr.source === 'imported' ? 'IMPORTED' : '');
@@ -800,7 +831,7 @@
         if (ciStr) subParts.push(ciStr);
         if (d) {
           const baseStr = formatDeltaSide(d.before, d.unit, d.before_stderr, d.before_passed, d.before_total, null, null);
-          subParts.push(`vs ${baseStr}`);
+          subParts.push(`vs ${vsLive ? 'live ' : ''}${cmp.label} ${baseStr}`);
         } else if (rr.task) {
           subParts.push(rr.task);
         }
@@ -817,8 +848,8 @@
     const metrics = item?.metrics || [];
     const bench = metrics.find(([m]) => /benchmark/i.test(m));
     if (bench && !isUnset(bench[2])) {
-      const hasBefore = !isUnset(bench[1]);
-      const change = bench[0] === 'Benchmark time' && timeChange(item);
+      const hasBefore = !vsLive && !isUnset(bench[1]); // the recorded "before" is the parent's
+      const change = hasBefore && bench[0] === 'Benchmark time' && timeChange(item);
       const sub = hasBefore
         ? `${change && baselineLabel ? `${baselineLabel} · ` : ''}${bench[1]} → ${bench[2]}`
         : `${state === 'pruned' ? 'REJECTED' : 'Measured wall-clock'}`;
@@ -899,13 +930,6 @@
     `;
   }
 
-  function fmtHeroMeta(hero) {
-    if (isUnset(hero)) return null;
-    const h = String(hero).trim();
-    if (!h || h.toLowerCase() === 'auto') return null;
-    return /^\d+(?:\.\d+)?$/.test(h) ? `${h}s` : h;
-  }
-
   function renderRig(fam) {
     const rig = DATA.rig?.[fam.host_role];
     if (!rig) return '';
@@ -967,7 +991,6 @@
             <nav aria-label="Active models">
               ${actives.map((f, idx) => {
                 const hasDrift = (f.config_drift || []).length > 0;
-                const hasLive = Boolean(liveStepOf(f));
                 const openTests = (f.branches || []).filter((b) => b.state === 'testing').length;
                 const live = f.benchmarks?.find((r) => r.state === 'live');
                 const liveStep = liveStepOf(f);
@@ -978,10 +1001,8 @@
                   : '';
                 const meta = hasDrift
                   ? 'DRIFT'
-                  : hasLive
-                    ? 'LIVE'
-                    : f.host_role === 'laptop' ? 'LAPTOP' : 'PLAN';
-                const metaCls = hasDrift ? 'warn' : hasLive ? 'live' : '';
+                  : { live: 'LIVE', testing: 'TESTING', planned: 'PLAN' }[mainStepOf(f)?.state] || 'NOT LIVE';
+                const metaCls = hasDrift ? 'warn' : liveStep ? 'live' : '';
                 const subResult = liveRunLine
                   || (live
                     ? [live.avg_tok_s != null && `${live.avg_tok_s} tok/s`, live.pass_rate, live.false_positives != null && `${live.false_positives} FP`].filter(Boolean).join(' · ')
@@ -1159,7 +1180,7 @@
           const stepHits = (fam.steps || []).filter((s) => (s.subsystems || []).includes(slot.group)).length;
           const expHits = (fam.branches || []).filter((b) => branchMatches(b, slot.group)).length;
           const hits = stepHits + expHits;
-          const changed = live?.state === 'live' && live.subsystems?.includes(slot.group);
+          const changed = live?.subsystems?.includes(slot.group);
           const tip = [slot.group, slot.val, slot.sub, slot.tip, `${stepHits} revisions · ${expHits} experiments`];
           if (changed) tip.push('◆ Changed in the live revision');
           if (slot.group === 'Model & weights') tip.push(hfLeaf?.repo_id, vals.base);
@@ -1247,7 +1268,7 @@
     const dateStr = fmtShortDate(br.date);
 
     return `
-      <div class="branch-item ${esc(br.state)} ${hasNext ? 'has-next' : ''}">
+      <div class="branch-item ${esc(br.state)} ${hasNext ? 'has-next' : ''}" data-key="${esc(br.id)}">
         <div class="branch-rail" aria-hidden="true"></div>
         <button type="button" class="tnode compact branch-card ${esc(br.state)} ${meta.tagCls} ${matchCls}" data-action="select-node" data-kind="branch" data-id="${esc(br.id)}" aria-pressed="${isSelected}">
           <div class="tnode-top">
@@ -1375,16 +1396,25 @@
     `;
   }
 
+  // Test conditions that change a score. The chart header lists the ones that every row shares,
+  // and a column shows the ones that differ, because those rows are not a fair ranking.
+  const RUN_CONDITIONS = [
+    ['context', (r) => r.conditions?.context_len && `${Math.round(r.conditions.context_len / 1024)}K`],
+    ['thinking', (r) => r.conditions?.extra?.thinking],
+    ['time limit', (r) => r.conditions?.extra?.time_limit_s && `${r.conditions.extra.time_limit_s} s`],
+    ['rig', (r) => r.rig],
+  ];
+
   function renderImportedRunsChart(fam) {
-    const bySuite = new Map();
+    const charts = new Map();
     const pushNode = (kind, node) => {
       for (const rr of node.run_results || []) {
         const m = primaryMetricOf(rr);
         if (!m || !Number.isFinite(Number(m.value))) continue;
         const suiteId = rr.suite || 'custom';
-        if (!bySuite.has(suiteId)) {
-          bySuite.set(suiteId, {
-            suiteId,
+        const chartId = [suiteId, m.key, m.unit].join('|'); // different metrics never share an axis
+        if (!charts.has(chartId)) {
+          charts.set(chartId, {
             label: rr.suite_label || suiteId,
             metricLabel: m.label || m.key,
             unit: m.unit || '',
@@ -1392,12 +1422,14 @@
             rows: [],
           });
         }
-        bySuite.get(suiteId).rows.push({
+        const rec = DATA.runs?.[rr.run_id] || {};
+        charts.get(chartId).rows.push({
           kind,
           id: node.id,
           title: node.title,
           state: node.state,
           metric: m,
+          conditions: RUN_CONDITIONS.map(([, get]) => get(rec) || ''),
         });
       }
     };
@@ -1405,8 +1437,11 @@
     for (const b of fam.branches || []) pushNode('branch', b);
 
     const blocks = [];
-    for (const group of bySuite.values()) {
+    for (const group of charts.values()) {
       if (group.rows.length < 2) continue;
+      const isShared = (i) => group.rows.every((r) => r.conditions[i] === group.rows[0].conditions[i]);
+      const differing = RUN_CONDITIONS.map(([name], i) => ({ name, i })).filter(({ i }) => !isShared(i));
+      const shared = RUN_CONDITIONS.map(([name], i) => (isShared(i) && group.rows[0].conditions[i] ? `${group.rows[0].conditions[i]}${name === 'rig' ? '' : ` ${name}`}` : '')).filter(Boolean);
       const higherBetter = group.direction !== 'lower';
       const rows = [...group.rows].sort((a, b) => (b.metric.value - a.metric.value) * (higherBetter ? 1 : -1));
       const isPct = group.unit === '%' || rows.some((r) => r.metric.seed_of > 0);
@@ -1465,7 +1500,7 @@
       };
 
       blocks.push(`
-        <section class="chart-block suite-chart" tabindex="-1" aria-label="${esc(group.label)} measured runs">
+        <section class="chart-block suite-chart ${differing.length ? 'mixed' : ''}" tabindex="-1" aria-label="${esc(group.label)} ${esc(group.metricLabel)}, measured runs">
           <div class="chart-head">
             <strong>${esc(group.label)} · ${rows.length} setups</strong>
             <span>${esc(group.metricLabel)} · 95% CI &amp; seeds</span>
@@ -1473,8 +1508,10 @@
               <button class="btn-inline" data-action="locate-node">Tree ↑</button>
             </div>
           </div>
+          ${shared.length || differing.length ? `<p class="chart-note">${esc(shared.join(' · '))}${differing.length
+            ? `${shared.length ? ' · ' : ''}<b>Runs differ in ${esc(joinWords(differing.map((d) => d.name)))}, so this isn't one ranking.</b>` : ''}</p>` : ''}
           <div class="chart-cols suite-cols" aria-hidden="true">
-            <span>Revision or experiment</span><span>${isPct ? '0% — 50% — 100%' : 'Range'}</span><span>Score</span><span>95% CI</span><span>Seeds</span>
+            <span>Revision or experiment</span><span>${isPct ? '0% — 50% — 100%' : 'Range'}</span>${differing.length ? '<span>Tested with</span>' : ''}<span>Score</span><span>95% CI</span><span>Seeds</span>
           </div>
           <div class="chart-list">
             ${rows.map((r) => {
@@ -1493,6 +1530,7 @@
                 <button type="button" class="chart-row suite-row" data-action="select-node" data-family="${esc(fam.id)}" data-kind="${esc(r.kind)}" data-id="${esc(r.id)}" aria-pressed="${Boolean(pressed)}">
                   <span class="chart-lbl" title="${esc(r.title)}">${esc(shortTitle)}${subTag ? ` <small>[${esc(subTag)}]</small>` : ''}</span>
                   <span class="suite-plot">${renderRowSvg(r)}</span>
+                  ${differing.length ? `<span class="chart-val suite-cond">${differing.map(({ name, i }) => esc(r.conditions[i] || `${name} unknown`)).join('<br>')}</span>` : ''}
                   <span class="chart-val primary">${esc(scoreText)}</span>
                   <span class="chart-val">${esc(ciText)}</span>
                   <span class="chart-val">${esc(seedCnt)}</span>
@@ -1641,13 +1679,13 @@
   function renderLineageTreePane(fam) {
     const steps = fam.steps || [];
     const branches = fam.branches || [];
-    const liveStep = liveStepOf(fam);
+    const mainStep = mainStepOf(fam);
     const sel = ensureSelection(fam);
 
     const byParent = new Map();
     for (const s of steps) byParent.set(s.id, []);
     for (const b of branches) {
-      const pid = (b.parent && byParent.has(b.parent)) ? b.parent : (liveStep ? liveStep.id : null);
+      const pid = (b.parent && byParent.has(b.parent)) ? b.parent : mainStep?.id;
       if (pid) byParent.get(pid).push(b);
     }
 
@@ -1689,7 +1727,7 @@
       const attached = byParent.get(s.id) || [];
       const isSel = sel && sel.kind === 'step' && sel.id === s.id;
       return `
-        <div class="tier-row ${hasVisibleBranches ? '' : 'no-branches'}" data-step-id="${esc(s.id)}">
+        <div class="tier-row ${hasVisibleBranches ? '' : 'no-branches'}" data-key="${esc(s.id)}" data-step-id="${esc(s.id)}">
           <div class="tier-rail">
             <div class="tier-wire-top"></div>
             <div class="tier-socket ${s.state === 'live' ? 'live' : ''} ${isSel ? 'selected' : ''}" data-socket-step="${esc(s.id)}">${String(idx + 1).padStart(2, '0')}</div>
@@ -1894,7 +1932,7 @@
     `;
   }
 
-  function renderStackedMetrics(rows) {
+  function renderStackedMetrics(rows, sides = ['Before', 'After']) {
     return `
       <div class="metric-list">
         ${rows.map(([label, before, after]) => {
@@ -1906,8 +1944,8 @@
               ${hasBefore
                 ? `
                   <div class="metric-row-pair">
-                    <div class="metric-sub"><span class="metric-sub-k">Before</span><span>${esc(before)}</span></div>
-                    <div class="metric-sub is-after"><span class="metric-sub-k">After</span><span>${esc(afterVal)}</span></div>
+                    <div class="metric-sub"><span class="metric-sub-k">${esc(sides[0])}</span><span>${esc(before)}</span></div>
+                    <div class="metric-sub is-after"><span class="metric-sub-k">${esc(sides[1])}</span><span>${esc(afterVal)}</span></div>
                   </div>
                 `
                 : `<div class="metric-row-val ${isUnset(after) ? 'muted' : ''}">${esc(afterVal)}</div>`}
@@ -1945,10 +1983,10 @@
     return diffs;
   }
 
-  function hasDecisiveRunDelta(item) {
+  function hasDecisiveRunDelta(item, compare) {
     const results = item?.run_results || [];
     if (results.length) {
-      return results.some((rr) => rr.comparable && (rr.deltas || []).some((d) => !d.within_noise && Math.abs(Number(d.delta) || 0) >= 1e-12));
+      return results.map(compare).some((cmp) => cmp.comparable && (cmp.deltas || []).some((d) => !d.within_noise && Math.abs(Number(d.delta) || 0) >= 1e-12));
     }
     return item?.wall_s != null;
   }
@@ -1960,15 +1998,18 @@
     return s;
   }
 
-  function renderRunReceipts(item) {
+  // Each table names the revision it compares with. liveLabel is set in "vs live" mode only.
+  function renderRunReceipts(item, compare, liveLabel) {
     const results = item?.run_results || [];
     if (!results.length) return '';
     const runsById = DATA?.runs || {};
+    const sides = liveLabel ? ['Live', 'Selected'] : ['Before', 'After'];
     return `
       <div class="insp-sec">
         <h3>What Was Run (${results.length})</h3>
         <div class="run-cards">
           ${results.map((rr) => {
+            const cmp = compare(rr);
             const rec = runsById[rr.run_id] || {};
             const cond = rec.conditions || {};
             const subj = rec.subject || {};
@@ -1987,19 +2028,30 @@
               cond.depth ? `depth ${cond.depth}` : '',
               cond.extra?.thinking ? `thinking: ${cond.extra.thinking}` : '',
               cond.extra?.time_limit_s ? `limit ${cond.extra.time_limit_s}s` : '',
+              cond.extra?.agent ? `agent: ${cond.extra.agent}` : '',
+              cond.extra?.profile ? `profile: ${cond.extra.profile}` : '',
               cond.dataset ? `corpus: ${cond.dataset}` : '',
               cond.reference ? `ref: ${cond.reference}` : '',
               rec.rig ? `rig: ${rec.rig}` : '',
+              art.runs?.length ? `runs: ${art.runs.map((r) => `${r.name}${r.model ? ` (${r.model})` : ''}${r.engine ? ` on ${r.engine}` : ''}`).join(', ')}` : '',
+              cmp.baseline_run_id ? `compared with: ${cmp.baseline_run_id}` : '',
               art.sha256 ? `sha256:${String(art.sha256).slice(0, 8)}` : '',
             ].filter(Boolean);
 
             let tableHtml = '';
-            if (rr.comparable && (rr.deltas || []).length) {
+            if (cmp.comparable && (cmp.deltas || []).length) {
+              // A solve count already shows its size. Every other number says how many runs or incidents are behind it.
+              const side = (d, at) => {
+                const n = d[`${at}_passed`] == null ? d[`${at}_count`] : null;
+                const val = formatDeltaSide(d[at], d.unit, d[`${at}_stderr`], d[`${at}_passed`], d[`${at}_total`], d[`${at}_ci_low`], d[`${at}_ci_high`]);
+                return esc(val) + (n ? ` <small>n=${esc(n)}</small>` : '');
+              };
+              const unmatched = (rr.metrics || []).filter((m) => !cmp.deltas.some((d) => d.key === m.key && d.label === m.label));
               tableHtml = `
                 <table class="mtable run-table">
-                  <thead><tr><th>Metric</th><th>Before</th><th>After</th><th>Delta</th></tr></thead>
+                  <thead><tr><th>Metric</th><th>${esc(sides[0])} (${esc(cmp.label)})</th><th>${esc(sides[1])}</th><th>Delta</th></tr></thead>
                   <tbody>
-                    ${rr.deltas.map((d) => {
+                    ${cmp.deltas.map((d) => {
                       const isZero = Math.abs(Number(d.delta) || 0) < 1e-12;
                       const deltaText = d.within_noise
                         ? "can't tell apart yet"
@@ -2010,14 +2062,16 @@
                       return `
                         <tr>
                           <td>${esc(d.label)}</td>
-                          <td>${esc(formatDeltaSide(d.before, d.unit, d.before_stderr, d.before_passed, d.before_total, d.before_ci_low, d.before_ci_high))}</td>
-                          <td>${esc(formatDeltaSide(d.after, d.unit, d.after_stderr, d.after_passed, d.after_total, d.after_ci_low, d.after_ci_high))}</td>
+                          <td>${side(d, 'before')}</td>
+                          <td>${side(d, 'after')}</td>
                           <td><span class="run-delta ${dCls}">${esc(deltaText)}</span></td>
                         </tr>
                       `;
                     }).join('')}
+                    ${unmatched.map((m) => `<tr><td>${esc(m.label || m.key)}</td><td>not measured</td><td>${esc(formatRichMetricVal(m))}</td><td></td></tr>`).join('')}
                   </tbody>
                 </table>
+                ${(cmp.caveats || []).map((c) => `<p class="run-note">${esc(c)}</p>`).join('')}
               `;
             } else {
               const rows = (rr.metrics || []).map((m) => {
@@ -2052,15 +2106,16 @@
             let perTaskHtml = '';
             const perTask = rr.per_task || [];
             if (perTask.length) {
-              const baseMap = new Map((rr.baseline_per_task || []).map((t) => [t.task, t]));
-              const hasBase = rr.comparable && baseMap.size > 0;
+              const baseTasks = cmp.comparable && (cmp.baseline_per_task || runsById[cmp.baseline_run_id]?.per_task);
+              const baseMap = new Map((baseTasks || []).map((t) => [t.task, t]));
+              const hasBase = baseMap.size > 0;
               const ptKey = `run-tasks:${rr.run_id}`;
               const ptOpen = openInspSections.has(ptKey) ? 'open' : '';
               perTaskHtml = `
                 <details class="run-meta-details" data-sec="${esc(ptKey)}" ${ptOpen}>
                   <summary>Per-task results (${perTask.length})</summary>
                   <table class="mtable run-table">
-                    <thead><tr><th>Task</th>${hasBase ? '<th>Before</th><th>After</th>' : '<th>Solved</th>'}</tr></thead>
+                    <thead><tr><th>Task</th>${hasBase ? `<th>${esc(sides[0])} (${esc(cmp.label)})</th><th>${esc(sides[1])}</th>` : '<th>Solved</th>'}</tr></thead>
                     <tbody>
                       ${perTask.map((t) => {
                         const b = baseMap.get(t.task);
@@ -2082,9 +2137,11 @@
               `;
             }
 
-            const mismatchHtml = (rr.baseline_run_id && !rr.comparable && (rr.mismatch_reasons || []).length)
-              ? `<div class="run-mismatch">Not comparable to baseline (${esc(rr.baseline_run_id)}): ${esc(rr.mismatch_reasons.join('; '))}</div>`
-              : '';
+            const mismatchHtml = (cmp.baseline_run_id && !cmp.comparable && (cmp.mismatch_reasons || []).length)
+              ? `<div class="run-mismatch">Not comparable with ${liveLabel ? 'live ' : ''}${esc(cmp.label)}: ${esc(cmp.mismatch_reasons.join('; '))}</div>`
+              : liveLabel && !cmp.baseline_run_id
+                ? `<p class="run-note">The live step (${esc(liveLabel)}) has no ${esc(rr.suite_label || rr.suite)} run to compare with.</p>`
+                : '';
             const metaKey = `run-meta:${rr.run_id}`;
             const metaOpen = openInspSections.has(metaKey) ? 'open' : '';
 
@@ -2139,7 +2196,7 @@
     const statusExplain = isBranch ? bMeta.explain : stepStatusExplain(st);
     const steps = fam.steps || [];
     const stepIdx = !isBranch ? steps.indexOf(item) : -1;
-    const parent = isBranch ? steps.find((s) => s.id === item.parent) || liveStepOf(fam) : steps[stepIdx - 1];
+    const parent = isBranch ? steps.find((s) => s.id === item.parent) || mainStepOf(fam) : steps[stepIdx - 1];
     const parentIndex = parent ? steps.indexOf(parent) : -1;
     const live = liveStepOf(fam);
     const liveIndex = live ? steps.indexOf(live) : -1;
@@ -2167,15 +2224,21 @@
     }
     const baselineLabel = bench && baseline >= 0 && steps[baseline].wall_s === timeChange(item)?.before
       ? `R${String(baseline + 1).padStart(2, '0')}` : '';
-    const callout = deriveCallout(item, st, baselineLabel);
+    const liveLabel = activeCompare === 'live' ? revLabel(liveIndex) : '';
+    const compareRun = (rr) => runComparison(fam, rr, Boolean(liveLabel), liveLabel ? liveIndex : (isBranch ? parentIndex : stepIdx - 1));
+    const callout = deriveCallout(item, st, baselineLabel, compareRun, Boolean(liveLabel));
     const showLiveStats = isLiveNode && (fam.stats || []).length > 0;
-    const isDecisionFrame = st === 'testing' && hasDecisiveRunDelta(item);
+    const isDecisionFrame = st === 'testing' && hasDecisiveRunDelta(item, compareRun);
     const calloutCls = isDecisionFrame ? 'decision' : st;
 
     // Avoid duplicating the Workbench benchmark row when the structured callout already displays it.
     const visibleMetrics = callout?.metricLabel
       ? metrics.filter(([lbl]) => String(lbl || '') !== callout.metricLabel)
       : metrics;
+
+    // Declared rows only record the parent's value, so "vs live" looks up the same row on the live step.
+    const liveMetrics = new Map((live?.metrics || []).map(([lbl, , val]) => [lbl, val]));
+    const shownMetrics = liveLabel ? visibleMetrics.map(([lbl, , val]) => [lbl, liveMetrics.get(lbl), val]) : visibleMetrics;
 
     // Show Workbench wall-time delta directly vs Live when the user switches to `vs live`.
     let liveCompareHtml = '';
@@ -2186,7 +2249,7 @@
       liveCompareHtml = `
         <div class="insp-callout ${esc(st)}">
           <div class="insp-callout-top">
-            <span class="insp-callout-lbl">Workbench vs live (R${String(liveIndex + 1).padStart(2, '0')})</span>
+            <span class="insp-callout-lbl">Workbench vs live (${esc(liveLabel)})</span>
             <span class="insp-callout-delta ${tone}">${esc(pctStr)} elapsed</span>
           </div>
           <div class="insp-callout-main">
@@ -2198,7 +2261,7 @@
     }
 
     const changeHeading = activeCompare === 'live'
-      ? `Diff vs live (R${String(liveIndex + 1).padStart(2, '0')})`
+      ? `Diff vs live (${liveLabel})`
       : (isBranch ? 'Experiment change' : 'Config changes');
 
     const keptLine = findingLineOf(item.kept_reason);
@@ -2261,7 +2324,7 @@
 
       <div id="results" tabindex="-1">
       ${liveCompareHtml}
-      ${!liveCompareHtml && callout ? `
+      ${callout && (!liveCompareHtml || item.run_results?.length) ? `
         <div class="insp-callout ${esc(calloutCls)}">
           <div class="insp-callout-top">
             <span class="insp-callout-lbl">${esc(callout.label)}</span>
@@ -2280,7 +2343,7 @@
         </div>
       ` : ''}
 
-      ${renderRunReceipts(item)}
+      ${renderRunReceipts(item, compareRun, liveLabel)}
 
       ${visibleMetrics.length ? `
         <div class="insp-sec">
@@ -2288,7 +2351,7 @@
             <h3>Measured results</h3>
             <span class="src-badge ${item.workbench_id ? 'custom' : 'declared'}">${item.workbench_id ? 'CUSTOM' : 'DECLARED'}</span>
           </div>
-          ${renderStackedMetrics(visibleMetrics)}
+          ${renderStackedMetrics(shownMetrics, liveLabel ? [`Live (${liveLabel})`, 'Selected'] : undefined)}
         </div>
       ` : ''}
       </div>
@@ -2395,6 +2458,13 @@
     if (bd) bd.classList.toggle('open', drawerOpen);
   }
 
+  // Names only what was checked.
+  function allClearText(offline) {
+    const drift = driftCheckActive();
+    const parts = ['No open decisions', drift && 'no config drift', !offline && 'nothing waiting in the Inbox'].filter(Boolean);
+    return `${joinWords(parts)}.${drift ? '' : ' Config drift is not checked.'}`;
+  }
+
   function renderOverview() {
     const actives = activeFamilies();
     const standbys = standbyFamilies();
@@ -2434,36 +2504,31 @@
         cta: 'Inspect →',
       });
     }
-    const liveCount = actives.filter((f) => Boolean(liveStepOf(f))).length;
-    if (!driftCheckActive() && !offline && liveCount > 0) {
-      needsItems.push({
-        tone: 'muted',
-        tag: 'DRIFT',
-        text: `Drift not checked on ${liveCount} live model${liveCount === 1 ? '' : 's'} (no router config linked)`,
-        action: null,
-        attrs: '',
-        cta: 'UNLINKED',
-      });
+    // A failed read is not an empty one, so these rows also keep "All clear" away.
+    const collectorProblem = statusError || STATUS?.validation_error;
+    if (collectorProblem) {
+      needsItems.push({ tone: 'danger', tag: 'STATUS', text: collectorProblem, action: 'open-health', attrs: '', cta: 'Health →' });
+    }
+    if (intakeError) {
+      needsItems.push({ tone: 'danger', tag: 'INBOX', text: intakeError, action: 'open-inbox', attrs: '', cta: 'Open Inbox →' });
     }
     if (!offline) {
       const intakeItems = INTAKE?.items || [];
+      const waiting = pendingIntakeCount();
       const liveUpdates = intakeItems.filter((it) => it.live_model).length;
-      const prioCnt = INTAKE?.priority_count || 0;
       const relCnt = intakeItems.filter((it) => inboxItemBucket(it) !== 'prs').length;
-      const sinceEngines = (INTAKE?.since_build || []).filter((s) => (s.count || 0) > 0);
-      const inboxParts = [];
-      if (liveUpdates > 0) inboxParts.push(`${liveUpdates} live model weight update${liveUpdates === 1 ? '' : 's'}`);
-      if (relCnt > 0) inboxParts.push(`${relCnt} release or model update${relCnt === 1 ? '' : 's'}`);
-      if (prioCnt > 0) inboxParts.push(`${prioCnt} keyword match${prioCnt === 1 ? '' : 'es'}`);
-      for (const sb of sinceEngines) {
-        const cntStr = `${sb.count}${sb.complete === false ? '+' : ''}`;
-        inboxParts.push(`${cntStr} ${sb.engine} commit${sb.count === 1 ? '' : 's'} since build`);
-      }
-      if (inboxParts.length > 0) {
+      const prCnt = intakeItems.length - relCnt;
+      const prioCnt = INTAKE?.priority_count || 0;
+      if (!intakeError && waiting > 0) {
         needsItems.push({
-          tone: liveUpdates > 0 || relCnt > 0 ? 'accent' : 'muted',
+          tone: relCnt > 0 ? 'accent' : 'muted',
           tag: 'INBOX',
-          text: inboxParts.join(' · '),
+          text: [
+            waiting > intakeItems.length ? `${waiting} waiting` : '',
+            relCnt ? `${relCnt} release${relCnt === 1 ? '' : 's'} or model${relCnt === 1 ? '' : 's'}${liveUpdates ? ` (${liveUpdates} behind your live models)` : ''}` : '',
+            prCnt ? `${prCnt} pull request${prCnt === 1 ? '' : 's'}` : '',
+            prioCnt ? `${prioCnt} keyword match${prioCnt === 1 ? '' : 'es'}` : '',
+          ].filter(Boolean).join(' · '),
           action: 'open-inbox',
           attrs: '',
           cta: 'Open Inbox →',
@@ -2475,7 +2540,7 @@
         needsItems.push({
           tone: hasSevere ? 'danger' : 'warn',
           tag: 'SOURCES',
-          text: `${badSources.length} watchlist source${badSources.length === 1 ? '' : 's'} need attention (${badSources.slice(0, 2).map((s) => s.id).join(', ')})`,
+          text: `${badSources.length} watchlist source${badSources.length === 1 ? ' needs' : 's need'} attention (${badSources.slice(0, 2).map((s) => s.id).join(', ')})`,
           action: 'open-health',
           attrs: '',
           cta: 'Health →',
@@ -2515,22 +2580,16 @@
           </div>
           ${needsItems.length ? `
             <div class="needs-list">
-              ${needsItems.map((it) => it.action ? `
+              ${needsItems.map((it) => `
                 <button type="button" class="needs-row ${esc(it.tone)}" data-action="${esc(it.action)}" ${it.attrs}>
                   <span class="needs-tag ${esc(it.tone)}">${esc(it.tag)}</span>
                   <span class="needs-text">${esc(it.text)}</span>
                   <span class="needs-cta">${esc(it.cta)}</span>
                 </button>
-              ` : `
-                <div class="needs-row static ${esc(it.tone)}">
-                  <span class="needs-tag ${esc(it.tone)}">${esc(it.tag)}</span>
-                  <span class="needs-text">${esc(it.text)}</span>
-                  <span class="needs-note">${esc(it.cta)}</span>
-                </div>
               `).join('')}
             </div>
           ` : `
-            <div class="needs-all-clear">● All clear · No open decisions, no config drift, and nothing waiting in the Inbox.</div>
+            <div class="needs-all-clear">● All clear · ${esc(allClearText(offline))}</div>
           `}
         </section>
 
@@ -2618,7 +2677,7 @@
   }
 
   function renderSpecModal(fam, stepId) {
-    const step = stepId ? (fam.steps || []).find((s) => s.id === stepId) : liveStepOf(fam);
+    const step = stepId ? (fam.steps || []).find((s) => s.id === stepId) : mainStepOf(fam);
     const cfg = step?.effective_config || fam.values || {};
     const changedKeys = new Set(Object.keys(step?.changes || {}));
     const na = new Set(fam.na || []);
@@ -2744,7 +2803,7 @@
       </div>
 
       <div class="bench-footnote">
-        Receipt rule: imported runs are hashed and stored under <code>runs/&lt;run-id&gt;.json</code>. Before/after deltas only appear when suite, task, context length, sample count, and rig match; differences inside error bars are marked <code>within noise</code>.
+        Imported runs are hashed and stored under <code>runs/&lt;run-id&gt;.json</code>. Two runs compare only when the suite, tasks, context, rig, thinking level, and time limit match. Azimuth prints <code>can't tell apart yet</code> until the 95% range of the change leaves out zero. A run without a recorded context, thinking level, or time limit proves no change. One run on each side proves no change in run time or output tokens.
       </div>
     `;
   }
@@ -2779,109 +2838,22 @@
     return { label: (k || 'item').toUpperCase(), cls: 'other' };
   }
 
-  const REJECT_STOPWORDS = new Set([
-    'basalt', 'qwen', 'qwen4', 'muse', 'glimmer', 'inkling', 'model', 'models', 'pack', 'packs',
-    'quant', 'quants', 'quantize', 'lora', 'loras', 'adapter', 'adapters', 'main', 'clean', 'upstream',
-    'stock', 'local', 'build', 'builds', 'test', 'tests', 'tested', 'smoke', 'shootout', 'agent',
-    'agentic', 'coding', 'coder', 'tuned', 'runtime', 'peft', 'dense', 'attn', 'attention', 'draft',
-    'drafter', 'dflash', 'dflash2', 'gguf', 'int8', 'fp16', 'bf16', 'fp8', 'fp4', 'ctx', 'max', 'min',
-    'none', 'auto', 'high', 'low', 'spec', 'step', 'arm', 'run', 'runs', 'sweep', 'bench', 'eval',
-    'distill', 'distilled', 'abliterated', 'uncensored', 'unbound', 'plain', 'base', 'chat', 'template',
-    'weights', 'merge', 'merged', 'fix', 'add', 'update', 'support', 'faster', 'speed', 'decode',
-    'prefill', 'cache', 'memory', 'vram', 'ram', 'gpu', 'cuda', 'sm120a', 'llama', 'cpp', 'llama.cpp',
-    'master', 'dev', 'feat', 'refactor', 'wip', 'with', 'from', 'that', 'this', 'only', 'after',
-    'into', 'over', 'under', 'zero', 'spill', 'spilled', 'audited', 'pruned', 'rejected', 'mini',
-    'nano', 'next', 'flash', 'stq', 'nvfp4', 'mxfp8', 'mxfp4', 'exl3', 'swe26', 'kiln', 'pr', 'sft',
-    'dpo', 'cu', 'a100', 'windows', 'linux', 'macos', 'python', 'assistant', 'resident', 'native',
-    'narrow', 'single', 'pass', 'computing', 'efficient', 'think', 'thinking', 'reasoning', 'effort',
-    'token', 'tokens', 'embd', 'double', 'prebuilt', 'unpatched', 'hybrid', 'spliced', 'standby',
-    'docs', 'core', 'tests', 'community', 'official', 'merged', 'open', 'closed', 'release', 'version',
-  ]);
-
-  function isGenericQuantOrVersion(tok) {
-    return /^(?:q\d[_a-z0-9]*|iq\d[_a-z0-9]*|fp\d+|bf\d+|int\d+|sm_?\d+[a-z]?|rtx\d+|v\d+(?:\.\d+)*|\d+(?:\.\d+)?(?:bpw|mib|gib|gb|mb|ms|s|k|b|a\d+b)?)$/.test(tok);
-  }
-
-  function extractDistinctTokens(raw) {
-    const tokens = new Set();
-    const parts = String(raw || '').toLowerCase().match(/[a-z0-9][a-z0-9._-]{2,}/g) || [];
-    for (const p of parts) {
-      const clean = p.replace(/^[-._]+|[-._]+$/g, '');
-      if (clean.length < 3) continue;
-      if (isGenericQuantOrVersion(clean) || REJECT_STOPWORDS.has(clean)) continue;
-      tokens.add(clean);
-      for (const sub of clean.split(/[-_./]+/)) {
-        if (sub.length >= 4 && !REJECT_STOPWORDS.has(sub) && !isGenericQuantOrVersion(sub) && !/^\d+$/.test(sub)) {
-          tokens.add(sub);
-        }
-      }
-    }
-    return tokens;
-  }
-
-  function liveBaselineTokens() {
-    const out = new Set();
-    for (const fam of DATA?.families || []) {
-      const live = liveStepOf(fam);
-      if (!live) continue;
-      const cfgVals = Object.values(live.effective_config || fam.values || {}).join(' ');
-      for (const t of extractDistinctTokens(`${fam.name} ${live.title} ${cfgVals}`)) {
-        out.add(t);
-      }
-    }
-    return out;
-  }
-
+  // Flags an Inbox item when a rejected experiment names the same Hugging Face repo or pull request.
   function findRejectedMatchesForInbox(it) {
-    const families = DATA?.families || [];
-    if (!families.length || !it) return [];
-    const itemTitle = String(it.title || '');
-    const itemUrl = String(it.url || '');
-    const itemRepo = String(it.id || '').startsWith('hf_model:') ? String(it.id).slice('hf_model:'.length).toLowerCase() : '';
-    const itemPRs = new Set();
-    for (const m of `${itemTitle} ${itemUrl}`.matchAll(/(?:#|\/pull\/)(\d{4,6})\b/g)) {
-      itemPRs.add(m[1]);
-    }
-    // Strip leading "owner/repo #1234 [state]:" prefix before extracting title tokens so repo names never cause false hits.
-    const cleanItemTitle = itemTitle
-      .replace(/^[a-z0-9._-]+\/[a-z0-9._-]+\s+(?:#\d+\s+\[[^\]]+\]:\s*)?/i, '')
-      .trim() || itemTitle;
-    const itemTokens = extractDistinctTokens(cleanItemTitle);
-    const liveTokens = liveBaselineTokens();
+    const id = String(it?.id || '').toLowerCase();
+    const repo = id.startsWith('hf_model:') ? id.slice('hf_model:'.length) : '';
+    const pulls = new Set([...`${it?.title || ''} ${it?.url || ''}`.matchAll(/(?:#|\/pull\/)(\d{4,6})\b/g)].map((m) => m[1]));
     const hits = [];
-
-    for (const fam of families) {
+    for (const fam of DATA?.families || []) {
       for (const br of fam.branches || []) {
         if (br.state !== 'pruned') continue;
-        const brRepo = String(br.hf_repo || '').toLowerCase();
-        if (brRepo && itemRepo && brRepo === itemRepo) {
-          hits.push({ score: 100, famId: fam.id, famShort: fam.short_name || fam.name, branchId: br.id, branchTitle: br.title });
-          continue;
-        }
-        // Exact PR number cited in rejected branch title or knob value
-        let prHit = false;
-        if (itemPRs.size) {
-          for (const m of `${br.title || ''} ${br.new || ''}`.matchAll(/#(\d{4,6})\b/g)) {
-            if (itemPRs.has(m[1])) {
-              prHit = true;
-              break;
-            }
-          }
-        }
-        if (prHit) {
-          hits.push({ score: 90, famId: fam.id, famShort: fam.short_name || fam.name, branchId: br.id, branchTitle: br.title });
-          continue;
-        }
-        // Match only novel rejected identifiers from br.title (never live baseline terms or prose in br.new).
-        const brTokens = [...extractDistinctTokens(br.title)].filter((t) => !liveTokens.has(t));
-        const shared = brTokens.filter((tok) => itemTokens.has(tok));
-        const hasSpecificId = shared.some((t) => (/[a-z]/.test(t) && /\d/.test(t)) || t.includes('-'));
-        if (shared.length >= 2 || (shared.length === 1 && hasSpecificId)) {
-          hits.push({ score: shared.length * 10 + (hasSpecificId ? 5 : 0), famId: fam.id, famShort: fam.short_name || fam.name, branchId: br.id, branchTitle: br.title });
+        const sameRepo = repo && String(br.hf_repo || '').toLowerCase() === repo;
+        const samePull = [...`${br.title || ''} ${br.new || ''}`.matchAll(/#(\d{4,6})\b/g)].some((m) => pulls.has(m[1]));
+        if (sameRepo || samePull) {
+          hits.push({ famId: fam.id, famShort: fam.short_name || fam.name, branchId: br.id, branchTitle: br.title });
         }
       }
     }
-    hits.sort((a, b) => b.score - a.score);
     return hits.slice(0, 2);
   }
 
@@ -2897,7 +2869,7 @@
     const bucket = inboxItemBucket(it);
     const rejectedHits = findRejectedMatchesForInbox(it);
     return `
-      <div class="inbox-item ${bucket}">
+      <div class="inbox-item ${bucket}" data-key="${esc(it.id)}">
         <div class="inbox-item-top">
           <div class="inbox-item-lead">
             <span class="inbox-kind-pill ${km.cls}">${esc(km.label)}</span>
@@ -3026,7 +2998,7 @@
       const preview = latest.startsWith(`${target} `) ? latest.slice(target.length + 1) : latest;
       const openAttr = defaultOpenRegular || srcId === LIVE || (streamKey === 'releases' && srcItems.length === 1) ? 'open' : '';
       groups.push(`
-        <details class="inbox-group" ${openAttr}>
+        <details class="inbox-group" data-key="${esc(srcId)}" ${openAttr}>
           <summary>
             <span class="inbox-group-title">${esc(target)}<span class="inbox-preview">${esc(preview)}</span>
               ${topics.size ? `<span class="inbox-topics">Mentions: ${esc([...topics].slice(0, 5).join(' · '))}</span>` : ''}
@@ -3055,6 +3027,18 @@
           : `<div class="inbox-stream-empty">${esc(emptyMsg)}</div>`}
       </section>
     `;
+  }
+
+  // Opens the groups around one Inbox item, then moves to it.
+  function showInboxItem(id) {
+    const item = $(`#overlay .inbox-item[data-key="${cssEsc(id)}"]`);
+    if (!item) return;
+    for (let el = item.parentElement; el; el = el.parentElement) {
+      if (el.tagName === 'DETAILS') el.open = true;
+    }
+    item.classList.add('found');
+    item.scrollIntoView({ block: 'center' });
+    item.querySelector('a, summary')?.focus({ preventScroll: true });
   }
 
   function renderInboxModal() {
@@ -3269,14 +3253,6 @@
     `;
   }
 
-  function selectedStepForExport(fam) {
-    const steps = fam.steps || [];
-    for (let i = steps.length - 1; i >= 0; i--) {
-      if (steps[i].state === 'live') return steps[i];
-    }
-    return steps.length ? steps[steps.length - 1] : null;
-  }
-
   function selectedValuesForExport(fam, selected) {
     if (selected && selected.effective_config && Object.keys(selected.effective_config).length) {
       return selected.effective_config;
@@ -3342,9 +3318,9 @@
             if (d.delta_pct != null && Number.isFinite(Number(d.delta_pct))) {
               const pct = Number(d.delta_pct);
               const sign = pct < 0 ? '' : '+';
-              piece += ` (${sign}${pct.toFixed(1)}%${d.within_noise ? ', within noise' : ''})`;
+              piece += ` (${sign}${pct.toFixed(1)}%${d.within_noise ? ", can't tell apart yet" : ''})`;
             } else if (d.within_noise) {
-              piece += ' (within noise)';
+              piece += " (can't tell apart yet)";
             }
             return piece;
           });
@@ -3382,7 +3358,7 @@
   }
 
   function buildMarkdownRigCard(fam, includeLinks) {
-    const selected = selectedStepForExport(fam);
+    const selected = mainStepOf(fam);
     const { line: hwLine } = hardwareSummaryForExport(fam.host_role);
     const linkFor = (nodeId) => (includeLinks ? buildPermalink(fam.id, nodeId) : '');
     const heading = includeLinks ? `[${fam.name}](${linkFor('')})` : fam.name;
@@ -3491,7 +3467,7 @@
   }
 
   function buildRecipeJsonText(fam) {
-    const selected = selectedStepForExport(fam);
+    const selected = mainStepOf(fam);
     const na = new Set(fam.na || []);
     const vals = selectedValuesForExport(fam, selected);
     const setObj = {};
@@ -3979,7 +3955,7 @@
         return s;
       });
       const deltaStr = (run.deltas || []).slice(0, 2).map((d) => {
-        if (d.delta_pct == null || !Number.isFinite(Number(d.delta_pct))) return '';
+        if (d.within_noise || d.delta_pct == null || !Number.isFinite(Number(d.delta_pct))) return '';
         const p = Number(d.delta_pct);
         return `${d.label} ${p > 0 ? '+' : ''}${p.toFixed(1)}% vs baseline`;
       }).filter(Boolean).join('; ');
@@ -4076,7 +4052,7 @@
         const valStr = formatExportMetricVal(m.value, m.unit);
         const delta = deltaByKey.get(String(m.key || mLbl));
         const descParts = [];
-        if (delta && delta.delta_pct != null && Number.isFinite(Number(delta.delta_pct))) {
+        if (delta && !delta.within_noise && delta.delta_pct != null && Number.isFinite(Number(delta.delta_pct))) {
           const p = Number(delta.delta_pct);
           descParts.push(`${p > 0 ? '+' : ''}${p.toFixed(1)}% vs base`);
         }
@@ -4180,7 +4156,7 @@
       : (prevDraft ? String(prevDraft.excludeRaw || '') : loadCardExcludeTerms());
     const customTerms = parseExcludeList(excludeRaw);
     const aspect = prevOpts.aspect || prevDraft?.aspect || 'auto';
-    const selected = selectedStepForExport(fam);
+    const selected = mainStepOf(fam);
     const vals = selectedValuesForExport(fam, selected);
     const benchByKey = new Map();
     for (const be of fam.benchmarks || []) {
@@ -5085,6 +5061,7 @@
     for (const it of INTAKE?.items || []) {
       entries.push({
         kind: 'inbox',
+        itemId: it.id,
         tag: 'INBOX',
         tagCls: 'accent',
         title: it.title || it.id,
@@ -5165,7 +5142,7 @@
           const actionAttr = (e.kind === 'step' || e.kind === 'branch')
             ? `data-action="jump-node" data-family="${esc(e.famId)}" data-kind="${esc(e.kind)}" data-id="${esc(e.nodeId)}"`
             : e.kind === 'inbox'
-              ? 'data-action="open-inbox"'
+              ? `data-action="open-inbox" data-item="${esc(e.itemId)}"`
               : `data-action="open-external" data-url="${esc(e.url || '')}"`;
           return `
             <button type="button" class="search-row ${active ? 'active' : ''}" role="option" aria-selected="${active}" data-search-idx="${idx}" ${actionAttr}>
@@ -5211,11 +5188,11 @@
     const branches = fam.branches || [];
     if (!steps.length) return;
 
-    const liveStep = liveStepOf(fam);
+    const mainStep = mainStepOf(fam);
     const byParent = new Map();
     for (const s of steps) byParent.set(s.id, []);
     for (const b of branches) {
-      const pid = (b.parent && byParent.has(b.parent)) ? b.parent : (liveStep ? liveStep.id : null);
+      const pid = (b.parent && byParent.has(b.parent)) ? b.parent : mainStep?.id;
       if (pid) byParent.get(pid).push(b);
     }
     const fold = computeHistoryFold(fam, byParent);
@@ -5244,7 +5221,7 @@
       }
     } else if (cur.kind === 'branch') {
       const br = branches.find((b) => b.id === cur.id);
-      const pid = (br?.parent && byParent.has(br.parent)) ? br.parent : (liveStep ? liveStep.id : null);
+      const pid = (br?.parent && byParent.has(br.parent)) ? br.parent : mainStep?.id;
       const siblings = pid ? (byParent.get(pid) || []) : [];
       const bIdx = siblings.findIndex((b) => b.id === cur.id);
       const pIdx = visibleSteps.findIndex((s) => s.id === pid);
@@ -5269,6 +5246,7 @@
     updateSelectionInPlace();
     syncRouteHash();
     const node = $('.lineage-tree .tnode[aria-pressed="true"]');
+    node?.focus({ preventScroll: true });
     node?.scrollIntoView({ block: 'nearest' });
   }
 
@@ -5276,7 +5254,7 @@
     const tab = activeTab === 'benchmarks' ? 'benchmarks' : 'shortcuts';
     const shortcuts = [
       ['/', 'Search steps, rejected experiments, knobs, commit SHAs, and Inbox'],
-      ['↑  ↓', 'Move between visible steps or sibling branches in the tree'],
+      ['↑  ↓', 'Move between visible steps or sibling branches in the tree. In the inspector, they scroll'],
       ['←  →', 'Jump between a kept step and its branches'],
       ['0', 'Jump to Overview'],
       ['1 – 9', 'Switch active model family by slot number'],
@@ -5321,6 +5299,18 @@
     `;
   }
 
+  function modalHtml() {
+    switch (openModal?.kind) {
+      case 'health': return renderHealthModal();
+      case 'spec': return renderSpecModal(currentFamily(), openModal.stepId);
+      case 'help': return renderHelpModal(openModal.tab);
+      case 'search': return renderSearchModal();
+      case 'inbox': return renderInboxModal();
+      case 'export': return renderExportModal(currentFamily());
+      default: return '';
+    }
+  }
+
   function renderOverlay() {
     const el = $('#overlay');
     $('#app').inert = Boolean(openModal);
@@ -5332,24 +5322,14 @@
       lastModalTrigger = null;
       return;
     }
-    if (openModal.kind === 'health') {
-      el.innerHTML = renderHealthModal();
-    } else if (openModal.kind === 'spec') {
-      el.innerHTML = renderSpecModal(currentFamily(), openModal.stepId);
-    } else if (openModal.kind === 'help') {
-      el.innerHTML = renderHelpModal(openModal.tab);
-    } else if (openModal.kind === 'search') {
-      el.innerHTML = renderSearchModal();
+    el.innerHTML = modalHtml();
+    if (openModal.kind === 'search') {
       const inp = el.querySelector('[data-search-input]');
       if (inp) {
         inp.focus();
         inp.setSelectionRange(inp.value.length, inp.value.length);
       }
       return;
-    } else if (openModal.kind === 'inbox') {
-      el.innerHTML = renderInboxModal();
-    } else if (openModal.kind === 'export') {
-      el.innerHTML = renderExportModal(currentFamily());
     }
     const closeBtn = el.querySelector('[data-action="close-modal"]');
     if (closeBtn) closeBtn.focus();
@@ -5395,6 +5375,28 @@
       return;
     }
 
+    $('#app').innerHTML = appHtml(fam);
+
+    if (preserveScroll) {
+      const tp = $('.tree-pane');
+      if (tp) tp.scrollTop = prevTreeScroll;
+      const rs = $('.rail-scroll');
+      if (rs) rs.scrollTop = prevRailScroll;
+      const lb = $('.loadout-bar');
+      if (lb) lb.scrollLeft = prevLoadoutScroll;
+      const inspector = $('#inspector-pane');
+      if (inspector) inspector.scrollTop = prevInspectorScroll;
+    }
+    if (focusSelector) {
+      const restored = $('#app').querySelector(focusSelector);
+      if (restored && typeof restored.focus === 'function') {
+        restored.focus({ preventScroll: true });
+      }
+    }
+    renderOverlay();
+  }
+
+  function appHtml(fam) {
     const alarm = activeAlarmState(viewMode === 'family' ? fam : null);
     const alarmAction = alarm
       ? (alarm.level === 'danger'
@@ -5419,7 +5421,7 @@
         </div>
       `;
 
-    $('#app').innerHTML = `
+    return `
       <div class="shell">
         <div class="workspace">
           ${renderRail()}
@@ -5433,170 +5435,150 @@
         ${renderStatusBar(viewMode === 'family' ? fam : null)}
       </div>
     `;
-
-    if (preserveScroll) {
-      const tp = $('.tree-pane');
-      if (tp) tp.scrollTop = prevTreeScroll;
-      const rs = $('.rail-scroll');
-      if (rs) rs.scrollTop = prevRailScroll;
-      const lb = $('.loadout-bar');
-      if (lb) lb.scrollLeft = prevLoadoutScroll;
-      const inspector = $('#inspector-pane');
-      if (inspector) inspector.scrollTop = prevInspectorScroll;
-    }
-    if (focusSelector) {
-      const restored = $('#app').querySelector(focusSelector);
-      if (restored && typeof restored.focus === 'function') {
-        restored.focus({ preventScroll: true });
-      }
-    }
-    renderOverlay();
   }
 
-  async function fetchStatusAndIntake() {
-    const [statusRes, intakeRes] = await Promise.allSettled([
-      fetch('./api/status.json', { cache: 'no-store' }),
-      fetch('./api/intake.json', { cache: 'no-store' }),
-    ]);
-
-    if (statusRes.status === 'fulfilled' && statusRes.value.ok) {
-      try {
-        const parsed = await statusRes.value.json();
-        if (parsed.schema_version !== EXPECTED_SCHEMA) {
-          throw new Error(`status.json schema mismatch: expected ${EXPECTED_SCHEMA}, got ${parsed.schema_version}`);
-        }
-        if (!Array.isArray(parsed.sources)) {
-          throw new Error('status.json missing sources array');
-        }
-        STATUS = parsed;
-        statusError = null;
-      } catch (e) {
-        statusError = e.message;
-      }
-    } else {
-      const detail = statusRes.status === 'fulfilled' ? `HTTP ${statusRes.value.status}` : statusRes.reason?.message || 'network error';
-      statusError = `status.json fetch failed (${detail})`;
-    }
-
-    if (intakeRes.status === 'fulfilled' && intakeRes.value.ok) {
-      try {
-        const parsed = await intakeRes.value.json();
-        if (parsed.schema_version !== EXPECTED_SCHEMA) {
-          throw new Error(`intake.json schema mismatch: expected ${EXPECTED_SCHEMA}, got ${parsed.schema_version}`);
-        }
-        if (!Array.isArray(parsed.items)) {
-          throw new Error('intake.json missing items array');
-        }
-        INTAKE = parsed;
-        intakeError = null;
-      } catch (e) {
-        intakeError = e.message;
-      }
-    } else {
-      const detail = intakeRes.status === 'fulfilled' ? `HTTP ${intakeRes.value.status}` : intakeRes.reason?.message || 'network error';
-      intakeError = `intake.json fetch failed (${detail})`;
-    }
-  }
-
-  function telemetrySig() {
-    return JSON.stringify([
-      STATUS?.generated_at || '',
-      STATUS?.pending_intake_count ?? -1,
-      STATUS?.overall || '',
-      statusError || '',
-      INTAKE?.generated_at || '',
-      INTAKE?.count ?? -1,
-      INTAKE?.priority_count ?? -1,
-      inboxButtonState().label,
-      intakeError || '',
-    ]);
-  }
-
-  function treeSig(d) {
-    if (!d) return '';
-    return JSON.stringify([
-      d.generated_at || '',
-      d.snapshot?.commit || '',
-      Boolean(d.snapshot?.dirty),
-      d.counts?.config_drifts ?? 0,
-      d.counts?.live ?? 0,
-      d.counts?.pruned ?? 0,
-      (d.families || []).map((f) => [f.id, (f.steps || []).length, (f.branches || []).length, (f.config_drift || []).length]),
-    ]);
-  }
-
-  async function refreshTreeIfChanged() {
-    if (isOfflineSnapshot() || isDemoMode()) return false;
+  // Reads one compiled file. Every error names the file.
+  async function readApi(name, lists) {
     let res;
     try {
-      res = await fetch('./api/tree.json', { cache: 'no-store' });
-    } catch {
-      return false;
+      res = await fetch(`./api/${name}`, { cache: 'no-store' });
+    } catch (e) {
+      throw new Error(`${name} fetch failed (${e.message || 'network error'})`);
     }
-    if (!res.ok) return false;
-    let parsed;
+    if (!res.ok) throw new Error(`${name} fetch failed (HTTP ${res.status})`);
+    const text = await res.text();
+    let body;
     try {
-      parsed = await res.json();
-    } catch {
-      return false;
+      body = JSON.parse(text);
+    } catch (e) {
+      throw new Error(`${name} is not valid JSON (${e.message})`);
     }
-    if (parsed.schema_version !== EXPECTED_SCHEMA || !Array.isArray(parsed.families) || !Array.isArray(parsed.groups)) {
-      return false;
+    if (body.schema_version !== EXPECTED_SCHEMA) {
+      throw new Error(`${name} schema mismatch: expected ${EXPECTED_SCHEMA}, got ${body.schema_version}`);
     }
-    if (treeSig(parsed) === treeSig(DATA)) return false;
-    // Defer DOM re-render if the user is actively typing in an input inside a modal.
-    const activeTag = document.activeElement?.tagName;
-    if (openModal && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT')) {
-      return false;
-    }
-    DATA = parsed;
-    treeError = null;
-    if (focusId && !(DATA.families || []).some((f) => f.id === focusId)) {
-      const firstActive = activeFamilies()[0] || DATA.families[0];
-      focusId = firstActive ? firstActive.id : null;
-      selectedNode = null;
-    }
-    render({ preserveScroll: true });
-    return true;
+    const missing = lists.filter((key) => !Array.isArray(body[key]));
+    if (missing.length) throw new Error(`${name} has no ${missing.join(' or ')} list`);
+    return { text, body };
   }
 
-  async function refreshLiveTelemetry() {
-    const before = telemetrySig();
-    const [, treeUpdated] = await Promise.all([
-      fetchStatusAndIntake(),
-      refreshTreeIfChanged(),
+  let statusText = null; // status.json as last read
+  const unread = new Set(['tree.json', 'intake.json']); // files to read on the next pass
+
+  // Every compile writes status.json last. Read it first, and read the larger files only after it changes.
+  // Returns true when the page has something new to show.
+  async function readData() {
+    const errors = [statusError, intakeError, treeError].join('|');
+    let changed = false;
+    try {
+      const { text, body } = await readApi('status.json', ['sources']);
+      if (text !== statusText) {
+        STATUS = body;
+        statusText = text;
+        unread.add('tree.json').add('intake.json');
+        changed = true;
+      }
+      statusError = null;
+    } catch (e) {
+      statusError = e.message;
+    }
+    await Promise.all([
+      unread.has('tree.json') && readApi('tree.json', ['families', 'groups']).then(({ body }) => {
+        DATA = body;
+        treeError = null;
+        unread.delete('tree.json');
+        changed = true;
+      }).catch((e) => {
+        if (!DATA) treeError = e.message; // otherwise the last good tree stays on the page
+      }),
+      unread.has('intake.json') && readApi('intake.json', ['items']).then(({ body }) => {
+        INTAKE = body;
+        intakeError = null;
+        unread.delete('intake.json');
+        changed = true;
+      }).catch((e) => {
+        intakeError = e.message;
+      }),
     ]);
-    if (treeUpdated) return;
-    const after = telemetrySig();
-    if (before === after) return;
-
-    const inbox = inboxButtonState();
-    document.querySelectorAll('[data-action="open-inbox"]').forEach((el) => {
-      el.textContent = inbox.label;
-      el.title = inbox.title;
-      el.classList.toggle('inbox-rel', inbox.hasReleases);
-    });
-
-    const hLvl = healthLevel();
-    const okCnt = okSourceCount();
-    const totSrc = (STATUS?.sources || []).length;
-    const hText = statusError
-      ? 'STATUS ERR'
-      : isOfflineSnapshot()
-        ? 'OFFLINE SNAPSHOT'
-        : `SOURCES ${okCnt}/${totSrc}`;
-    const railHealth = $('.rail-health');
-    if (railHealth) {
-      railHealth.className = `rail-health ${hLvl !== 'ok' ? hLvl : ''}`;
-      const firstSpan = railHealth.querySelector('span');
-      if (firstSpan) firstSpan.textContent = `${hLvl === 'ok' ? '●' : '▲'} ${hText}`;
+    if (DATA && !DATA.families.some((f) => f.id === focusId)) {
+      focusId = (activeFamilies()[0] || DATA.families[0])?.id || null;
+      selectedNode = null;
     }
+    return changed || errors !== [statusError, intakeError, treeError].join('|');
+  }
 
-    if (openModal && (openModal.kind === 'inbox' || openModal.kind === 'health')) {
-      renderOverlay();
-    } else if (viewMode === 'overview' && !openModal) {
-      render({ preserveScroll: true });
+  let refreshing = null;
+
+  function refreshData() {
+    refreshing = refreshing || readData()
+      .then((changed) => { if (changed) updatePage(); })
+      .finally(() => { refreshing = null; });
+    return refreshing;
+  }
+
+  // Shows new data without a redraw. What did not change stays on the page,
+  // and with it the scroll position, focus, selected text, and open sections.
+  function updatePage() {
+    const fam = treeError ? null : currentFamily();
+    if (!fam || !$('#app .workspace')) {
+      const route = applyRouteFromHash();
+      render();
+      if (route.scrollNode) scrollAndFlashSelectedNode();
+      return;
     }
+    const parse = (html) => {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = html;
+      return tpl.content;
+    };
+    morphChildren($('#app'), parse(appHtml(fam)));
+    // Search and Export hold what you typed. They read the new data when you open them again.
+    if (openModal && !['search', 'export'].includes(openModal.kind)) {
+      morphChildren($('#overlay'), parse(modalHtml()));
+    }
+  }
+
+  function morph(from, to) {
+    if (from.isEqualNode(to)) return;
+    if (from.nodeType !== Node.ELEMENT_NODE || from.nodeName !== to.nodeName) {
+      from.replaceWith(to);
+      return;
+    }
+    // You open and close sections yourself, so `open` stays as it is.
+    for (const { name } of [...from.attributes]) {
+      if (name !== 'open' && !to.hasAttribute(name)) from.removeAttribute(name);
+    }
+    for (const { name, value } of [...to.attributes]) {
+      if (name !== 'open' && from.getAttribute(name) !== value) from.setAttribute(name, value);
+    }
+    morphChildren(from, to);
+  }
+
+  // Items with a data-key keep their element when others come or go before them.
+  function morphChildren(from, to) {
+    const keyOf = (node) => node.dataset?.key || '';
+    const current = new Map([...from.children].filter(keyOf).map((el) => [keyOf(el), el]));
+    const wanted = new Set([...to.children].map(keyOf));
+    let at = from.firstChild;
+    const drop = () => {
+      const gone = at;
+      at = at.nextSibling;
+      gone.remove();
+    };
+    for (const next of [...to.childNodes]) {
+      const key = keyOf(next);
+      const same = key ? current.get(key) : null;
+      current.delete(key);
+      while (at && at !== same && (keyOf(at) ? !wanted.has(keyOf(at)) : same)) drop();
+      const match = key ? same : (at && !keyOf(at) ? at : null);
+      if (!match) {
+        from.insertBefore(next, at);
+        continue;
+      }
+      if (match === at) at = at.nextSibling;
+      else from.insertBefore(match, at);
+      morph(match, next);
+    }
+    while (at) drop();
   }
 
   function buildPermalink(familyId, nodeId) {
@@ -5738,41 +5720,6 @@
       targetEl.classList.add('impact-flash');
       setTimeout(() => targetEl.classList.remove('impact-flash'), 220);
     }
-  }
-
-  async function loadAll() {
-    const [treeRes] = await Promise.all([
-      fetch('./api/tree.json', { cache: 'no-store' }).then((v) => ({ status: 'fulfilled', value: v }), (reason) => ({ status: 'rejected', reason })),
-      fetchStatusAndIntake(),
-    ]);
-
-    let shouldScrollHashNode = false;
-    if (treeRes.status === 'fulfilled' && treeRes.value.ok) {
-      try {
-        const parsed = await treeRes.value.json();
-        if (parsed.schema_version !== EXPECTED_SCHEMA) {
-          throw new Error(`Schema mismatch: page expects schema_version ${EXPECTED_SCHEMA}, got ${parsed.schema_version}.`);
-        }
-        if (!Array.isArray(parsed.families) || !Array.isArray(parsed.groups)) {
-          throw new Error('tree.json missing required families or groups array.');
-        }
-        DATA = parsed;
-        const firstActive = activeFamilies()[0] || DATA.families[0];
-        focusId = firstActive ? firstActive.id : null;
-        selectedNode = null;
-        const routeRes = applyRouteFromHash();
-        shouldScrollHashNode = routeRes.scrollNode;
-        treeError = null;
-      } catch (e) {
-        treeError = `tree.json parse/validation failed: ${e.message}`;
-      }
-    } else {
-      const detail = treeRes.status === 'fulfilled' ? `HTTP ${treeRes.value.status}` : treeRes.reason?.message || 'network error';
-      treeError = `Failed to fetch ./api/tree.json (${detail}).`;
-    }
-
-    render();
-    if (shouldScrollHashNode) scrollAndFlashSelectedNode();
   }
 
   function toggleHistoryForFamily(fid, source = 'header') {
@@ -6162,13 +6109,14 @@
       lastModalTrigger = btn;
       openModal = { kind: 'health' };
       renderOverlay();
-      refreshLiveTelemetry();
+      refreshData();
     } else if (action === 'open-inbox') {
-      lastModalTrigger = btn;
+      if (!btn.closest('#overlay')) lastModalTrigger = btn;
       inboxFilter = 'all';
       openModal = { kind: 'inbox' };
       renderOverlay();
-      refreshLiveTelemetry();
+      if (btn.dataset.item) showInboxItem(btn.dataset.item);
+      refreshData();
     } else if (action === 'inbox-filter') {
       const next = btn.dataset.filter;
       if (next === 'all' || next === 'releases' || next === 'prs') {
@@ -6311,6 +6259,12 @@
     }
   });
 
+  // Arrow keys move through the tree, except after a click or focus in the inspector, where they scroll it.
+  let readingInspector = false;
+  for (const type of ['pointerdown', 'focusin']) {
+    document.addEventListener(type, (ev) => { readingInspector = Boolean(ev.target.closest?.('.inspector')); }, true);
+  }
+
   document.addEventListener('keydown', (ev) => {
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const inEditable = Boolean(ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName));
@@ -6323,8 +6277,10 @@
       }
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
         ev.preventDefault();
-        const rows = document.querySelectorAll('#search-results .search-row');
+        const rows = [...document.querySelectorAll('#search-results .search-row')];
         if (!rows.length) return;
+        const focused = rows.indexOf(document.activeElement);
+        if (focused >= 0) searchActiveIdx = focused;
         searchActiveIdx = ev.key === 'ArrowDown'
           ? (searchActiveIdx + 1) % rows.length
           : (searchActiveIdx - 1 + rows.length) % rows.length;
@@ -6333,10 +6289,11 @@
           el.classList.toggle('active', on);
           el.setAttribute('aria-selected', String(on));
           if (on) el.scrollIntoView({ block: 'nearest' });
+          if (on && focused >= 0) el.focus({ preventScroll: true });
         });
         return;
       }
-      if (ev.key === 'Enter') {
+      if (ev.key === 'Enter' && !ev.target.closest('button')) { // a focused button handles Enter itself
         const activeRow = document.querySelector('#search-results .search-row.active');
         if (activeRow) {
           ev.preventDefault();
@@ -6387,7 +6344,7 @@
       return;
     }
     if (openModal || !DATA) return;
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.key) && viewMode === 'family') {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.key) && viewMode === 'family' && !readingInspector) {
       ev.preventDefault();
       moveTreeSelection(ev.key);
       return;
@@ -6431,14 +6388,12 @@
       inboxFilter = 'all';
       openModal = { kind: 'inbox' };
       renderOverlay();
-      refreshLiveTelemetry();
+      refreshData();
     }
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && DATA) {
-      refreshLiveTelemetry();
-    }
+    if (!document.hidden) refreshData();
   });
 
   document.addEventListener('toggle', (ev) => {
@@ -6458,10 +6413,8 @@
   });
 
   setInterval(() => {
-    if (!document.hidden && DATA && !isOfflineSnapshot() && !isDemoMode()) {
-      refreshLiveTelemetry();
-    }
+    if (!document.hidden && !isOfflineSnapshot() && !isDemoMode()) refreshData();
   }, 15000);
 
-  loadAll();
+  refreshData();
 })();
