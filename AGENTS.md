@@ -1,5 +1,7 @@
 # Agent Instructions for Azimuth
 
+Before changing any UI, user-facing copy, demo, chart, export or visual asset, **read and follow [DESIGN.md](DESIGN.md)**. It defines Azimuth's Signal Industrial / Research Intelligence style and review checklist.
+
 When a user asks you to install, set up, configure, update, or scout with Azimuth on their machine, **read and follow [`skills/azimuth/SKILL.md`](skills/azimuth/SKILL.md)** end-to-end.
 
 Key rules:

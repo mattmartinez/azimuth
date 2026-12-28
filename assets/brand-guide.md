@@ -25,15 +25,17 @@ Keep clear space around the mark equal to the diameter of the center dot × 4. A
 - Stacked lockup with descriptor: 240 px wide
 
 ## Color palette (Signal Terminal Orange)
-- Background: `#05070b` (flat pure ink, zero gradients or rounded card slop)
-- Surface: `#090c11` / Popover: `#0b0e14`
-- Accent / Signal Orange: `#ff6b1a` (hover `#ff853d`, inverted ink `#05070b`)
+Follow the [design guide](../DESIGN.md) for layout and interaction. [UI tokens](../web/tokens.css) are the source of truth for screen colors.
+
+- Background: `#080706` (warm obsidian)
+- Surface: `#0f0c09` / Popover: `#130f0b`
+- Accent / Signal Orange: `#ff6b1a` (hover `#ff853d`, inverted ink `#080706`)
 - Live / pass: `#3fb950`
 - Pruned / regression: `#f85149`
 - Warning / testing / partial: `#e3b341`
-- Text: `#eceff4`
-- Muted text: `#9aa2b1`
-- Borders: `2px solid #ff6b1a` structural walls, `1px solid rgba(255, 107, 26, 0.65)` interactive controls
+- Text: `#f3ede4`
+- Muted text: `#b8aa99`
+- Borders: 1px warm hairlines (`--line-hair`, `--line`); reserve `--line-strong` for emphasis.
 
 ## Typography
 - **All UI, labels, tables, and numerics:** Monospace (`ui-monospace`, `SF Mono`, `Menlo`, `Consolas`, `tabular-nums`).
