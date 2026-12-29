@@ -997,6 +997,12 @@ img { display: block; }
 .suite-chart.mixed .suite-cols, .suite-chart.mixed .suite-row {
   grid-template-columns: minmax(0, 1.6fr) minmax(90px, 1fr) 78px 56px 70px 40px;
 }
+.suite-chart.timed .suite-cols, .suite-chart.timed .suite-row {
+  grid-template-columns: minmax(0, 1fr) minmax(100px, .3fr) 52px 66px 38px 62px 36px;
+}
+.suite-chart.timed.mixed .suite-cols, .suite-chart.timed.mixed .suite-row {
+  grid-template-columns: minmax(0, 1fr) minmax(100px, .3fr) 76px 52px 66px 38px 62px 36px;
+}
 .chart-note { font-size: 11px; color: var(--muted); }
 .chart-note b { font-weight: 400; color: var(--warn); }
 .chart-val.suite-cond { font-size: 11px; line-height: 1.35; white-space: normal; }
@@ -1057,6 +1063,15 @@ img { display: block; }
 .chart-val { text-align: right; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .chart-val.primary { color: var(--text); font-weight: 600; }
 .chart-val.partial { color: var(--warn); }
+@container (max-width: 760px) {
+  .suite-chart.timed .suite-ci { display: none; } /* the range plot shows the same interval */
+  .suite-chart.timed .suite-cols, .suite-chart.timed .suite-row {
+    grid-template-columns: minmax(0, 1fr) minmax(100px, .3fr) 52px 66px 38px 36px;
+  }
+  .suite-chart.timed.mixed .suite-cols, .suite-chart.timed.mixed .suite-row {
+    grid-template-columns: minmax(0, 1fr) minmax(100px, .3fr) 76px 52px 66px 38px 36px;
+  }
+}
 @container (max-width: 560px) {
   .chart-row, .chart-cols {
     grid-template-columns: minmax(0, 1fr) 52px 40px 28px 16px;
@@ -1068,6 +1083,12 @@ img { display: block; }
   }
   .suite-chart.mixed .suite-cols, .suite-chart.mixed .suite-row {
     grid-template-columns: minmax(0, 1fr) 76px 52px 62px 36px;
+  }
+  .suite-chart.timed .suite-cols, .suite-chart.timed .suite-row {
+    grid-template-columns: minmax(0, 1fr) 44px 66px 36px 36px;
+  }
+  .suite-chart.timed.mixed .suite-cols, .suite-chart.timed.mixed .suite-row {
+    grid-template-columns: minmax(0, 1fr) 48px 44px 66px 36px 36px;
   }
   .chart-row .chart-lbl { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; }
   .chart-cols span:first-child { display: none; }

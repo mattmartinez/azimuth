@@ -17,6 +17,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import socketserver
 import subprocess
@@ -109,6 +110,20 @@ def make_edge_case_tree(tree: dict) -> dict:
                 "seed_count": 3,
                 "unit": "%",
                 "direction": "higher",
+            }, {
+                "key": "run_time_min",
+                "label": "Elapsed per run",
+                "value": 37.3,
+                "seed_count": 3,
+                "unit": "min",
+                "direction": "lower",
+            }, {
+                "key": "out_ktok",
+                "label": "Output tokens per run",
+                "value": 197.8,
+                "seed_count": 3,
+                "unit": "ktok",
+                "direction": "lower",
             }],
             "per_task": [
                 {"task": "swe26_django_annot_transform", "passed": 3, "total": 3},
@@ -322,6 +337,12 @@ def main() -> int:
                 if label == "edge-desktop" and "suite-chart" not in dom:
                     print(f"FAIL {label}: imported suite chart did not render", file=sys.stderr)
                     return 1
+                if label == "edge-desktop":
+                    # One setup has a time and a token count, and the other has neither.
+                    for time, speed in ((r"37\.3 min", "88"), ("—", "—")):
+                        if not re.search(rf'<span class="chart-val">{time}</span>\s*<span class="chart-val">{speed}</span>', dom):
+                            print(f"FAIL {label}: suite chart lacks time {time} with speed {speed}", file=sys.stderr)
+                            return 1
                 if args.out_dir is not None:
                     shot = args.out_dir / f"{label}.png"
                     run_chromium(browser, url, w, h, shot)

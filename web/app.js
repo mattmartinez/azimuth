@@ -1405,6 +1405,19 @@
     ['rig', (r) => r.rig],
   ];
 
+  // Average time and output speed of a whole run. The clock includes tool calls, so this speed is lower
+  // than generation speed. Both averages must cover the same number of seeds to be divided.
+  function runPace(metrics) {
+    const find = (key) => metrics.find((m) => m.key === key && m.value > 0);
+    const time = find('run_time_min');
+    const tokens = find('out_ktok');
+    const paired = time && tokens && time.seed_count === tokens.seed_count;
+    return {
+      minutes: time ? time.value : null,
+      tokPerSec: paired ? (tokens.value * 1000) / (time.value * 60) : null,
+    };
+  }
+
   function renderImportedRunsChart(fam) {
     const charts = new Map();
     const pushNode = (kind, node) => {
@@ -1429,6 +1442,7 @@
           title: node.title,
           state: node.state,
           metric: m,
+          pace: runPace(rr.metrics),
           conditions: RUN_CONDITIONS.map(([, get]) => get(rec) || ''),
         });
       }
@@ -1443,7 +1457,9 @@
       const differing = RUN_CONDITIONS.map(([name], i) => ({ name, i })).filter(({ i }) => !isShared(i));
       const shared = RUN_CONDITIONS.map(([name], i) => (isShared(i) && group.rows[0].conditions[i] ? `${group.rows[0].conditions[i]}${name === 'rig' ? '' : ` ${name}`}` : '')).filter(Boolean);
       const higherBetter = group.direction !== 'lower';
-      const rows = [...group.rows].sort((a, b) => (b.metric.value - a.metric.value) * (higherBetter ? 1 : -1));
+      const timed = group.rows.some((r) => r.pace.minutes != null);
+      const rows = [...group.rows].sort((a, b) => (b.metric.value - a.metric.value) * (higherBetter ? 1 : -1)
+        || (a.pace.minutes ?? Infinity) - (b.pace.minutes ?? Infinity));
       const isPct = group.unit === '%' || rows.some((r) => r.metric.seed_of > 0);
 
       let maxAxis = 100;
@@ -1500,7 +1516,7 @@
       };
 
       blocks.push(`
-        <section class="chart-block suite-chart ${differing.length ? 'mixed' : ''}" tabindex="-1" aria-label="${esc(group.label)} ${esc(group.metricLabel)}, measured runs">
+        <section class="chart-block suite-chart ${differing.length ? 'mixed' : ''} ${timed ? 'timed' : ''}" tabindex="-1" aria-label="${esc(group.label)} ${esc(group.metricLabel)}, measured runs">
           <div class="chart-head">
             <strong>${esc(group.label)} · ${rows.length} setups</strong>
             <span>${esc(group.metricLabel)} · 95% CI &amp; seeds</span>
@@ -1510,8 +1526,9 @@
           </div>
           ${shared.length || differing.length ? `<p class="chart-note">${esc(shared.join(' · '))}${differing.length
             ? `${shared.length ? ' · ' : ''}<b>Runs differ in ${esc(joinWords(differing.map((d) => d.name)))}, so this isn't one ranking.</b>` : ''}</p>` : ''}
+          ${timed ? '<p class="chart-note">Time and tok/s are averages per run. They include tool calls, so tok/s is lower than generation speed.</p>' : ''}
           <div class="chart-cols suite-cols" aria-hidden="true">
-            <span>Revision or experiment</span><span>${isPct ? '0% — 50% — 100%' : 'Range'}</span>${differing.length ? '<span>Tested with</span>' : ''}<span>Score</span><span>95% CI</span><span>Seeds</span>
+            <span>Revision or experiment</span><span>${isPct ? '0% — 50% — 100%' : 'Range'}</span>${differing.length ? '<span>Tested with</span>' : ''}<span>Score</span>${timed ? '<span>Time</span><span>tok/s</span>' : ''}<span class="suite-ci">95% CI</span><span>Seeds</span>
           </div>
           <div class="chart-list">
             ${rows.map((r) => {
@@ -1532,7 +1549,11 @@
                   <span class="suite-plot">${renderRowSvg(r)}</span>
                   ${differing.length ? `<span class="chart-val suite-cond">${differing.map(({ name, i }) => esc(r.conditions[i] || `${name} unknown`)).join('<br>')}</span>` : ''}
                   <span class="chart-val primary">${esc(scoreText)}</span>
-                  <span class="chart-val">${esc(ciText)}</span>
+                  ${timed ? `
+                    <span class="chart-val">${r.pace.minutes == null ? '—' : `${esc(r.pace.minutes)} min`}</span>
+                    <span class="chart-val">${r.pace.tokPerSec == null ? '—' : Math.round(r.pace.tokPerSec)}</span>
+                  ` : ''}
+                  <span class="chart-val suite-ci">${esc(ciText)}</span>
                   <span class="chart-val">${esc(seedCnt)}</span>
                 </button>
               `;
